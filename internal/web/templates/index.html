@@ -130,8 +130,13 @@
       </button>
       {{end}}
       {{if .Can.ManageUsers}}
-      <button :class="{active: tab==='org'}" @click="tab='org'">
-        <span>Locations, Depts &amp; VM</span>
+      <button :class="{active: tab==='locations'}" @click="tab='locations'">
+        <span>Locations</span>
+        <span class="nav-count">{{len .Locations}}</span>
+      </button>
+      <button :class="{active: tab==='voicemail'}" @click="tab='voicemail'">
+        <span>Voicemail Boxes</span>
+        <span class="nav-count">{{len .VoicemailBoxes}}</span>
       </button>
       {{end}}
       {{if .Can.ManageSettings}}
@@ -633,43 +638,45 @@
       </div>
     </section>
 
-    <!-- LOCATIONS, DEPTS & VOICEMAIL -->
-    <section x-show="tab==='org'" style="display:none">
-      <div class="grid">
-        <div class="card">
-          <div class="card-header">
-            <h2>Locations</h2>
-            <button class="btn" @click="modal='new-location'">+ New Location</button>
-          </div>
-          <table>
-            <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Default CID</th><th>Actions</th></tr></thead>
-            <tbody>
-              {{range .Locations}}
-              <tr>
-                <td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td><td>{{.DefaultCallerID}}</td>
-                <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editLoc={id:'{{.ID}}', name:'{{.Name}}', site_code:'{{.SiteCode}}', timezone:'{{.Timezone}}', cid:'{{.DefaultCallerID}}', ecid:'{{.EmergencyCID}}'}; modal='edit-loc'">Edit</button></td>
-              </tr>
-              {{end}}
-            </tbody>
-          </table>
+    <!-- LOCATIONS -->
+    <section x-show="tab==='locations'" style="display:none">
+      <div class="card">
+        <div class="card-header">
+          <h2>Locations</h2>
+          <button class="btn" @click="modal='new-location'">+ New Location</button>
         </div>
-        <div class="card">
-          <div class="card-header">
-            <h2>Standalone Voicemail Boxes</h2>
-            <button class="btn" @click="modal='new-vm'">+ New Mailbox</button>
-          </div>
-          <table>
-            <thead><tr><th>Name</th><th>PIN</th><th>Email</th><th>Actions</th></tr></thead>
-            <tbody>
-              {{range .VoicemailBoxes}}
-              <tr>
-                <td>{{.Name}}</td><td>{{.PIN}}</td><td>{{.EmailTo}}</td>
-                <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editVM={id:'{{.ID}}', name:'{{.Name}}', pin:'{{.PIN}}', email:'{{.EmailTo}}'}; modal='edit-vm'">Edit</button></td>
-              </tr>
-              {{end}}
-            </tbody>
-          </table>
+        <table>
+          <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Default CID</th><th>Actions</th></tr></thead>
+          <tbody>
+            {{range .Locations}}
+            <tr>
+              <td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td><td>{{.DefaultCallerID}}</td>
+              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editLoc={id:'{{.ID}}', name:'{{.Name}}', site_code:'{{.SiteCode}}', timezone:'{{.Timezone}}', cid:'{{.DefaultCallerID}}', ecid:'{{.EmergencyCID}}'}; modal='edit-loc'">Edit</button></td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VOICEMAIL BOXES -->
+    <section x-show="tab==='voicemail'" style="display:none">
+      <div class="card">
+        <div class="card-header">
+          <h2>Voicemail Boxes (Personal &amp; Standalone)</h2>
+          <button class="btn" @click="modal='new-vm'">+ New Mailbox</button>
         </div>
+        <table>
+          <thead><tr><th>Name</th><th>PIN</th><th>Email</th><th>Actions</th></tr></thead>
+          <tbody>
+            {{range .VoicemailBoxes}}
+            <tr>
+              <td>{{.Name}}</td><td>{{.PIN}}</td><td>{{.EmailTo}}</td>
+              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editVM={id:'{{.ID}}', name:'{{.Name}}', pin:'{{.PIN}}', email:'{{.EmailTo}}'}; modal='edit-vm'">Edit</button></td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
       </div>
     </section>
     <!-- SETTINGS (PAGE NAV IN SECOND SIDEBAR) -->
