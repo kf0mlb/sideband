@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS trunks (
 	username TEXT NOT NULL DEFAULT '',
 	password TEXT NOT NULL DEFAULT '',
 	from_domain TEXT NOT NULL DEFAULT '',
+	default_cid TEXT NOT NULL DEFAULT '',
 	codecs TEXT NOT NULL DEFAULT 'PCMU,PCMA',
 	is_sbc_gateway INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
@@ -337,6 +338,7 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	}
 	// Best-effort additive migration for existing dev DBs.
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN is_sbc_gateway INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN default_cid TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN site_code TEXT NOT NULL DEFAULT '01'`)
 	_, _ = s.db.Exec(`ALTER TABLE inbound_routes ADD COLUMN location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN first_name TEXT NOT NULL DEFAULT ''`)
@@ -580,7 +582,7 @@ func (s *Store) CreateVoicemailBox(v VoicemailBox) (int64, error) {
 // ListTrunks returns all SIP trunks.
 func (s *Store) ListTrunks() ([]Trunk, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, host, port, transport, username, password, from_domain, codecs, is_sbc_gateway, enabled, created_at
+		SELECT id, name, host, port, transport, username, password, from_domain, default_cid, codecs, is_sbc_gateway, enabled, created_at
 		FROM trunks ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
@@ -590,7 +592,7 @@ func (s *Store) ListTrunks() ([]Trunk, error) {
 	for rows.Next() {
 		var t Trunk
 		var sbcInt, enabledInt int
-		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.Codecs, &sbcInt, &enabledInt, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.DefaultCID, &t.Codecs, &sbcInt, &enabledInt, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		t.IsSBCGateway = sbcInt == 1
@@ -620,9 +622,9 @@ func (s *Store) CreateTrunk(t Trunk) (int64, error) {
 		enabled = 1
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, codecs, is_sbc_gateway, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.Codecs, sbc, enabled)
+		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, default_cid, codecs, is_sbc_gateway, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.DefaultCID, t.Codecs, sbc, enabled)
 	if err != nil {
 		return 0, err
 	}

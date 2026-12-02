@@ -67,6 +67,7 @@ type Trunk struct {
 	Username     string    `json:"username"`
 	Password     string    `json:"password"`
 	FromDomain   string    `json:"from_domain"`
+	DefaultCID   string    `json:"default_cid"`
 	Codecs       string    `json:"codecs"` // comma-separated, e.g. "PCMU,PCMA,G722"
 	IsSBCGateway bool      `json:"is_sbc_gateway"`
 	Enabled      bool      `json:"enabled"`

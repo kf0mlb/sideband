@@ -799,6 +799,7 @@
         <div class="field"><label>Username</label><input name="username" /></div>
         <div class="field"><label>Password</label><input name="password" type="password" /></div>
         <div class="field"><label>From Domain</label><input name="from_domain" /></div>
+        <div class="field"><label>Trunk Default Outbound CID</label><input name="default_cid" placeholder="+15550001000" /></div>
         <div class="field"><label>Codecs</label><input x-ref="tCodecs" name="codecs" value="PCMU,PCMA" /></div>
         <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem"><input x-ref="tSBC" type="checkbox" name="is_sbc_gateway" /> Yealink / Branch SBC Gateway</label>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Trunk</button></div>

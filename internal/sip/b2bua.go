@@ -666,8 +666,8 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 		recipient.UriParams.Add("transport", trunk.Transport)
 	}
 
-	cidUser := fromNum
-	cidName := fromNum
+	cidUser := ""
+	cidName := ""
 	if ext, err := s.store.GetExtensionByNumber(fromNum); err == nil {
 		if ext.OutboundCID != "" {
 			cidUser = ext.OutboundCID
@@ -681,6 +681,15 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 		if ext.CallerID != "" {
 			cidName = ext.CallerID
 		}
+	}
+	if cidUser == "" {
+		cidUser = trunk.DefaultCID
+	}
+	if cidUser == "" {
+		return fmt.Errorf("no outbound caller ID configured for extension %s, location, or trunk %s", fromNum, trunk.Name)
+	}
+	if cidName == "" {
+		cidName = cidUser
 	}
 
 	fromHdr := sip.FromHeader{

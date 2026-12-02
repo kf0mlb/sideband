@@ -309,6 +309,7 @@ func (s *Server) handleCreateTrunk(w http.ResponseWriter, r *http.Request) {
 		Username:     r.FormValue("username"),
 		Password:     r.FormValue("password"),
 		FromDomain:   r.FormValue("from_domain"),
+		DefaultCID:   r.FormValue("default_cid"),
 		Codecs:       r.FormValue("codecs"),
 		IsSBCGateway: r.FormValue("is_sbc_gateway") == "on",
 		Enabled:      true,
