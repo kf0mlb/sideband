@@ -25,9 +25,9 @@
 * [x] **Ring Groups** (simultaneous & hunt strategies, timeout, overflow to standalone VM)
 * [x] **Digital Receptionist / IVR** (DTMF menus, prompt playback, invalid/timeout routing)
 * [x] **Call Queues** (FIFO/round-robin, agent login/pause/wrap-up, overflow)
-* [x] **Mid-Call Controls (Transfer):** Blind **Transfer** (`REFER`)
-* [ ] **Mid-Call Controls (Advanced):** Attended Transfer, **Call Parking**, **Call Conferencing**, **Dial-in Conference Rooms**, **Whisper & Barge**
-* [x] **Dial Codes & System Parameters** (`*97` voicemail retrieval)
+* [x] **Mid-Call Controls (Transfer):** Blind & Attended **Transfer** (`REFER` / `Replaces`)
+* [x] **Mid-Call Controls (Advanced):** **Call Parking** (`*70`/`*701`-`*709`), **Call Conferencing / Dial-in Conference Rooms** (`*800`-`*809`), **Whisper & Barge** (`*56`/`*55`)
+* [x] **Dial Codes & System Parameters** (`*97` voicemail retrieval, `*70` park, `*800`-`*809` conf, `*55`/`*56` barge/whisper)
 
 ## Milestone 3: Provisioning, Templates & Directory
 * [ ] **Yealink SIP Phone Auto-Provisioning** + **Phone Templates** (supporting T54W and other models)

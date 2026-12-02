@@ -77,6 +77,8 @@ type Server struct {
 	mu           sync.RWMutex
 	activeCalls  map[string]*ActiveCall
 	dialogToCall map[string]*ActiveCall
+	conferences  map[string]*media.ConferenceRoom
+	parkedCalls  map[string]*ParkedCall
 }
 
 // NewServer creates and wires the SIP Server and B2BUA.
@@ -124,6 +126,8 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 		dialogUA:     dialogUA,
 		activeCalls:  make(map[string]*ActiveCall),
 		dialogToCall: make(map[string]*ActiveCall),
+		conferences:  make(map[string]*media.ConferenceRoom),
+		parkedCalls:  make(map[string]*ParkedCall),
 	}
 
 	s.registerHandlers()
@@ -749,12 +753,24 @@ func (s *Server) handleRefer(req *sip.Request, tx sip.ServerTransaction) {
 	_ = tx.Respond(sip.NewResponseFromRequest(req, 202, "Accepted", nil))
 
 	target := strings.Trim(referTo.Value(), "<>")
+	// Check for Attended Transfer (Replaces=call-id...)
+	if strings.Contains(target, "Replaces=") {
+		s.handleAttendedTransfer(call, target)
+		return
+	}
+
 	var targetURI sip.Uri
 	if err := sip.ParseUri(target, &targetURI); err != nil || targetURI.User == "" {
 		return
 	}
 
 	go func() {
+		// Transferring to *70 parks the active call.
+		if targetURI.User == "*70" || targetURI.User == "700" {
+			orbit := s.parkCall(call)
+			log.Printf("sip: parked call %s at orbit %s", call.ID, orbit)
+			return
+		}
 		log.Printf("sip: blind transfer call %s -> %s", call.ID, targetURI.User)
 		if call.LegBClient != nil {
 			_ = call.LegBClient.Bye(context.Background())
@@ -766,7 +782,8 @@ func (s *Server) handleRefer(req *sip.Request, tx sip.ServerTransaction) {
 }
 
 func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, code string, legALocalPort int) (bool, error) {
-	if code == "*97" {
+	switch {
+	case code == "*97":
 		ext, err := s.store.GetExtensionByNumber(fromNum)
 		if err != nil || ext.VoicemailBoxID == nil {
 			return true, fmt.Errorf("no voicemail box assigned to %s", fromNum)
@@ -784,6 +801,20 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 			call.Relay.PlayPCMU(ctx, pcmu, false)
 		}
 		return true, nil
+
+	case strings.HasPrefix(code, "*70") && len(code) == 4:
+		orbit := code[1:] // "701".."709"
+		return true, s.retrieveParkedCall(ctx, call, orbit, legALocalPort)
+
+	case strings.HasPrefix(code, "*80") && len(code) == 4:
+		roomID := code[1:] // "800".."809"
+		return true, s.joinConference(ctx, call, roomID, legALocalPort)
+
+	case strings.HasPrefix(code, "*55") && len(code) > 3:
+		return true, s.whisperOrBarge(ctx, call, code[3:], true, legALocalPort)
+
+	case strings.HasPrefix(code, "*56") && len(code) > 3:
+		return true, s.whisperOrBarge(ctx, call, code[3:], false, legALocalPort)
 	}
 	return false, nil
 }
