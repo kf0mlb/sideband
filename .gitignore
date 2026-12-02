@@ -17,11 +17,14 @@
 *.sqlite
 *.sqlite3
 
-# Local runtime config, certs, and media
+# Local runtime config, certs, backups, and media
 sideband.json
+sideband.toml
 *.pem
 *.key
 *.crt
+/backups/
+/certs/
 /recordings/
 /voicemail/
 

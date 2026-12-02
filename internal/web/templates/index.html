@@ -84,6 +84,9 @@
       <button :class="{active: tab==='org'}" @click="tab='org'">
         <span>Locations, Depts &amp; VM</span>
       </button>
+      <button :class="{active: tab==='settings'}" @click="tab='settings'">
+        <span>Settings</span>
+      </button>
     </nav>
     <div class="sidebar-footer" style="display:flex;flex-direction:column;gap:0.4rem">
       <a href="/phone" target="_blank">WebRTC Softphone ↗</a>
@@ -533,7 +536,7 @@
         <div class="card">
           <h2>System Backups &amp; S3 Retention</h2>
           <p style="color:var(--muted);font-size:0.85rem;margin-top:0">
-            S3 / Spaces Status: <strong>{{if .S3Enabled}}Configured{{else}}Local Only (set SIDEBAND_S3_* env vars){{end}}</strong>
+            S3 / Spaces Status: <strong>{{if .S3Enabled}}Configured{{else}}Local Only (configure in Settings){{end}}</strong>
           </p>
           <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
             <form method="POST" action="/ops/backup"><button class="btn" type="submit">Run Backup Now</button></form>
@@ -606,6 +609,31 @@
             </tbody>
           </table>
         </div>
+      </div>
+    </section>
+    <!-- SETTINGS -->
+    <section x-show="tab==='settings'" style="display:none">
+      <div class="card">
+        <h2>System Settings (persisted to <code>{{.ConfigPath}}</code>)</h2>
+        <form class="form-grid" method="POST" action="/settings/save" style="max-width:640px">
+          <div class="field"><label>External Public IP (blank = auto/STUN)</label><input name="external_ip" value="{{.Config.ExternalIP}}" placeholder="203.0.113.10" /></div>
+          <div class="field"><label>STUN Server (if External IP is blank)</label><input name="stun_server" value="{{.Config.STUNServer}}" placeholder="stun.l.google.com:19302" /></div>
+          <div class="field"><label>SIP Realm</label><input name="sip_realm" value="{{.Config.SIPRealm}}" /></div>
+          <div class="field"><label>Default Country Code (E.164)</label><input name="default_country_code" value="{{.Config.DefaultCountryCode}}" /></div>
+          <div class="field"><label>Preferred Codecs (comma-separated)</label><input name="codecs" value="{{.CodecsCSV}}" /></div>
+          <div class="field"><label>SIP Auth Rate Limit (failures/min)</label><input name="auth_rate_limit_per_min" type="number" value="{{.Config.AuthRateLimitPerMin}}" /></div>
+          <div class="field"><label>ACME / Let's Encrypt Domain</label><input name="acme_domain" value="{{.Config.ACMEDomain}}" placeholder="pbx.example.com" /></div>
+          <div class="field"><label>ACME Email</label><input name="acme_email" value="{{.Config.ACMEEmail}}" placeholder="admin@example.com" /></div>
+          <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem">
+            <input type="checkbox" name="record_calls" {{if .Config.RecordCalls}}checked{{end}} /> Enable Call Recording
+          </label>
+          <div class="field"><label>S3 / DO Spaces Endpoint</label><input name="s3_endpoint" value="{{.Config.S3Endpoint}}" placeholder="nyc3.digitaloceanspaces.com" /></div>
+          <div class="field"><label>S3 Bucket</label><input name="s3_bucket" value="{{.Config.S3Bucket}}" /></div>
+          <div class="field"><label>S3 Region</label><input name="s3_region" value="{{.Config.S3Region}}" placeholder="nyc3" /></div>
+          <div class="field"><label>S3 Access Key</label><input name="s3_access_key" value="{{.Config.S3AccessKey}}" /></div>
+          <div class="field"><label>S3 Secret Key (leave blank to keep existing)</label><input name="s3_secret_key" type="password" /></div>
+          <div><button class="btn" type="submit">Save Settings to {{.ConfigPath}}</button></div>
+        </form>
       </div>
     </section>
   </main>

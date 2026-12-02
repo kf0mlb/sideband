@@ -25,16 +25,17 @@ var templateFS embed.FS
 
 // Server serves the Admin Console, JSON API, and Browser WebRTC Softphone.
 type Server struct {
-	cfg   config.Config
-	store *store.Store
-	sip   *sip.Server
-	hub   *webrtc.Hub
-	s3    *storage.S3Client
-	tmpl  *template.Template
+	cfgPath string
+	cfg     config.Config
+	store   *store.Store
+	sip     *sip.Server
+	hub     *webrtc.Hub
+	s3      *storage.S3Client
+	tmpl    *template.Template
 }
 
 // NewServer creates the embedded HTTP server.
-func NewServer(cfg config.Config, st *store.Store, sipSrv *sip.Server, hub *webrtc.Hub) (*Server, error) {
+func NewServer(cfgPath string, cfg config.Config, st *store.Store, sipSrv *sip.Server, hub *webrtc.Hub) (*Server, error) {
 	tmpl, err := template.ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -47,12 +48,13 @@ func NewServer(cfg config.Config, st *store.Store, sipSrv *sip.Server, hub *webr
 		SecretKey: cfg.S3SecretKey,
 	})
 	return &Server{
-		cfg:   cfg,
-		store: st,
-		sip:   sipSrv,
-		hub:   hub,
-		s3:    s3,
-		tmpl:  tmpl,
+		cfgPath: cfgPath,
+		cfg:     cfg,
+		store:   st,
+		sip:     sipSrv,
+		hub:     hub,
+		s3:      s3,
+		tmpl:    tmpl,
 	}, nil
 }
 
@@ -67,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ws/voip-test", s.hub.HandleVoipTestWS)
 	mux.HandleFunc("/ops/backup", s.handleRunBackup)
 	mux.HandleFunc("/ops/retention", s.handleRunRetention)
+	mux.HandleFunc("/settings/save", s.handleSaveSettings)
 
 	// HTMX / Form actions
 	mux.HandleFunc("/extensions/create", s.handleCreateExtension)
@@ -187,6 +190,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"EventLogs":         eventLogs,
 		"Recordings":        recordings,
 		"S3Enabled":         s.cfg.S3Bucket != "" && s.cfg.S3Endpoint != "",
+		"Config":            s.cfg,
+		"ConfigPath":        s.cfgPath,
+		"CodecsCSV":         strings.Join(s.cfg.Codecs, ","),
 		"TrunkPresets":      provisioning.BuiltinTrunkPresets(),
 		"CDRs":              cdrs,
 		"Registrations":  s.sip.Registrar().AllBindings(),
@@ -571,11 +577,63 @@ func (s *Server) handleRunBackup(w http.ResponseWriter, r *http.Request) {
 				s.store.InsertEventLog("error", "backup", "S3 upload failed: "+err.Error())
 			} else {
 				msg = "Backup uploaded to S3: " + key
+				if s.cfgPath != "" {
+					_ = s.s3.PutFile(context.Background(), "backups/"+filepath.Base(s.cfgPath), s.cfgPath, "text/plain")
+				}
 			}
 		}
 		s.store.InsertEventLog("info", "backup", msg)
 		s.store.InsertAuditLog("admin", "run_backup", localPath, msg)
 	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.cfg.ExternalIP = strings.TrimSpace(r.FormValue("external_ip"))
+	s.cfg.STUNServer = strings.TrimSpace(r.FormValue("stun_server"))
+	s.cfg.SIPRealm = strings.TrimSpace(r.FormValue("sip_realm"))
+	s.cfg.DefaultCountryCode = strings.TrimSpace(r.FormValue("default_country_code"))
+	if raw := r.FormValue("codecs"); raw != "" {
+		var list []string
+		for _, p := range strings.Split(raw, ",") {
+			if t := strings.TrimSpace(p); t != "" {
+				list = append(list, t)
+			}
+		}
+		if len(list) > 0 {
+			s.cfg.Codecs = list
+		}
+	}
+	if n, err := strconv.Atoi(r.FormValue("auth_rate_limit_per_min")); err == nil && n > 0 {
+		s.cfg.AuthRateLimitPerMin = n
+	}
+	s.cfg.ACMEDomain = strings.TrimSpace(r.FormValue("acme_domain"))
+	s.cfg.ACMEEmail = strings.TrimSpace(r.FormValue("acme_email"))
+	s.cfg.RecordCalls = r.FormValue("record_calls") == "on"
+	s.cfg.S3Endpoint = strings.TrimSpace(r.FormValue("s3_endpoint"))
+	s.cfg.S3Bucket = strings.TrimSpace(r.FormValue("s3_bucket"))
+	s.cfg.S3Region = strings.TrimSpace(r.FormValue("s3_region"))
+	s.cfg.S3AccessKey = strings.TrimSpace(r.FormValue("s3_access_key"))
+	if sec := strings.TrimSpace(r.FormValue("s3_secret_key")); sec != "" {
+		s.cfg.S3SecretKey = sec
+	}
+
+	if err := config.Save(s.cfgPath, s.cfg); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.s3 = storage.NewS3Client(storage.S3Config{
+		Endpoint:  s.cfg.S3Endpoint,
+		Bucket:    s.cfg.S3Bucket,
+		Region:    s.cfg.S3Region,
+		AccessKey: s.cfg.S3AccessKey,
+		SecretKey: s.cfg.S3SecretKey,
+	})
+	s.store.InsertAuditLog("admin", "save_settings", s.cfgPath, "updated sideband.toml")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 

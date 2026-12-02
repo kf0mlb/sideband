@@ -37,18 +37,7 @@ Open:
 You can test a call immediately by opening `/phone` in two browser tabs (registering `1001` and `1002`), or by pointing a SIP softphone (e.g., MicroSIP) at `127.0.0.1:5060`.
 
 ## Configuration
-Sideband reads an optional `sideband.json` file (or `-config path`) and supports environment variable overrides:
-
-| Env Variable | Default | Description |
-| :--- | :--- | :--- |
-| `SIDEBAND_HTTP_ADDR` | `:8080` | Admin UI & WebRTC WebSocket listen address |
-| `SIDEBAND_SIP_UDP_ADDR` | `:5060` | SIP UDP listen address |
-| `SIDEBAND_SIP_TCP_ADDR` | `:5060` | SIP TCP listen address |
-| `SIDEBAND_SIP_TLS_ADDR` | `:5061` | SIP TLS listen address |
-| `SIDEBAND_EXTERNAL_IP` | *(auto)* | Public IP advertised in SIP/SDP when behind NAT |
-| `SIDEBAND_TURN_ADDR` | `:3478` | Embedded STUN/TURN UDP listen address |
-| `SIDEBAND_DB_PATH` | `sideband.db` | SQLite database file path |
-| `SIDEBAND_AUTH_RATE_LIMIT` | `30` | Failed SIP auth attempts/min before 5-min IP block |
+Sideband auto-generates a human-readable `sideband.toml` on first launch (managed via the Admin Console **Settings** tab and included in backups, so it can also be inspected or edited directly with any text editor during an outage). Pass `-config path/to/sideband.toml` to override the file path.
 
 ## Documentation
 * [Architecture Overview](docs/architecture.md)

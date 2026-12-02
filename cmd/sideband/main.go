@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	cfgPath := flag.String("config", "sideband.json", "Path to optional JSON config file")
+	cfgPath := flag.String("config", "sideband.toml", "Path to TOML config file (auto-created if missing)")
 	flag.Parse()
 
 	cfg, err := config.Load(*cfgPath)
@@ -69,7 +69,7 @@ func main() {
 	}
 	hub.SetRouter(sipSrv)
 
-	webSrv, err := web.NewServer(cfg, st, sipSrv, hub)
+	webSrv, err := web.NewServer(*cfgPath, cfg, st, sipSrv, hub)
 	if err != nil {
 		log.Fatalf("init web server: %v", err)
 	}

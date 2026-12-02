@@ -1,54 +1,52 @@
 package config
 
 import (
-	"encoding/json"
+	"bufio"
+	"fmt"
 	"os"
 	"strconv"
+	"strings"
 )
 
-// Config holds runtime settings for the Sideband PBX server.
+// Config holds runtime settings for the Sideband PBX server, persisted in sideband.toml.
 type Config struct {
-	HTTPAddr   string `json:"http_addr"`
-	SIPUDPAddr string `json:"sip_udp_addr"`
-	SIPTCPAddr string `json:"sip_tcp_addr"`
-	SIPTLSAddr string `json:"sip_tls_addr"`
+	HTTPAddr   string
+	SIPUDPAddr string
+	SIPTCPAddr string
+	SIPTLSAddr string
 
-	TLSCertFile  string `json:"tls_cert_file"`
-	TLSKeyFile   string `json:"tls_key_file"`
-	ACMEDomain   string `json:"acme_domain"`
-	ACMEEmail    string `json:"acme_email"`
-	ACMECacheDir string `json:"acme_cache_dir"`
+	TLSCertFile  string
+	TLSKeyFile   string
+	ACMEDomain   string
+	ACMEEmail    string
+	ACMECacheDir string
 
-	// ExternalIP is advertised in SIP Contact/Via and SDP c= when behind NAT.
-	// Leave empty to use STUN discovery (if STUNServer is set) or the local interface IP.
-	ExternalIP         string   `json:"external_ip"`
-	STUNServer         string   `json:"stun_server"`
-	SIPRealm           string   `json:"sip_realm"`
-	DefaultCountryCode string   `json:"default_country_code"`
-	Codecs             []string `json:"codecs"`
+	ExternalIP         string
+	STUNServer         string
+	SIPRealm           string
+	DefaultCountryCode string
+	Codecs             []string
 
-	RTPPortMin int `json:"rtp_port_min"`
-	RTPPortMax int `json:"rtp_port_max"`
+	RTPPortMin int
+	RTPPortMax int
 
-	TURNAddr  string `json:"turn_addr"`
-	TURNRealm string `json:"turn_realm"`
-	TURNUser  string `json:"turn_user"`
-	TURNPass  string `json:"turn_pass"`
+	TURNAddr  string
+	TURNRealm string
+	TURNUser  string
+	TURNPass  string
 
-	DBPath string `json:"db_path"`
+	DBPath              string
+	AuthRateLimitPerMin int
 
-	// AuthRateLimitPerMin caps failed SIP REGISTER/INVITE auth attempts per IP.
-	AuthRateLimitPerMin int `json:"auth_rate_limit_per_min"`
-
-	RecordCalls bool   `json:"record_calls"`
-	S3Endpoint  string `json:"s3_endpoint"`
-	S3Bucket    string `json:"s3_bucket"`
-	S3Region    string `json:"s3_region"`
-	S3AccessKey string `json:"s3_access_key"`
-	S3SecretKey string `json:"s3_secret_key"`
+	RecordCalls bool
+	S3Endpoint  string
+	S3Bucket    string
+	S3Region    string
+	S3AccessKey string
+	S3SecretKey string
 }
 
-// Default returns a Config with sensible defaults for local dev and single-node Docker.
+// Default returns a Config with sensible defaults for local dev and production.
 func Default() Config {
 	return Config{
 		HTTPAddr:            ":8080",
@@ -70,59 +68,178 @@ func Default() Config {
 	}
 }
 
-// Load reads config from an optional JSON file path, then applies env overrides.
+// Load reads sideband.toml (creating it with defaults if missing).
 func Load(path string) (Config, error) {
-	cfg := Default()
-	if path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				return cfg, err
-			}
-		} else if err := json.Unmarshal(data, &cfg); err != nil {
-			return cfg, err
-		}
+	if path == "" {
+		path = "sideband.toml"
 	}
-
-	applyEnv(&cfg.HTTPAddr, "SIDEBAND_HTTP_ADDR")
-	applyEnv(&cfg.SIPUDPAddr, "SIDEBAND_SIP_UDP_ADDR")
-	applyEnv(&cfg.SIPTCPAddr, "SIDEBAND_SIP_TCP_ADDR")
-	applyEnv(&cfg.SIPTLSAddr, "SIDEBAND_SIP_TLS_ADDR")
-	applyEnv(&cfg.TLSCertFile, "SIDEBAND_TLS_CERT")
-	applyEnv(&cfg.TLSKeyFile, "SIDEBAND_TLS_KEY")
-	applyEnv(&cfg.ACMEDomain, "SIDEBAND_ACME_DOMAIN")
-	applyEnv(&cfg.ACMEEmail, "SIDEBAND_ACME_EMAIL")
-	applyEnv(&cfg.ACMECacheDir, "SIDEBAND_ACME_CACHE")
-	applyEnv(&cfg.ExternalIP, "SIDEBAND_EXTERNAL_IP")
-	applyEnv(&cfg.STUNServer, "SIDEBAND_STUN_SERVER")
-	applyEnv(&cfg.SIPRealm, "SIDEBAND_SIP_REALM")
-	applyEnv(&cfg.DefaultCountryCode, "SIDEBAND_DEFAULT_CC")
-	applyEnv(&cfg.TURNAddr, "SIDEBAND_TURN_ADDR")
-	applyEnv(&cfg.TURNUser, "SIDEBAND_TURN_USER")
-	applyEnv(&cfg.TURNPass, "SIDEBAND_TURN_PASS")
-	applyEnv(&cfg.DBPath, "SIDEBAND_DB_PATH")
-	applyEnv(&cfg.S3Endpoint, "SIDEBAND_S3_ENDPOINT")
-	applyEnv(&cfg.S3Bucket, "SIDEBAND_S3_BUCKET")
-	applyEnv(&cfg.S3Region, "SIDEBAND_S3_REGION")
-	applyEnv(&cfg.S3AccessKey, "SIDEBAND_S3_ACCESS_KEY")
-	applyEnv(&cfg.S3SecretKey, "SIDEBAND_S3_SECRET_KEY")
-	applyEnvInt(&cfg.RTPPortMin, "SIDEBAND_RTP_PORT_MIN")
-	applyEnvInt(&cfg.RTPPortMax, "SIDEBAND_RTP_PORT_MAX")
-	applyEnvInt(&cfg.AuthRateLimitPerMin, "SIDEBAND_AUTH_RATE_LIMIT")
-
+	cfg := Default()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			_ = Save(path, cfg)
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	parseTOML(string(data), &cfg)
 	return cfg, nil
 }
 
-func applyEnv(dst *string, key string) {
-	if v := os.Getenv(key); v != "" {
-		*dst = v
+// Save atomically writes cfg to a human-readable TOML file.
+func Save(path string, cfg Config) error {
+	if path == "" {
+		path = "sideband.toml"
 	}
+	codecs := strings.Join(cfg.Codecs, ",")
+	content := fmt.Sprintf(`# Sideband PBX Configuration (auto-managed by Sideband; safe to inspect/edit during outages)
+
+[server]
+http_addr = %q
+db_path = %q
+
+[sip]
+udp_addr = %q
+tcp_addr = %q
+tls_addr = %q
+realm = %q
+default_country_code = %q
+codecs = %q
+auth_rate_limit_per_min = %d
+
+[network]
+external_ip = %q
+stun_server = %q
+rtp_port_min = %d
+rtp_port_max = %d
+
+[turn]
+addr = %q
+realm = %q
+user = %q
+pass = %q
+
+[tls]
+cert_file = %q
+key_file = %q
+acme_domain = %q
+acme_email = %q
+acme_cache_dir = %q
+
+[storage]
+record_calls = %t
+s3_endpoint = %q
+s3_bucket = %q
+s3_region = %q
+s3_access_key = %q
+s3_secret_key = %q
+`,
+		cfg.HTTPAddr, cfg.DBPath,
+		cfg.SIPUDPAddr, cfg.SIPTCPAddr, cfg.SIPTLSAddr, cfg.SIPRealm, cfg.DefaultCountryCode, codecs, cfg.AuthRateLimitPerMin,
+		cfg.ExternalIP, cfg.STUNServer, cfg.RTPPortMin, cfg.RTPPortMax,
+		cfg.TURNAddr, cfg.TURNRealm, cfg.TURNUser, cfg.TURNPass,
+		cfg.TLSCertFile, cfg.TLSKeyFile, cfg.ACMEDomain, cfg.ACMEEmail, cfg.ACMECacheDir,
+		cfg.RecordCalls, cfg.S3Endpoint, cfg.S3Bucket, cfg.S3Region, cfg.S3AccessKey, cfg.S3SecretKey,
+	)
+
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
-func applyEnvInt(dst *int, key string) {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			*dst = n
+func parseTOML(src string, cfg *Config) {
+	section := ""
+	scanner := bufio.NewScanner(strings.NewReader(src))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			continue
+		}
+		kv := strings.SplitN(line, "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(kv[0]))
+		v := strings.TrimSpace(kv[1])
+		v = strings.Trim(v, `"`)
+
+		switch section + "." + k {
+		case "server.http_addr":
+			cfg.HTTPAddr = v
+		case "server.db_path":
+			cfg.DBPath = v
+		case "sip.udp_addr":
+			cfg.SIPUDPAddr = v
+		case "sip.tcp_addr":
+			cfg.SIPTCPAddr = v
+		case "sip.tls_addr":
+			cfg.SIPTLSAddr = v
+		case "sip.realm":
+			cfg.SIPRealm = v
+		case "sip.default_country_code":
+			cfg.DefaultCountryCode = v
+		case "sip.codecs":
+			var out []string
+			for _, p := range strings.Split(v, ",") {
+				if t := strings.TrimSpace(p); t != "" {
+					out = append(out, t)
+				}
+			}
+			if len(out) > 0 {
+				cfg.Codecs = out
+			}
+		case "sip.auth_rate_limit_per_min":
+			if n, err := strconv.Atoi(v); err == nil {
+				cfg.AuthRateLimitPerMin = n
+			}
+		case "network.external_ip":
+			cfg.ExternalIP = v
+		case "network.stun_server":
+			cfg.STUNServer = v
+		case "network.rtp_port_min":
+			if n, err := strconv.Atoi(v); err == nil {
+				cfg.RTPPortMin = n
+			}
+		case "network.rtp_port_max":
+			if n, err := strconv.Atoi(v); err == nil {
+				cfg.RTPPortMax = n
+			}
+		case "turn.addr":
+			cfg.TURNAddr = v
+		case "turn.realm":
+			cfg.TURNRealm = v
+		case "turn.user":
+			cfg.TURNUser = v
+		case "turn.pass":
+			cfg.TURNPass = v
+		case "tls.cert_file":
+			cfg.TLSCertFile = v
+		case "tls.key_file":
+			cfg.TLSKeyFile = v
+		case "tls.acme_domain":
+			cfg.ACMEDomain = v
+		case "tls.acme_email":
+			cfg.ACMEEmail = v
+		case "tls.acme_cache_dir":
+			cfg.ACMECacheDir = v
+		case "storage.record_calls":
+			cfg.RecordCalls = v == "true"
+		case "storage.s3_endpoint":
+			cfg.S3Endpoint = v
+		case "storage.s3_bucket":
+			cfg.S3Bucket = v
+		case "storage.s3_region":
+			cfg.S3Region = v
+		case "storage.s3_access_key":
+			cfg.S3AccessKey = v
+		case "storage.s3_secret_key":
+			cfg.S3SecretKey = v
 		}
 	}
 }
