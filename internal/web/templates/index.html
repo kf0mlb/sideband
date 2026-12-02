@@ -28,20 +28,31 @@
       .nav-list button { width:auto; }
       main { padding:1rem; }
     }
-    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:1rem; margin-bottom:1.5rem; }
+    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:1rem; margin-bottom:1rem; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1rem 1.25rem; margin-bottom:1rem; }
+    .card-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem; gap:0.5rem; }
+    .card-header h2 { margin:0; font-size:1rem; color:var(--accent); }
     .card h2 { margin-top:0; font-size:1rem; color:var(--accent); }
     table { width:100%; border-collapse:collapse; font-size:0.9rem; }
-    th, td { text-align:left; padding:0.5rem 0.6rem; border-bottom:1px solid var(--border); }
+    th, td { text-align:left; padding:0.55rem 0.6rem; border-bottom:1px solid var(--border); }
     th { color:var(--muted); font-weight:600; }
-    form.inline { display:flex; flex-wrap:wrap; gap:0.5rem; align-items:end; margin-top:0.75rem; }
-    input, select { background:#0f172a; color:var(--text); border:1px solid var(--border); padding:0.45rem 0.6rem; border-radius:5px; }
-    button.btn { background:var(--accent); color:#0f172a; border:none; padding:0.5rem 0.9rem; border-radius:5px; font-weight:700; cursor:pointer; }
-    button.btn-danger { background:var(--danger); color:#fff; border:none; padding:0.3rem 0.6rem; border-radius:4px; cursor:pointer; }
+    input, select { background:#0f172a; color:var(--text); border:1px solid var(--border); padding:0.5rem 0.65rem; border-radius:5px; width:100%; font-size:0.9rem; }
+    input[type="checkbox"] { width:auto; }
+    button.btn { background:var(--accent); color:#0f172a; border:none; padding:0.45rem 0.85rem; border-radius:5px; font-weight:700; cursor:pointer; font-size:0.85rem; }
+    button.btn-secondary { background:#334155; color:var(--text); border:none; padding:0.45rem 0.85rem; border-radius:5px; font-weight:600; cursor:pointer; font-size:0.85rem; }
+    button.btn-danger { background:var(--danger); color:#fff; border:none; padding:0.3rem 0.6rem; border-radius:4px; cursor:pointer; font-size:0.8rem; }
     .badge { display:inline-block; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.75rem; background:#0ea5e933; color:var(--accent); }
+    .modal-backdrop { position:fixed; inset:0; background:rgba(2,6,23,0.75); display:flex; align-items:center; justify-content:center; padding:1rem; z-index:50; }
+    .modal { background:var(--card); border:1px solid var(--border); border-radius:10px; width:100%; max-width:480px; padding:1.25rem; box-shadow:0 24px 60px rgba(0,0,0,0.55); }
+    .modal-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; padding-bottom:0.6rem; border-bottom:1px solid var(--border); }
+    .modal-header h3 { margin:0; font-size:1.05rem; color:var(--accent); }
+    .modal-close { background:transparent; border:none; color:var(--muted); font-size:1.25rem; cursor:pointer; line-height:1; }
+    .form-grid { display:flex; flex-direction:column; gap:0.75rem; }
+    .field label { display:block; font-size:0.8rem; color:var(--muted); margin-bottom:0.25rem; font-weight:600; }
+    .modal-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:1rem; padding-top:0.75rem; border-top:1px solid var(--border); }
   </style>
 </head>
-<body x-data="{ tab: 'dashboard' }">
+<body x-data="{ tab: 'dashboard', modal: null }" @keydown.escape.window="modal = null">
   <aside class="sidebar">
     <div class="brand">
       <h1>Sideband PBX</h1>
@@ -71,7 +82,6 @@
   </aside>
 
   <main>
-
     <!-- DASHBOARD -->
     <section x-show="tab==='dashboard'">
       <div class="grid">
@@ -125,24 +135,13 @@
     <!-- EXTENSIONS -->
     <section x-show="tab==='extensions'" style="display:none">
       <div class="card">
-        <h2>Add Extension (4-Digit Standard)</h2>
-        <form class="inline" method="POST" action="/extensions/create">
-          <input name="number" placeholder="4-digit Ext (e.g. 1003)" pattern="\d{4}" maxlength="4" required />
-          <input name="caller_id" placeholder="Caller ID Name" required />
-          <input name="sip_secret" placeholder="SIP Secret" required />
-          <select name="location_id">
-            <option value="">-- Location --</option>
-            {{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-          </select>
-          <select name="voicemail_box_id">
-            <option value="">-- Standalone VM --</option>
-            {{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-          </select>
-          <button class="btn" type="submit">Create Extension</button>
-        </form>
-      </div>
-      <div class="card">
-        <h2>Extensions</h2>
+        <div class="card-header">
+          <h2>Extensions (4-Digit Standard)</h2>
+          <div style="display:flex;gap:0.5rem">
+            <button class="btn-secondary" @click="modal='ext-locations'">Multi-Location Access</button>
+            <button class="btn" @click="modal='new-ext'">+ New Extension</button>
+          </div>
+        </div>
         <table>
           <thead><tr><th>Number</th><th>Caller ID</th><th>Location</th><th>SIP Secret</th><th>Actions</th></tr></thead>
           <tbody>
@@ -160,41 +159,22 @@
           </tbody>
         </table>
       </div>
-      <div class="card">
-        <h2>Centralized Receptionist: Multi-Location Park/Pickup Access</h2>
-        <form class="inline" method="POST" action="/extensions/locations">
-          <select name="extension_id" required>
-            {{range .Extensions}}<option value="{{.ID}}">{{.Number}} ({{.CallerID}})</option>{{end}}
-          </select>
-          <select name="location_ids" multiple size="4" style="min-width:220px">
-            {{range .Locations}}<option value="{{.ID}}">{{.Name}} ({{.SiteCode}})</option>{{end}}
-          </select>
-          <button class="btn" type="submit">Save Accessible Locations</button>
-        </form>
-      </div>
     </section>
 
     <!-- RING GROUPS, IVR & QUEUES -->
     <section x-show="tab==='routing'" style="display:none">
       <div class="card">
-        <h2>Ring Groups</h2>
-        <form class="inline" method="POST" action="/ringgroups/create">
-          <input name="number" placeholder="Ext (e.g. 2000)" style="width:110px" required />
-          <input name="name" placeholder="Name (Sales)" required />
-          <select name="strategy"><option value="simultaneous">Simultaneous</option><option value="hunt">Hunt</option></select>
-          <input name="members" placeholder="Members (1001,1002)" required />
-          <input name="ring_timeout_sec" type="number" value="25" style="width:80px" />
-          <select name="overflow_id">
-            <option value="">-- Overflow VM --</option>
-            {{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-          </select>
-          <button class="btn" type="submit">Add Ring Group</button>
-        </form>
-        <table style="margin-top:0.75rem">
+        <div class="card-header">
+          <h2>Ring Groups</h2>
+          <button class="btn" @click="modal='new-rg'">+ New Ring Group</button>
+        </div>
+        <table>
           <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Members</th><th>Timeout</th></tr></thead>
           <tbody>
             {{range .RingGroups}}
             <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Members}}</td><td>{{.RingTimeoutSec}}s</td></tr>
+            {{else}}
+            <tr><td colspan="5" style="color:var(--muted)">No ring groups configured</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -202,47 +182,34 @@
 
       <div class="grid">
         <div class="card">
-          <h2>Digital Receptionist (IVR)</h2>
-          <form class="inline" method="POST" action="/ivrs/create">
-            <input name="number" placeholder="Ext (e.g. 3000)" style="width:110px" required />
-            <input name="name" placeholder="Name (Main Menu)" required />
-            <input name="timeout_sec" type="number" value="10" style="width:70px" />
-            <input name="options_json" placeholder='{"1":{"dest_type":"extension","dest_id":"1001"}}' style="min-width:240px" />
-            <select name="timeout_dest_id">
-              <option value="">-- Timeout VM --</option>
-              {{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-            </select>
-            <button class="btn" type="submit">Add IVR</button>
-          </form>
-          <table style="margin-top:0.75rem">
+          <div class="card-header">
+            <h2>Digital Receptionist (IVR)</h2>
+            <button class="btn" @click="modal='new-ivr'">+ New IVR</button>
+          </div>
+          <table>
             <thead><tr><th>Number</th><th>Name</th><th>Timeout</th></tr></thead>
             <tbody>
               {{range .IVRs}}
               <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.TimeoutSec}}s</td></tr>
+              {{else}}
+              <tr><td colspan="3" style="color:var(--muted)">No IVRs configured</td></tr>
               {{end}}
             </tbody>
           </table>
         </div>
 
         <div class="card">
-          <h2>Call Queues</h2>
-          <form class="inline" method="POST" action="/queues/create">
-            <input name="number" placeholder="Ext (e.g. 4000)" style="width:110px" required />
-            <input name="name" placeholder="Name (Support)" required />
-            <select name="strategy"><option value="ring_all">Ring All</option><option value="round_robin">Round Robin</option></select>
-            <input name="agents" placeholder="Agents (1001,1002)" required />
-            <input name="max_wait_sec" type="number" value="120" style="width:80px" />
-            <select name="overflow_id">
-              <option value="">-- Overflow VM --</option>
-              {{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-            </select>
-            <button class="btn" type="submit">Add Queue</button>
-          </form>
-          <table style="margin-top:0.75rem">
+          <div class="card-header">
+            <h2>Call Queues</h2>
+            <button class="btn" @click="modal='new-queue'">+ New Queue</button>
+          </div>
+          <table>
             <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Agents</th></tr></thead>
             <tbody>
               {{range .CallQueues}}
               <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Agents}}</td></tr>
+              {{else}}
+              <tr><td colspan="4" style="color:var(--muted)">No call queues configured</td></tr>
               {{end}}
             </tbody>
           </table>
@@ -250,13 +217,11 @@
       </div>
 
       <div class="card">
-        <h2>Named Conference Rooms (Weekly Auto-Rotating PIN)</h2>
-        <form class="inline" method="POST" action="/conferences/create">
-          <input name="number" placeholder="4-digit Number (e.g. 8000)" pattern="\d{4}" maxlength="4" required />
-          <input name="name" placeholder="Room Name (Executive Bridge)" required />
-          <button class="btn" type="submit">Create Conference Room</button>
-        </form>
-        <table style="margin-top:0.75rem">
+        <div class="card-header">
+          <h2>Named Conference Rooms (Weekly Auto-Rotating PIN)</h2>
+          <button class="btn" @click="modal='new-conf'">+ New Conference Room</button>
+        </div>
+        <table>
           <thead><tr><th>Number</th><th>Name</th><th>Current Weekly PIN</th><th>Last Rotated</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .ConferenceRooms}}
@@ -282,22 +247,11 @@
     <!-- TRUNKS & ROUTES -->
     <section x-show="tab==='trunks'" style="display:none">
       <div class="card">
-        <h2>Add SIP Trunk (Twilio / Yealink SBC Gateway)</h2>
-        <form class="inline" method="POST" action="/trunks/create">
-          <input name="name" placeholder="Name (Twilio / Branch SBC)" required />
-          <input name="host" placeholder="Host (example.pstn.twilio.com)" required />
-          <input name="port" type="number" value="5060" style="width:90px" />
-          <select name="transport"><option value="udp">UDP</option><option value="tcp">TCP</option><option value="tls">TLS</option></select>
-          <input name="username" placeholder="Username" />
-          <input name="password" placeholder="Password" type="password" />
-          <input name="from_domain" placeholder="From Domain" />
-          <input name="codecs" placeholder="Codecs (PCMU,PCMA,G722)" value="PCMU,PCMA" />
-          <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.85rem">
-            <input type="checkbox" name="is_sbc_gateway" /> SBC Gateway
-          </label>
-          <button class="btn" type="submit">Add Trunk</button>
-        </form>
-        <table style="margin-top:1rem">
+        <div class="card-header">
+          <h2>SIP Trunks (Twilio / Yealink SBC Gateways)</h2>
+          <button class="btn" @click="modal='new-trunk'">+ New Trunk</button>
+        </div>
+        <table>
           <thead><tr><th>Name</th><th>Host</th><th>Transport</th><th>Codecs</th><th>Type</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .Trunks}}
@@ -320,39 +274,33 @@
 
       <div class="grid">
         <div class="card">
-          <h2>Inbound DID Routes</h2>
-          <form class="inline" method="POST" action="/routes/inbound/create">
-            <input name="name" placeholder="Route Name" required />
-            <input name="did_pattern" placeholder="DID (e.g. +1555* or *)" required />
-            <input name="destination_id" placeholder="Target Ext (e.g. 1001)" required />
-            <button class="btn" type="submit">Add</button>
-          </form>
-          <table style="margin-top:0.75rem">
+          <div class="card-header">
+            <h2>Inbound DID Routes</h2>
+            <button class="btn" @click="modal='new-inbound'">+ New Inbound</button>
+          </div>
+          <table>
             <thead><tr><th>Name</th><th>DID Pattern</th><th>Target Ext</th></tr></thead>
             <tbody>
               {{range .InboundRoutes}}
               <tr><td>{{.Name}}</td><td>{{.DIDPattern}}</td><td>{{.DestinationID}}</td></tr>
+              {{else}}
+              <tr><td colspan="3" style="color:var(--muted)">No inbound routes</td></tr>
               {{end}}
             </tbody>
           </table>
         </div>
         <div class="card">
-          <h2>Outbound Routes</h2>
-          <form class="inline" method="POST" action="/routes/outbound/create">
-            <input name="name" placeholder="Route Name" required />
-            <input name="pattern" placeholder="Pattern (e.g. +1* or 9*)" required />
-            <select name="trunk_id" required>
-              {{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-            </select>
-            <input name="strip_digits" type="number" value="0" style="width:70px" title="Strip digits" />
-            <input name="prepend" placeholder="Prepend" style="width:90px" />
-            <button class="btn" type="submit">Add</button>
-          </form>
-          <table style="margin-top:0.75rem">
+          <div class="card-header">
+            <h2>Outbound Routes</h2>
+            <button class="btn" @click="modal='new-outbound'">+ New Outbound</button>
+          </div>
+          <table>
             <thead><tr><th>Name</th><th>Pattern</th><th>Trunk ID</th></tr></thead>
             <tbody>
               {{range .OutboundRoutes}}
               <tr><td>{{.Name}}</td><td>{{.Pattern}}</td><td>{{.TrunkID}}</td></tr>
+              {{else}}
+              <tr><td colspan="3" style="color:var(--muted)">No outbound routes</td></tr>
               {{end}}
             </tbody>
           </table>
@@ -361,14 +309,11 @@
 
       <div class="grid">
         <div class="card">
-          <h2>Country Dialing Rules (E.164)</h2>
-          <form class="inline" method="POST" action="/routes/country/create">
-            <input name="country_code" placeholder="Code (e.g. 1, 44, 1900)" style="width:140px" required />
-            <select name="action"><option value="allow">Allow</option><option value="block">Block</option></select>
-            <input name="description" placeholder="Description" />
-            <button class="btn" type="submit">Add</button>
-          </form>
-          <table style="margin-top:0.75rem">
+          <div class="card-header">
+            <h2>Country Dialing Rules (E.164)</h2>
+            <button class="btn" @click="modal='new-country'">+ New Rule</button>
+          </div>
+          <table>
             <thead><tr><th>Code</th><th>Action</th><th>Description</th><th></th></tr></thead>
             <tbody>
               {{range .CountryRules}}
@@ -381,19 +326,19 @@
                   </form>
                 </td>
               </tr>
+              {{else}}
+              <tr><td colspan="4" style="color:var(--muted)">No country rules</td></tr>
               {{end}}
             </tbody>
           </table>
         </div>
 
         <div class="card">
-          <h2>Inbound CID Blacklist</h2>
-          <form class="inline" method="POST" action="/cid/blacklist/create">
-            <input name="pattern" placeholder="CID Pattern (e.g. +1800*)" required />
-            <input name="reason" placeholder="Reason (Spam)" />
-            <button class="btn" type="submit">Block</button>
-          </form>
-          <table style="margin-top:0.75rem">
+          <div class="card-header">
+            <h2>Inbound CID Blacklist</h2>
+            <button class="btn" @click="modal='new-blacklist'">+ Block CID</button>
+          </div>
+          <table>
             <thead><tr><th>Pattern</th><th>Reason</th><th></th></tr></thead>
             <tbody>
               {{range .CIDBlacklist}}
@@ -406,6 +351,8 @@
                   </form>
                 </td>
               </tr>
+              {{else}}
+              <tr><td colspan="3" style="color:var(--muted)">No blocked caller IDs</td></tr>
               {{end}}
             </tbody>
           </table>
@@ -413,39 +360,32 @@
       </div>
 
       <div class="card">
-        <h2>Inbound CID Rules (Rewrite &amp; VIP Routing)</h2>
-        <form class="inline" method="POST" action="/cid/rules/create">
-          <input name="name" placeholder="Rule Name" required />
-          <input name="cid_pattern" placeholder="CID Pattern (e.g. +1555*)" required />
-          <input name="did_pattern" placeholder="DID Pattern (*)" value="*" />
-          <input name="rewrite_number" placeholder="Rewrite CID (optional)" />
-          <input name="destination_id" placeholder="Override Ext (optional)" />
-          <button class="btn" type="submit">Add CID Rule</button>
-        </form>
-        <table style="margin-top:0.75rem">
+        <div class="card-header">
+          <h2>Inbound CID Rules (Rewrite &amp; VIP Routing)</h2>
+          <button class="btn" @click="modal='new-cid-rule'">+ New CID Rule</button>
+        </div>
+        <table>
           <thead><tr><th>Name</th><th>CID</th><th>DID</th><th>Rewrite</th><th>Target Ext</th></tr></thead>
           <tbody>
             {{range .InboundCIDRules}}
             <tr><td>{{.Name}}</td><td>{{.CIDPattern}}</td><td>{{.DIDPattern}}</td><td>{{.RewriteNumber}}</td><td>{{.DestinationID}}</td></tr>
+            {{else}}
+            <tr><td colspan="5" style="color:var(--muted)">No inbound CID rules</td></tr>
             {{end}}
           </tbody>
         </table>
       </div>
     </section>
 
-    <!-- LOCATIONS & VOICEMAIL -->
+    <!-- LOCATIONS, DEPTS & VOICEMAIL -->
     <section x-show="tab==='org'" style="display:none">
       <div class="grid">
         <div class="card">
-          <h2>Locations</h2>
-          <form class="inline" method="POST" action="/locations/create">
-            <input name="name" placeholder="Location Name (e.g. IA)" required />
-            <input name="site_code" placeholder="Site Code (e.g. 02)" maxlength="4" style="width:110px" required />
-            <input name="timezone" value="America/Chicago" />
-            <input name="default_caller_id" placeholder="Default CID" />
-            <button class="btn" type="submit">Add Location</button>
-          </form>
-          <table style="margin-top:0.75rem">
+          <div class="card-header">
+            <h2>Locations</h2>
+            <button class="btn" @click="modal='new-location'">+ New Location</button>
+          </div>
+          <table>
             <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Default CID</th></tr></thead>
             <tbody>
               {{range .Locations}}
@@ -455,14 +395,11 @@
           </table>
         </div>
         <div class="card">
-          <h2>Standalone Voicemail Boxes</h2>
-          <form class="inline" method="POST" action="/voicemail/create">
-            <input name="name" placeholder="Mailbox Name" required />
-            <input name="pin" placeholder="PIN" value="1234" style="width:80px" />
-            <input name="email_to" placeholder="Email notification" />
-            <button class="btn" type="submit">Add Mailbox</button>
-          </form>
-          <table style="margin-top:0.75rem">
+          <div class="card-header">
+            <h2>Standalone Voicemail Boxes</h2>
+            <button class="btn" @click="modal='new-vm'">+ New Mailbox</button>
+          </div>
+          <table>
             <thead><tr><th>Name</th><th>PIN</th><th>Email</th></tr></thead>
             <tbody>
               {{range .VoicemailBoxes}}
@@ -474,5 +411,198 @@
       </div>
     </section>
   </main>
+
+  <!-- MODALS -->
+  <div class="modal-backdrop" x-show="modal !== null" style="display:none" @click.self="modal = null">
+    <!-- New Extension -->
+    <div class="modal" x-show="modal === 'new-ext'">
+      <div class="modal-header"><h3>New Extension (4-Digit)</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/extensions/create">
+        <div class="field"><label>Extension Number (4 digits)</label><input name="number" placeholder="1003" pattern="\d{4}" maxlength="4" required /></div>
+        <div class="field"><label>Caller ID Name</label><input name="caller_id" placeholder="Jane Doe" required /></div>
+        <div class="field"><label>SIP Secret</label><input name="sip_secret" placeholder="Strong secret" required /></div>
+        <div class="field"><label>Primary Location</label>
+          <select name="location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="field"><label>Standalone Voicemail Box</label>
+          <select name="voicemail_box_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Extension</button></div>
+      </form>
+    </div>
+
+    <!-- Multi-Location Access -->
+    <div class="modal" x-show="modal === 'ext-locations'">
+      <div class="modal-header"><h3>Receptionist Multi-Location Access</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/extensions/locations">
+        <div class="field"><label>Extension</label>
+          <select name="extension_id" required>{{range .Extensions}}<option value="{{.ID}}">{{.Number}} ({{.CallerID}})</option>{{end}}</select>
+        </div>
+        <div class="field"><label>Accessible Locations (Ctrl/Shift-click for multiple)</label>
+          <select name="location_ids" multiple size="6">{{range .Locations}}<option value="{{.ID}}">{{.Name}} ({{.SiteCode}})</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Access</button></div>
+      </form>
+    </div>
+
+    <!-- New Ring Group -->
+    <div class="modal" x-show="modal === 'new-rg'">
+      <div class="modal-header"><h3>New Ring Group</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/ringgroups/create">
+        <div class="field"><label>Ring Group Number</label><input name="number" placeholder="2000" required /></div>
+        <div class="field"><label>Name</label><input name="name" placeholder="Sales" required /></div>
+        <div class="field"><label>Strategy</label><select name="strategy"><option value="simultaneous">Simultaneous</option><option value="hunt">Hunt</option></select></div>
+        <div class="field"><label>Member Extensions (comma-separated)</label><input name="members" placeholder="1001,1002" required /></div>
+        <div class="field"><label>Ring Timeout (seconds)</label><input name="ring_timeout_sec" type="number" value="25" /></div>
+        <div class="field"><label>Overflow Voicemail Box</label>
+          <select name="overflow_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Ring Group</button></div>
+      </form>
+    </div>
+
+    <!-- New IVR -->
+    <div class="modal" x-show="modal === 'new-ivr'">
+      <div class="modal-header"><h3>New Digital Receptionist (IVR)</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/ivrs/create">
+        <div class="field"><label>IVR Number</label><input name="number" placeholder="3000" required /></div>
+        <div class="field"><label>Name</label><input name="name" placeholder="Main Menu" required /></div>
+        <div class="field"><label>Timeout (seconds)</label><input name="timeout_sec" type="number" value="10" /></div>
+        <div class="field"><label>DTMF Options JSON</label><input name="options_json" placeholder='{"1":{"dest_type":"extension","dest_id":"1001"}}' /></div>
+        <div class="field"><label>Timeout Voicemail Box</label>
+          <select name="timeout_dest_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create IVR</button></div>
+      </form>
+    </div>
+
+    <!-- New Call Queue -->
+    <div class="modal" x-show="modal === 'new-queue'">
+      <div class="modal-header"><h3>New Call Queue</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/queues/create">
+        <div class="field"><label>Queue Number</label><input name="number" placeholder="4000" required /></div>
+        <div class="field"><label>Name</label><input name="name" placeholder="Support" required /></div>
+        <div class="field"><label>Strategy</label><select name="strategy"><option value="ring_all">Ring All</option><option value="round_robin">Round Robin</option></select></div>
+        <div class="field"><label>Agent Extensions (comma-separated)</label><input name="agents" placeholder="1001,1002" required /></div>
+        <div class="field"><label>Max Wait (seconds)</label><input name="max_wait_sec" type="number" value="120" /></div>
+        <div class="field"><label>Overflow Voicemail Box</label>
+          <select name="overflow_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Queue</button></div>
+      </form>
+    </div>
+
+    <!-- New Conference Room -->
+    <div class="modal" x-show="modal === 'new-conf'">
+      <div class="modal-header"><h3>New Conference Room</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/conferences/create">
+        <div class="field"><label>4-Digit Room Number</label><input name="number" placeholder="8000" pattern="\d{4}" maxlength="4" required /></div>
+        <div class="field"><label>Room Name</label><input name="name" placeholder="Executive Bridge" required /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Room</button></div>
+      </form>
+    </div>
+
+    <!-- New Trunk -->
+    <div class="modal" x-show="modal === 'new-trunk'">
+      <div class="modal-header"><h3>New SIP Trunk / SBC Gateway</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/trunks/create">
+        <div class="field"><label>Name</label><input name="name" placeholder="Twilio / Branch SBC" required /></div>
+        <div class="field"><label>Host</label><input name="host" placeholder="example.pstn.twilio.com" required /></div>
+        <div class="field"><label>Port &amp; Transport</label>
+          <div style="display:flex;gap:0.5rem">
+            <input name="port" type="number" value="5060" style="width:100px" />
+            <select name="transport"><option value="udp">UDP</option><option value="tcp">TCP</option><option value="tls">TLS</option></select>
+          </div>
+        </div>
+        <div class="field"><label>Username</label><input name="username" /></div>
+        <div class="field"><label>Password</label><input name="password" type="password" /></div>
+        <div class="field"><label>From Domain</label><input name="from_domain" /></div>
+        <div class="field"><label>Codecs</label><input name="codecs" value="PCMU,PCMA" /></div>
+        <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem"><input type="checkbox" name="is_sbc_gateway" /> Yealink / Branch SBC Gateway</label>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Trunk</button></div>
+      </form>
+    </div>
+
+    <!-- New Inbound Route -->
+    <div class="modal" x-show="modal === 'new-inbound'">
+      <div class="modal-header"><h3>New Inbound DID Route</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/routes/inbound/create">
+        <div class="field"><label>Route Name</label><input name="name" placeholder="Main DID" required /></div>
+        <div class="field"><label>DID Pattern</label><input name="did_pattern" placeholder="+1555* or *" required /></div>
+        <div class="field"><label>Target Extension</label><input name="destination_id" placeholder="1001" required /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Route</button></div>
+      </form>
+    </div>
+
+    <!-- New Outbound Route -->
+    <div class="modal" x-show="modal === 'new-outbound'">
+      <div class="modal-header"><h3>New Outbound Route</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/routes/outbound/create">
+        <div class="field"><label>Route Name</label><input name="name" placeholder="US Outbound" required /></div>
+        <div class="field"><label>Dial Pattern</label><input name="pattern" placeholder="+1* or 9*" required /></div>
+        <div class="field"><label>Trunk</label><select name="trunk_id" required>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
+        <div class="field"><label>Strip Digits</label><input name="strip_digits" type="number" value="0" /></div>
+        <div class="field"><label>Prepend</label><input name="prepend" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Route</button></div>
+      </form>
+    </div>
+
+    <!-- New Country Rule -->
+    <div class="modal" x-show="modal === 'new-country'">
+      <div class="modal-header"><h3>New Country Dialing Rule</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/routes/country/create">
+        <div class="field"><label>Country Code (digits)</label><input name="country_code" placeholder="1, 44, 1900" required /></div>
+        <div class="field"><label>Action</label><select name="action"><option value="allow">Allow</option><option value="block">Block</option></select></div>
+        <div class="field"><label>Description</label><input name="description" placeholder="US / Canada" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Rule</button></div>
+      </form>
+    </div>
+
+    <!-- New CID Blacklist -->
+    <div class="modal" x-show="modal === 'new-blacklist'">
+      <div class="modal-header"><h3>Block Inbound Caller ID</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/cid/blacklist/create">
+        <div class="field"><label>CID Pattern</label><input name="pattern" placeholder="+1800*" required /></div>
+        <div class="field"><label>Reason</label><input name="reason" placeholder="Spam" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Block CID</button></div>
+      </form>
+    </div>
+
+    <!-- New CID Rule -->
+    <div class="modal" x-show="modal === 'new-cid-rule'">
+      <div class="modal-header"><h3>New Inbound CID Rule</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/cid/rules/create">
+        <div class="field"><label>Rule Name</label><input name="name" placeholder="VIP Routing" required /></div>
+        <div class="field"><label>CID Pattern</label><input name="cid_pattern" placeholder="+1555*" required /></div>
+        <div class="field"><label>DID Pattern</label><input name="did_pattern" value="*" /></div>
+        <div class="field"><label>Rewrite CID (optional)</label><input name="rewrite_number" /></div>
+        <div class="field"><label>Override Target Ext (optional)</label><input name="destination_id" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save CID Rule</button></div>
+      </form>
+    </div>
+
+    <!-- New Location -->
+    <div class="modal" x-show="modal === 'new-location'">
+      <div class="modal-header"><h3>New Location</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/locations/create">
+        <div class="field"><label>Location Name</label><input name="name" placeholder="Des Moines (IA)" required /></div>
+        <div class="field"><label>Site Code</label><input name="site_code" placeholder="02" maxlength="4" required /></div>
+        <div class="field"><label>Timezone</label><input name="timezone" value="America/Chicago" /></div>
+        <div class="field"><label>Default Caller ID</label><input name="default_caller_id" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Location</button></div>
+      </form>
+    </div>
+
+    <!-- New Voicemail Box -->
+    <div class="modal" x-show="modal === 'new-vm'">
+      <div class="modal-header"><h3>New Standalone Voicemail Box</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/voicemail/create">
+        <div class="field"><label>Mailbox Name</label><input name="name" placeholder="IA Reception VM" required /></div>
+        <div class="field"><label>PIN</label><input name="pin" value="1234" /></div>
+        <div class="field"><label>Email Notification</label><input name="email_to" placeholder="reception@example.com" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Mailbox</button></div>
+      </form>
+    </div>
+  </div>
 </body>
 </html>

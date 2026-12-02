@@ -46,6 +46,7 @@
   * Data Retention policies (offload CDRs, audit logs, event logs)
 * [ ] **Reporting & Analytics:** Inbound/outbound logs, extension stats, ring group stats, call queue stats, agent stats
 * [ ] **Operations:** Audit Logs, Event Logs, Email Alerts, System Monitoring, and **Browser VoIP / WebRTC Connectivity & Echo Test** (checks WebSocket, STUN/TURN ICE gathering, UDP/RTP reachability, latency/jitter, and mic access)
+* [ ] **Unified Role-Based Interface:** Combine the WebRTC Softphone and Admin Console into a single unified UI with **Roles & Permission Levels** (e.g., User, Receptionist, Location Manager, Admin) scoping which admin functions are visible
 
 ## Milestone 6: Integrations & Specialized Add-ons
 * [ ] **Microsoft 365 (M365):**
