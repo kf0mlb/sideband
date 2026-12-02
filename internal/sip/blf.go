@@ -36,20 +36,22 @@ type blfSubscription struct {
 
 // BLFManager tracks SIP dialog-event subscriptions and sends NOTIFY updates.
 type BLFManager struct {
-	mu     sync.RWMutex
-	subs   map[string][]*blfSubscription // keyed by watched target (ext or orbit)
-	states map[string]BLFState
-	client *sipgo.Client
-	realm  string
+	mu              sync.RWMutex
+	subs            map[string][]*blfSubscription // keyed by watched target (ext or locID:orbit)
+	states          map[string]BLFState
+	client          *sipgo.Client
+	realm           string
+	resolveLocation func(ext string) int64
 }
 
 // NewBLFManager creates a BLF subscription manager.
-func NewBLFManager(client *sipgo.Client, realm string) *BLFManager {
+func NewBLFManager(client *sipgo.Client, realm string, resolveLoc func(string) int64) *BLFManager {
 	return &BLFManager{
-		subs:   make(map[string][]*blfSubscription),
-		states: make(map[string]BLFState),
-		client: client,
-		realm:  realm,
+		subs:            make(map[string][]*blfSubscription),
+		states:          make(map[string]BLFState),
+		client:          client,
+		realm:           realm,
+		resolveLocation: resolveLoc,
 	}
 }
 
@@ -70,6 +72,13 @@ func (b *BLFManager) HandleSubscribe(req *sip.Request, tx sip.ServerTransaction)
 	if target == "" {
 		_ = tx.Respond(sip.NewResponseFromRequest(req, 404, "Not Found", nil))
 		return
+	}
+	// Scope parking orbit BLF (701..709) to the subscribing extension's LocationID.
+	if len(target) == 3 && strings.HasPrefix(target, "70") && b.resolveLocation != nil {
+		if f := req.From(); f != nil {
+			locID := b.resolveLocation(f.Address.User)
+			target = fmt.Sprintf("%d:%s", locID, target)
+		}
 	}
 
 	expires := 600

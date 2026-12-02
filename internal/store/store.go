@@ -57,6 +57,7 @@ func (s *Store) migrate() error {
 CREATE TABLE IF NOT EXISTS locations (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL UNIQUE,
+	site_code TEXT NOT NULL DEFAULT '01',
 	timezone TEXT NOT NULL DEFAULT 'America/Chicago',
 	default_caller_id TEXT NOT NULL DEFAULT '',
 	emergency_cid TEXT NOT NULL DEFAULT ''
@@ -207,10 +208,17 @@ CREATE TABLE IF NOT EXISTS inbound_routes (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
 	did_pattern TEXT NOT NULL,
+	location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
 	destination_type TEXT NOT NULL,
 	destination_id TEXT NOT NULL,
 	priority INTEGER NOT NULL DEFAULT 100,
 	enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS extension_locations (
+	extension_id INTEGER NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+	location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+	PRIMARY KEY (extension_id, location_id)
 );
 
 CREATE TABLE IF NOT EXISTS outbound_routes (
@@ -245,6 +253,8 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	}
 	// Best-effort additive migration for existing dev DBs.
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN is_sbc_gateway INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN site_code TEXT NOT NULL DEFAULT '01'`)
+	_, _ = s.db.Exec(`ALTER TABLE inbound_routes ADD COLUMN location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL`)
 	return nil
 }
 
@@ -377,7 +387,7 @@ func (s *Store) DeleteExtension(id int64) error {
 
 // ListLocations returns all configured locations.
 func (s *Store) ListLocations() ([]Location, error) {
-	rows, err := s.db.Query(`SELECT id, name, timezone, default_caller_id, emergency_cid FROM locations ORDER BY name ASC`)
+	rows, err := s.db.Query(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid FROM locations ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +395,7 @@ func (s *Store) ListLocations() ([]Location, error) {
 	var out []Location
 	for rows.Next() {
 		var l Location
-		if err := rows.Scan(&l.ID, &l.Name, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID); err != nil {
+		if err := rows.Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -398,8 +408,11 @@ func (s *Store) CreateLocation(l Location) (int64, error) {
 	if l.Timezone == "" {
 		l.Timezone = "America/Chicago"
 	}
-	res, err := s.db.Exec(`INSERT INTO locations (name, timezone, default_caller_id, emergency_cid) VALUES (?, ?, ?, ?)`,
-		l.Name, l.Timezone, l.DefaultCallerID, l.EmergencyCID)
+	if l.SiteCode == "" {
+		l.SiteCode = "01"
+	}
+	res, err := s.db.Exec(`INSERT INTO locations (name, site_code, timezone, default_caller_id, emergency_cid) VALUES (?, ?, ?, ?, ?)`,
+		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID)
 	if err != nil {
 		return 0, err
 	}
@@ -500,7 +513,7 @@ func (s *Store) DeleteTrunk(id int64) error {
 
 // ListInboundRoutes returns enabled or all inbound DID routes ordered by priority.
 func (s *Store) ListInboundRoutes() ([]InboundRoute, error) {
-	rows, err := s.db.Query(`SELECT id, name, did_pattern, destination_type, destination_id, priority, enabled FROM inbound_routes ORDER BY priority ASC`)
+	rows, err := s.db.Query(`SELECT id, name, did_pattern, location_id, destination_type, destination_id, priority, enabled FROM inbound_routes ORDER BY priority ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +522,7 @@ func (s *Store) ListInboundRoutes() ([]InboundRoute, error) {
 	for rows.Next() {
 		var r InboundRoute
 		var enabledInt int
-		if err := rows.Scan(&r.ID, &r.Name, &r.DIDPattern, &r.DestinationType, &r.DestinationID, &r.Priority, &enabledInt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.DIDPattern, &r.LocationID, &r.DestinationType, &r.DestinationID, &r.Priority, &enabledInt); err != nil {
 			return nil, err
 		}
 		r.Enabled = enabledInt == 1
@@ -524,8 +537,8 @@ func (s *Store) CreateInboundRoute(r InboundRoute) (int64, error) {
 	if r.Enabled {
 		enabled = 1
 	}
-	res, err := s.db.Exec(`INSERT INTO inbound_routes (name, did_pattern, destination_type, destination_id, priority, enabled) VALUES (?, ?, ?, ?, ?, ?)`,
-		r.Name, r.DIDPattern, r.DestinationType, r.DestinationID, r.Priority, enabled)
+	res, err := s.db.Exec(`INSERT INTO inbound_routes (name, did_pattern, location_id, destination_type, destination_id, priority, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, r.DIDPattern, r.LocationID, r.DestinationType, r.DestinationID, r.Priority, enabled)
 	if err != nil {
 		return 0, err
 	}

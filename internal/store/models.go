@@ -2,10 +2,11 @@ package store
 
 import "time"
 
-// Location represents a physical site or branch with its own caller ID and timezone.
+// Location represents a physical site or branch with its own caller ID, site code, and timezone.
 type Location struct {
 	ID              int64  `json:"id"`
 	Name            string `json:"name"`
+	SiteCode        string `json:"site_code"`
 	Timezone        string `json:"timezone"`
 	DefaultCallerID string `json:"default_caller_id"`
 	EmergencyCID    string `json:"emergency_cid"`
@@ -184,6 +185,7 @@ type InboundRoute struct {
 	ID              int64  `json:"id"`
 	Name            string `json:"name"`
 	DIDPattern      string `json:"did_pattern"`
+	LocationID      *int64 `json:"location_id"`
 	DestinationType string `json:"destination_type"`
 	DestinationID   string `json:"destination_id"`
 	Priority        int    `json:"priority"`

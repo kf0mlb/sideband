@@ -12,22 +12,52 @@ import (
 	"sideband/internal/store"
 )
 
-// ParkedCall holds a call parked in a numbered orbit (701..709) on MOH.
+// ParkedCall holds a call parked in a location-scoped orbit (e.g. loc 1 + orbit 701) on MOH.
 type ParkedCall struct {
-	Orbit      string
-	Call       *ActiveCall
-	CancelMOH  context.CancelFunc
-	ParkedAt   time.Time
+	Key          string
+	Orbit        string
+	LocationID   int64
+	LocationName string
+	FromNumber   string
+	Call         *ActiveCall
+	CancelMOH    context.CancelFunc
+	ParkedAt     time.Time
+}
+
+// ParkedCallSummary is a JSON-friendly view for centralized receptionists.
+type ParkedCallSummary struct {
+	Key          string `json:"key"`
+	Orbit        string `json:"orbit"`
+	LocationID   int64  `json:"location_id"`
+	LocationName string `json:"location_name"`
+	FromNumber   string `json:"from_number"`
+	Seconds      int    `json:"seconds"`
+}
+
+func parkKey(locID int64, orbit string) string {
+	return fmt.Sprintf("%d:%s", locID, orbit)
 }
 
 func (s *Server) parkCall(call *ActiveCall) string {
+	locID := call.LocationID
+	locName := call.LocationName
+	if locID == 0 {
+		if ext, err := s.store.GetExtensionByNumber(call.FromNumber); err == nil && ext.LocationID != nil {
+			locID = *ext.LocationID
+			locName = ext.LocationName
+		}
+	}
+	if locName == "" {
+		locName = "Default"
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	orbit := ""
 	for i := 701; i <= 709; i++ {
 		candidate := fmt.Sprintf("%d", i)
-		if _, used := s.parkedCalls[candidate]; !used {
+		if _, used := s.parkedCalls[parkKey(locID, candidate)]; !used {
 			orbit = candidate
 			break
 		}
@@ -35,36 +65,71 @@ func (s *Server) parkCall(call *ActiveCall) string {
 	if orbit == "" {
 		orbit = "701"
 	}
+	key := parkKey(locID, orbit)
 
 	mohCtx, cancelMOH := context.WithCancel(context.Background())
 	moh := media.GenerateBeepPCMU(392.0, 800)
 	go call.Relay.PlayPCMU(mohCtx, moh, true)
 
-	s.parkedCalls[orbit] = &ParkedCall{
-		Orbit:     orbit,
-		Call:      call,
-		CancelMOH: cancelMOH,
-		ParkedAt:  time.Now(),
+	s.parkedCalls[key] = &ParkedCall{
+		Key:          key,
+		Orbit:        orbit,
+		LocationID:   locID,
+		LocationName: locName,
+		FromNumber:   call.FromNumber,
+		Call:         call,
+		CancelMOH:    cancelMOH,
+		ParkedAt:     time.Now(),
 	}
 	if s.blf != nil {
-		s.blf.PublishState(orbit, BLFBusy)
+		s.blf.PublishState(key, BLFBusy)
 	}
 	return orbit
 }
 
-func (s *Server) retrieveParkedCall(ctx context.Context, retriever *ActiveCall, orbit string, legALocalPort int) error {
+func (s *Server) retrieveParkedCallLocal(ctx context.Context, retriever *ActiveCall, callerExt, orbit string, legALocalPort int) error {
+	var locID int64
+	if ext, err := s.store.GetExtensionByNumber(callerExt); err == nil && ext.LocationID != nil {
+		locID = *ext.LocationID
+	}
+	return s.retrieveParkedByKey(ctx, retriever, parkKey(locID, orbit), legALocalPort)
+}
+
+func (s *Server) retrieveParkedCallCrossSite(ctx context.Context, retriever *ActiveCall, callerExt, siteCode, orbit string, legALocalPort int) error {
+	loc, err := s.store.GetLocationBySiteCode(siteCode)
+	if err != nil {
+		return fmt.Errorf("unknown site code %s", siteCode)
+	}
+	allowed, err := s.store.ListAccessibleLocationIDs(callerExt)
+	if err != nil {
+		return err
+	}
+	hasAccess := false
+	for _, id := range allowed {
+		if id == loc.ID {
+			hasAccess = true
+			break
+		}
+	}
+	if !hasAccess {
+		return fmt.Errorf("extension %s does not have access to location %s", callerExt, loc.Name)
+	}
+	return s.retrieveParkedByKey(ctx, retriever, parkKey(loc.ID, orbit), legALocalPort)
+}
+
+func (s *Server) retrieveParkedByKey(ctx context.Context, retriever *ActiveCall, key string, legALocalPort int) error {
 	s.mu.Lock()
-	parked, ok := s.parkedCalls[orbit]
+	parked, ok := s.parkedCalls[key]
 	if ok {
-		delete(s.parkedCalls, orbit)
+		delete(s.parkedCalls, key)
 	}
 	s.mu.Unlock()
 
 	if !ok {
-		return fmt.Errorf("no parked call at orbit %s", orbit)
+		return fmt.Errorf("no parked call at %s", key)
 	}
 	if s.blf != nil {
-		s.blf.PublishState(orbit, BLFIdle)
+		s.blf.PublishState(key, BLFIdle)
 	}
 	parked.CancelMOH()
 
@@ -83,6 +148,76 @@ func (s *Server) retrieveParkedCall(ctx context.Context, retriever *ActiveCall, 
 	<-ctx.Done()
 	retriever.Relay.SetLegAPacketHook(nil)
 	parked.Call.Relay.SetLegAPacketHook(nil)
+	return nil
+}
+
+// ListParkedCallsForExtension returns active parked calls across all locations the extension can access.
+func (s *Server) ListParkedCallsForExtension(ext string) []ParkedCallSummary {
+	allowed, err := s.store.ListAccessibleLocationIDs(ext)
+	if err != nil {
+		return nil
+	}
+	allowedSet := make(map[int64]bool, len(allowed))
+	for _, id := range allowed {
+		allowedSet[id] = true
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []ParkedCallSummary
+	for _, p := range s.parkedCalls {
+		if p.LocationID == 0 || allowedSet[p.LocationID] {
+			out = append(out, ParkedCallSummary{
+				Key:          p.Key,
+				Orbit:        p.Orbit,
+				LocationID:   p.LocationID,
+				LocationName: p.LocationName,
+				FromNumber:   p.FromNumber,
+				Seconds:      int(time.Since(p.ParkedAt).Seconds()),
+			})
+		}
+	}
+	return out
+}
+
+// PickupParkedToExtension rings a receptionist's registered endpoint (Yealink or WebRTC) and bridges it to a parked call.
+func (s *Server) PickupParkedToExtension(ext, key string) error {
+	s.mu.Lock()
+	parked, ok := s.parkedCalls[key]
+	if ok {
+		delete(s.parkedCalls, key)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("parked call %s no longer available", key)
+	}
+	if s.blf != nil {
+		s.blf.PublishState(key, BLFIdle)
+	}
+	parked.CancelMOH()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		call := &ActiveCall{
+			ID:         fmt.Sprintf("pickup-%d", time.Now().UnixNano()),
+			Direction:  "internal",
+			FromNumber: parked.FromNumber,
+			ToNumber:   ext,
+			Relay:      media.NewRelaySession(s.pool),
+		}
+		if err := s.ringExtension(ctx, call, parked.FromNumber, ext, 0); err != nil {
+			log.Printf("pickup %s -> %s failed: %v", key, ext, err)
+			return
+		}
+		// Bridge call's Leg B (receptionist) with parked.Call's Leg A (caller).
+		call.Relay.SetLegBPacketHook(func(pkt []byte) {
+			parked.Call.Relay.SendToLegA(pkt)
+		})
+		parked.Call.Relay.SetLegAPacketHook(func(pkt []byte) {
+			call.Relay.SendToLegB(pkt)
+		})
+	}()
 	return nil
 }
 

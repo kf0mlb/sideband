@@ -53,6 +53,11 @@
       </div>
     </div>
 
+    <div id="parkedBox" style="display:none; margin-top:0.75rem; padding-top:0.75rem; border-top:1px solid var(--border)">
+      <div style="font-size:0.8rem; color:#94a3b8; margin-bottom:0.35rem; font-weight:700">PARKED CALLS (ACCESSIBLE LOCATIONS)</div>
+      <div id="parkedList" style="font-size:0.85rem"></div>
+    </div>
+
     <div id="log" class="log">Ready</div>
     <audio id="remoteAudio" autoplay></audio>
   </div>
@@ -80,6 +85,8 @@
           document.getElementById('regStatus').classList.add('ok');
           document.getElementById('authBox').style.display = 'none';
           document.getElementById('dialBox').style.display = 'block';
+          document.getElementById('parkedBox').style.display = 'block';
+          startParkedPoller(msg.extension);
           setLog('Registered as ' + msg.extension);
         } else if (msg.type === 'answer') {
           await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
@@ -151,6 +158,32 @@
       document.getElementById('callBtn').style.display = 'block';
       document.getElementById('hangupBtn').style.display = 'none';
       document.getElementById('incomingBox').style.display = 'none';
+    }
+
+    function startParkedPoller(ext) {
+      setInterval(async () => {
+        try {
+          const res = await fetch('/api/parked?ext=' + encodeURIComponent(ext));
+          const list = await res.json();
+          const el = document.getElementById('parkedList');
+          if (!list || list.length === 0) {
+            el.innerHTML = '<span style="color:#64748b">None</span>';
+            return;
+          }
+          el.innerHTML = list.map(p =>
+            `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.35rem">` +
+            `<span>[${p.location_name}] ${p.from_number} (${p.orbit}, ${p.seconds}s)</span>` +
+            `<button class="ok" style="flex:0;padding:0.25rem 0.5rem;font-size:0.75rem" onclick="pickupParked('${ext}','${p.key}')">Pick Up</button>` +
+            `</div>`
+          ).join('');
+        } catch {}
+      }, 2000);
+    }
+
+    async function pickupParked(ext, key) {
+      const body = new URLSearchParams({ ext, key });
+      await fetch('/api/parked/pickup', { method: 'POST', body });
+      setLog('Picking up ' + key + '...');
     }
   </script>
 </body>

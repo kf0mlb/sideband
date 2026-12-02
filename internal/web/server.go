@@ -47,6 +47,7 @@ func (s *Server) Handler() http.Handler {
 
 	// HTMX / Form actions
 	mux.HandleFunc("/extensions/create", s.handleCreateExtension)
+	mux.HandleFunc("/extensions/locations", s.handleSetExtensionLocations)
 	mux.HandleFunc("/extensions/delete", s.handleDeleteExtension)
 	mux.HandleFunc("/trunks/create", s.handleCreateTrunk)
 	mux.HandleFunc("/trunks/delete", s.handleDeleteTrunk)
@@ -68,6 +69,8 @@ func (s *Server) Handler() http.Handler {
 
 	// JSON status endpoints
 	mux.HandleFunc("/api/status", s.handleAPIStatus)
+	mux.HandleFunc("/api/parked", s.handleAPIParked)
+	mux.HandleFunc("/api/parked/pickup", s.handleAPIParkedPickup)
 
 	return mux
 }
@@ -271,6 +274,7 @@ func (s *Server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err := s.store.CreateLocation(store.Location{
 		Name:            r.FormValue("name"),
+		SiteCode:        r.FormValue("site_code"),
 		Timezone:        r.FormValue("timezone"),
 		DefaultCallerID: r.FormValue("default_caller_id"),
 		EmergencyCID:    r.FormValue("emergency_cid"),
@@ -280,6 +284,42 @@ func (s *Server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleSetExtensionLocations(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		extID, _ := strconv.ParseInt(r.FormValue("extension_id"), 10, 64)
+		var locIDs []int64
+		for _, v := range r.Form["location_ids"] {
+			if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+				locIDs = append(locIDs, id)
+			}
+		}
+		if extID > 0 {
+			_ = s.store.SetExtensionLocations(extID, locIDs)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleAPIParked(w http.ResponseWriter, r *http.Request) {
+	ext := r.URL.Query().Get("ext")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.sip.ListParkedCallsForExtension(ext))
+}
+
+func (s *Server) handleAPIParkedPickup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ext := r.FormValue("ext")
+	key := r.FormValue("key")
+	if err := s.sip.PickupParkedToExtension(ext, key); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) handleCreateCountryRule(w http.ResponseWriter, r *http.Request) {

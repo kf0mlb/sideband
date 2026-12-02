@@ -30,13 +30,15 @@ import (
 
 // ActiveCall represents a live B2BUA call bridging two legs (SIP or WebRTC).
 type ActiveCall struct {
-	ID         string
-	Direction  string
-	FromNumber string
-	ToNumber   string
-	TrunkName  string
-	StartedAt  time.Time
-	AnsweredAt *time.Time
+	ID           string
+	Direction    string
+	FromNumber   string
+	ToNumber     string
+	TrunkName    string
+	LocationID   int64
+	LocationName string
+	StartedAt    time.Time
+	AnsweredAt   *time.Time
 
 	Relay       *media.RelaySession
 	LegAServer  *sipgo.DialogServerSession
@@ -121,7 +123,6 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 		limiter:      NewAuthRateLimiter(cfg.AuthRateLimitPerMin),
 		pool:         pool,
 		hub:          hub,
-		blf:          NewBLFManager(client, cfg.SIPRealm),
 		ua:           ua,
 		srv:          srv,
 		client:       client,
@@ -131,6 +132,12 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 		conferences:  make(map[string]*media.ConferenceRoom),
 		parkedCalls:  make(map[string]*ParkedCall),
 	}
+	s.blf = NewBLFManager(client, cfg.SIPRealm, func(extNum string) int64 {
+		if ext, err := st.GetExtensionByNumber(extNum); err == nil && ext.LocationID != nil {
+			return *ext.LocationID
+		}
+		return 0
+	})
 
 	s.registerHandlers()
 	return s, nil
@@ -392,25 +399,40 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 	}
 
 	callCtx, cancel := context.WithCancel(context.Background())
+	var locID int64
+	var locName string
+	if !isTrunkCall && callerExt != nil && callerExt.LocationID != nil {
+		locID = *callerExt.LocationID
+		locName = callerExt.LocationName
+	}
 	call := &ActiveCall{
-		ID:         uuid.NewString(),
-		Direction:  direction,
-		FromNumber: fromNum,
-		ToNumber:   toNum,
-		TrunkName:  trunkName,
-		StartedAt:  time.Now().UTC(),
-		Relay:      relay,
-		LegAServer: legA,
-		CancelFunc: cancel,
+		ID:           uuid.NewString(),
+		Direction:    direction,
+		FromNumber:   fromNum,
+		ToNumber:     toNum,
+		TrunkName:    trunkName,
+		LocationID:   locID,
+		LocationName: locName,
+		StartedAt:    time.Now().UTC(),
+		Relay:        relay,
+		LegAServer:   legA,
+		CancelFunc:   cancel,
 	}
 
 	s.trackCall(call, legA.ID)
 
 	go func() {
 		if isTrunkCall {
-			fromNum, toNum = s.applyInboundCIDAndDID(fromNum, toNum)
+			var routeLocID int64
+			fromNum, toNum, routeLocID = s.applyInboundCIDAndDID(fromNum, toNum)
 			call.FromNumber = fromNum
 			call.ToNumber = toNum
+			if routeLocID > 0 {
+				call.LocationID = routeLocID
+				if loc, lErr := s.store.GetLocationByID(routeLocID); lErr == nil {
+					call.LocationName = loc.Name
+				}
+			}
 		}
 
 		err := s.connectLegB(callCtx, call, fromNum, toNum, legALocalPort)
@@ -818,7 +840,13 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 
 	case strings.HasPrefix(code, "*70") && len(code) == 4:
 		orbit := code[1:] // "701".."709"
-		return true, s.retrieveParkedCall(ctx, call, orbit, legALocalPort)
+		return true, s.retrieveParkedCallLocal(ctx, call, fromNum, orbit, legALocalPort)
+
+	case strings.HasPrefix(code, "*70") && len(code) == 6:
+		// Cross-location pickup: *70<2-digit site_code><1-digit orbit 1..9>
+		siteCode := code[3:5]
+		orbit := "70" + code[5:6]
+		return true, s.retrieveParkedCallCrossSite(ctx, call, fromNum, siteCode, orbit, legALocalPort)
 
 	case strings.HasPrefix(code, "*80") && len(code) == 4:
 		roomID := code[1:] // "800".."809"
@@ -945,7 +973,7 @@ func (s *Server) isCIDBlacklisted(cid string) (string, bool) {
 	return "", false
 }
 
-func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string) {
+func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string, int64) {
 	normFrom := dialplan.NormalizeE164(fromNum, s.cfg.DefaultCountryCode, false)
 	normTo := dialplan.NormalizeE164(toNum, s.cfg.DefaultCountryCode, false)
 
@@ -961,7 +989,7 @@ func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string) {
 					normFrom = r.RewriteNumber
 				}
 				if r.DestinationType == "extension" && r.DestinationID != "" {
-					return normFrom, r.DestinationID
+					return normFrom, r.DestinationID, 0
 				}
 				break
 			}
@@ -970,14 +998,18 @@ func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string) {
 
 	routes, err := s.store.ListInboundRoutes()
 	if err != nil {
-		return normFrom, toNum
+		return normFrom, toNum, 0
 	}
 	for _, r := range routes {
 		if r.Enabled && (matchPattern(r.DIDPattern, toNum) || matchPattern(r.DIDPattern, normTo)) && r.DestinationType == "extension" {
-			return normFrom, r.DestinationID
+			var locID int64
+			if r.LocationID != nil {
+				locID = *r.LocationID
+			}
+			return normFrom, r.DestinationID, locID
 		}
 	}
-	return normFrom, toNum
+	return normFrom, toNum, 0
 }
 
 func (s *Server) checkOutboundCountryAllowed(e164 string) error {

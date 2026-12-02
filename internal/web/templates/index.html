@@ -135,6 +135,18 @@
           </tbody>
         </table>
       </div>
+      <div class="card">
+        <h2>Centralized Receptionist: Multi-Location Park/Pickup Access</h2>
+        <form class="inline" method="POST" action="/extensions/locations">
+          <select name="extension_id" required>
+            {{range .Extensions}}<option value="{{.ID}}">{{.Number}} ({{.CallerID}})</option>{{end}}
+          </select>
+          <select name="location_ids" multiple size="4" style="min-width:220px">
+            {{range .Locations}}<option value="{{.ID}}">{{.Name}} ({{.SiteCode}})</option>{{end}}
+          </select>
+          <button class="btn" type="submit">Save Accessible Locations</button>
+        </form>
+      </div>
     </section>
 
     <!-- RING GROUPS, IVR & QUEUES -->
@@ -402,16 +414,17 @@
         <div class="card">
           <h2>Locations</h2>
           <form class="inline" method="POST" action="/locations/create">
-            <input name="name" placeholder="Location Name" required />
+            <input name="name" placeholder="Location Name (e.g. IA)" required />
+            <input name="site_code" placeholder="Site Code (e.g. 02)" maxlength="4" style="width:110px" required />
             <input name="timezone" value="America/Chicago" />
             <input name="default_caller_id" placeholder="Default CID" />
             <button class="btn" type="submit">Add Location</button>
           </form>
           <table style="margin-top:0.75rem">
-            <thead><tr><th>Name</th><th>Timezone</th><th>Default CID</th></tr></thead>
+            <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Default CID</th></tr></thead>
             <tbody>
               {{range .Locations}}
-              <tr><td>{{.Name}}</td><td>{{.Timezone}}</td><td>{{.DefaultCallerID}}</td></tr>
+              <tr><td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td><td>{{.DefaultCallerID}}</td></tr>
               {{end}}
             </tbody>
           </table>

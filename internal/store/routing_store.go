@@ -364,3 +364,65 @@ func (s *Store) CreateConferenceRoom(number, name string) (int64, error) {
 	}
 	return res.LastInsertId()
 }
+
+// GetLocationByID fetches a location by ID.
+func (s *Store) GetLocationByID(id int64) (*Location, error) {
+	var l Location
+	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid FROM locations WHERE id = ?`, id).
+		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID)
+	if err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// GetLocationBySiteCode fetches a location by its short numeric site code.
+func (s *Store) GetLocationBySiteCode(code string) (*Location, error) {
+	var l Location
+	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid FROM locations WHERE site_code = ?`, code).
+		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID)
+	if err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// SetExtensionLocations replaces the extra accessible locations for a centralized receptionist extension.
+func (s *Store) SetExtensionLocations(extensionID int64, locationIDs []int64) error {
+	if _, err := s.db.Exec(`DELETE FROM extension_locations WHERE extension_id = ?`, extensionID); err != nil {
+		return err
+	}
+	for _, locID := range locationIDs {
+		if _, err := s.db.Exec(`INSERT OR IGNORE INTO extension_locations (extension_id, location_id) VALUES (?, ?)`, extensionID, locID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ListAccessibleLocationIDs returns the extension's primary LocationID plus all granted extension_locations IDs.
+func (s *Store) ListAccessibleLocationIDs(extNumber string) ([]int64, error) {
+	ext, err := s.GetExtensionByNumber(extNumber)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[int64]bool)
+	var out []int64
+	if ext.LocationID != nil && *ext.LocationID > 0 {
+		seen[*ext.LocationID] = true
+		out = append(out, *ext.LocationID)
+	}
+	rows, err := s.db.Query(`SELECT location_id FROM extension_locations WHERE extension_id = ?`, ext.ID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var locID int64
+		if err := rows.Scan(&locID); err == nil && !seen[locID] {
+			seen[locID] = true
+			out = append(out, locID)
+		}
+	}
+	return out, rows.Err()
+}
