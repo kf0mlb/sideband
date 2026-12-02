@@ -1,5 +1,25 @@
 package store
 
+import (
+	"crypto/rand"
+	"fmt"
+	"math/big"
+	"time"
+)
+
+// IsValid4DigitExtension enforces the 4-digit extension standard (0000-9999).
+func IsValid4DigitExtension(num string) bool {
+	if len(num) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if num[i] < '0' || num[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // ListDepartments returns all departments.
 func (s *Store) ListDepartments() ([]Department, error) {
 	rows, err := s.db.Query(`SELECT id, name, location_id, hours_json, holidays_json FROM departments ORDER BY name ASC`)
@@ -247,4 +267,100 @@ func (s *Store) ListVoicemailMessages(boxID int64) ([]VoicemailMessage, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// GenerateRandomPIN creates a cryptographically random numeric PIN of length digits.
+func GenerateRandomPIN(digits int) string {
+	if digits <= 0 {
+		digits = 6
+	}
+	b := make([]byte, digits)
+	for i := 0; i < digits; i++ {
+		n, err := rand.Int(rand.Reader, big.NewInt(10))
+		if err != nil {
+			b[i] = '0'
+		} else {
+			b[i] = byte('0' + n.Int64())
+		}
+	}
+	return string(b)
+}
+
+// RotateConferencePINsIfDue rotates any conference room PIN older than 7 days.
+func (s *Store) RotateConferencePINsIfDue() error {
+	cutoff := time.Now().UTC().Add(-7 * 24 * time.Hour)
+	rows, err := s.db.Query(`SELECT id FROM conference_rooms WHERE pin_rotated_at <= ?`, cutoff)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+
+	now := time.Now().UTC()
+	for _, id := range ids {
+		_, _ = s.db.Exec(`UPDATE conference_rooms SET current_pin = ?, pin_rotated_at = ? WHERE id = ?`,
+			GenerateRandomPIN(6), now, id)
+	}
+	return nil
+}
+
+// ForceRotateConferencePIN immediately rotates a conference room's PIN.
+func (s *Store) ForceRotateConferencePIN(id int64) error {
+	_, err := s.db.Exec(`UPDATE conference_rooms SET current_pin = ?, pin_rotated_at = ? WHERE id = ?`,
+		GenerateRandomPIN(6), time.Now().UTC(), id)
+	return err
+}
+
+// ListConferenceRooms returns all named conference rooms (auto-rotating weekly PINs if due).
+func (s *Store) ListConferenceRooms() ([]ConferenceRoom, error) {
+	_ = s.RotateConferencePINsIfDue()
+	rows, err := s.db.Query(`SELECT id, number, name, current_pin, pin_rotated_at, enabled FROM conference_rooms ORDER BY number ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ConferenceRoom
+	for rows.Next() {
+		var c ConferenceRoom
+		var en int
+		if err := rows.Scan(&c.ID, &c.Number, &c.Name, &c.CurrentPIN, &c.PINRotatedAt, &en); err != nil {
+			return nil, err
+		}
+		c.Enabled = en == 1
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// GetConferenceRoomByNumber fetches an enabled conference room by its dialable number.
+func (s *Store) GetConferenceRoomByNumber(number string) (*ConferenceRoom, error) {
+	_ = s.RotateConferencePINsIfDue()
+	var c ConferenceRoom
+	var en int
+	err := s.db.QueryRow(`SELECT id, number, name, current_pin, pin_rotated_at, enabled FROM conference_rooms WHERE number = ? AND enabled = 1`, number).
+		Scan(&c.ID, &c.Number, &c.Name, &c.CurrentPIN, &c.PINRotatedAt, &en)
+	if err != nil {
+		return nil, err
+	}
+	c.Enabled = en == 1
+	return &c, nil
+}
+
+// CreateConferenceRoom creates a named conference room with an auto-generated 6-digit weekly PIN.
+func (s *Store) CreateConferenceRoom(number, name string) (int64, error) {
+	if !IsValid4DigitExtension(number) {
+		return 0, fmt.Errorf("conference room number %q must be 4 digits", number)
+	}
+	res, err := s.db.Exec(`INSERT INTO conference_rooms (number, name, current_pin, pin_rotated_at, enabled) VALUES (?, ?, ?, ?, 1)`,
+		number, name, GenerateRandomPIN(6), time.Now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }

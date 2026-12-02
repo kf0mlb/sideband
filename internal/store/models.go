@@ -168,6 +168,17 @@ type VoicemailMessage struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// ConferenceRoom represents a named, PIN-protected dial-in conference room
+// whose PIN auto-rotates weekly.
+type ConferenceRoom struct {
+	ID           int64     `json:"id"`
+	Number       string    `json:"number"`
+	Name         string    `json:"name"`
+	CurrentPIN   string    `json:"current_pin"`
+	PINRotatedAt time.Time `json:"pin_rotated_at"`
+	Enabled      bool      `json:"enabled"`
+}
+
 // InboundRoute maps an incoming DID pattern to a destination (extension, ring_group, queue, ivr, voicemail).
 type InboundRoute struct {
 	ID              int64  `json:"id"`

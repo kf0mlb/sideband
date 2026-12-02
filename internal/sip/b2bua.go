@@ -68,6 +68,7 @@ type Server struct {
 	limiter   *AuthRateLimiter
 	pool      *media.PortPool
 	hub       *webrtc.Hub
+	blf       *BLFManager
 
 	ua       *sipgo.UserAgent
 	srv      *sipgo.Server
@@ -120,6 +121,7 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 		limiter:      NewAuthRateLimiter(cfg.AuthRateLimitPerMin),
 		pool:         pool,
 		hub:          hub,
+		blf:          NewBLFManager(client, cfg.SIPRealm),
 		ua:           ua,
 		srv:          srv,
 		client:       client,
@@ -213,6 +215,7 @@ func (s *Server) registerHandlers() {
 	s.srv.OnBye(s.handleBye)
 	s.srv.OnCancel(s.handleCancel)
 	s.srv.OnRefer(s.handleRefer)
+	s.srv.OnSubscribe(s.blf.HandleSubscribe)
 }
 
 func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
@@ -446,6 +449,9 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 	if q, err := s.store.GetCallQueueByNumber(toNum); err == nil {
 		return s.executeCallQueue(ctx, call, fromNum, q, legALocalPort)
 	}
+	if conf, err := s.store.GetConferenceRoomByNumber(toNum); err == nil {
+		return s.joinPINProtectedConference(ctx, call, conf, legALocalPort)
+	}
 
 	// 2. Otherwise check outbound routes (e.g., Twilio trunk).
 	routes, err := s.store.ListOutboundRoutes()
@@ -491,6 +497,11 @@ func (s *Server) ringExtension(ctx context.Context, call *ActiveCall, fromNum, t
 
 	forkCtx, forkCancel := context.WithTimeout(ctx, 45*time.Second)
 	defer forkCancel()
+
+	if s.blf != nil {
+		s.blf.PublishState(targetExt, BLFRinging)
+		s.blf.PublishState(fromNum, BLFBusy)
+	}
 
 	type legResult struct {
 		err        error
@@ -559,6 +570,9 @@ func (s *Server) ringExtension(ctx context.Context, call *ActiveCall, fromNum, t
 		forkCancel()
 		now := time.Now().UTC()
 		call.AnsweredAt = &now
+		if s.blf != nil {
+			s.blf.PublishState(targetExt, BLFBusy)
+		}
 
 		if res.isWebRTC {
 			call.LegBWebRTC = targetExt
@@ -856,6 +870,10 @@ func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
 	}
 	if call.Relay != nil {
 		call.Relay.Close()
+	}
+	if s.blf != nil {
+		s.blf.PublishState(call.FromNumber, BLFIdle)
+		s.blf.PublishState(call.ToNumber, BLFIdle)
 	}
 
 	s.mu.Lock()

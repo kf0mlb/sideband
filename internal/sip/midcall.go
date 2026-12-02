@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"sideband/internal/media"
+	"sideband/internal/store"
 )
 
 // ParkedCall holds a call parked in a numbered orbit (701..709) on MOH.
@@ -45,6 +46,9 @@ func (s *Server) parkCall(call *ActiveCall) string {
 		CancelMOH: cancelMOH,
 		ParkedAt:  time.Now(),
 	}
+	if s.blf != nil {
+		s.blf.PublishState(orbit, BLFBusy)
+	}
 	return orbit
 }
 
@@ -58,6 +62,9 @@ func (s *Server) retrieveParkedCall(ctx context.Context, retriever *ActiveCall, 
 
 	if !ok {
 		return fmt.Errorf("no parked call at orbit %s", orbit)
+	}
+	if s.blf != nil {
+		s.blf.PublishState(orbit, BLFIdle)
 	}
 	parked.CancelMOH()
 
@@ -107,6 +114,57 @@ func (s *Server) joinConference(ctx context.Context, call *ActiveCall, roomID st
 		s.mu.Unlock()
 	}
 	return nil
+}
+
+func (s *Server) joinPINProtectedConference(ctx context.Context, call *ActiveCall, room *store.ConferenceRoom, legALocalPort int) error {
+	if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+		return err
+	}
+
+	// Play prompt beep and collect 6-digit weekly PIN via RFC 2833 DTMF.
+	beep := media.GenerateBeepPCMU(660, 350)
+	beepCtx, beepCancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	call.Relay.PlayPCMU(beepCtx, beep, false)
+	beepCancel()
+
+	digitCh := make(chan string, 16)
+	call.Relay.SetLegAPacketHook(func(pkt []byte) {
+		if d, end, ok := media.ParseRFC2833DTMF(pkt); ok && end {
+			select {
+			case digitCh <- d:
+			default:
+			}
+		}
+	})
+
+	var entered strings.Builder
+	deadline := time.After(20 * time.Second)
+	for entered.Len() < len(room.CurrentPIN) {
+		select {
+		case d := <-digitCh:
+			if d == "#" {
+				break
+			}
+			entered.WriteString(d)
+		case <-deadline:
+			call.Relay.SetLegAPacketHook(nil)
+			return fmt.Errorf("conference %s PIN entry timed out", room.Number)
+		case <-ctx.Done():
+			call.Relay.SetLegAPacketHook(nil)
+			return ctx.Err()
+		}
+	}
+	call.Relay.SetLegAPacketHook(nil)
+
+	if entered.String() != room.CurrentPIN {
+		errBeep := media.GenerateBeepPCMU(220, 600)
+		errCtx, errCancel := context.WithTimeout(ctx, 700*time.Millisecond)
+		call.Relay.PlayPCMU(errCtx, errBeep, false)
+		errCancel()
+		return fmt.Errorf("invalid PIN for conference room %s", room.Number)
+	}
+
+	return s.joinConference(ctx, call, room.Number, legALocalPort)
 }
 
 func (s *Server) whisperOrBarge(ctx context.Context, supervisor *ActiveCall, targetExt string, barge bool, legALocalPort int) error {

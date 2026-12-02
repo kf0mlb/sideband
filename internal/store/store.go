@@ -194,6 +194,15 @@ CREATE TABLE IF NOT EXISTS voicemail_messages (
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS conference_rooms (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	number TEXT NOT NULL UNIQUE,
+	name TEXT NOT NULL UNIQUE,
+	current_pin TEXT NOT NULL,
+	pin_rotated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	enabled INTEGER NOT NULL DEFAULT 1
+);
+
 CREATE TABLE IF NOT EXISTS inbound_routes (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
@@ -337,8 +346,11 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 	return out, rows.Err()
 }
 
-// CreateExtension inserts a new extension.
+// CreateExtension inserts a new 4-digit extension.
 func (s *Store) CreateExtension(ext Extension) (int64, error) {
+	if !IsValid4DigitExtension(ext.Number) {
+		return 0, fmt.Errorf("extension number %q must be exactly 4 digits (1000-9999)", ext.Number)
+	}
 	if ext.MaxContacts <= 0 {
 		ext.MaxContacts = 5
 	}
@@ -355,6 +367,7 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 	}
 	return res.LastInsertId()
 }
+
 
 // DeleteExtension deletes an extension by ID.
 func (s *Store) DeleteExtension(id int64) error {
@@ -393,6 +406,7 @@ func (s *Store) CreateLocation(l Location) (int64, error) {
 	return res.LastInsertId()
 }
 
+
 // ListVoicemailBoxes returns all standalone voicemail boxes.
 func (s *Store) ListVoicemailBoxes() ([]VoicemailBox, error) {
 	rows, err := s.db.Query(`SELECT id, name, pin, email_to, greeting_path, created_at FROM voicemail_boxes ORDER BY name ASC`)
@@ -423,6 +437,7 @@ func (s *Store) CreateVoicemailBox(v VoicemailBox) (int64, error) {
 	}
 	return res.LastInsertId()
 }
+
 
 // ListTrunks returns all SIP trunks.
 func (s *Store) ListTrunks() ([]Trunk, error) {
@@ -476,6 +491,7 @@ func (s *Store) CreateTrunk(t Trunk) (int64, error) {
 	return res.LastInsertId()
 }
 
+
 // DeleteTrunk deletes a SIP trunk by ID.
 func (s *Store) DeleteTrunk(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM trunks WHERE id = ?`, id)
@@ -516,6 +532,7 @@ func (s *Store) CreateInboundRoute(r InboundRoute) (int64, error) {
 	return res.LastInsertId()
 }
 
+
 // ListOutboundRoutes returns outbound dialing rules ordered by priority.
 func (s *Store) ListOutboundRoutes() ([]OutboundRoute, error) {
 	rows, err := s.db.Query(`SELECT id, name, pattern, trunk_id, strip_digits, prepend, priority, enabled FROM outbound_routes ORDER BY priority ASC`)
@@ -549,6 +566,7 @@ func (s *Store) CreateOutboundRoute(r OutboundRoute) (int64, error) {
 	}
 	return res.LastInsertId()
 }
+
 
 // InsertCDR records a call detail record.
 func (s *Store) InsertCDR(c CDR) error {
@@ -619,6 +637,7 @@ func (s *Store) CreateCountryRule(r CountryRuleRecord) (int64, error) {
 	return res.LastInsertId()
 }
 
+
 // DeleteCountryRule deletes a country rule by ID.
 func (s *Store) DeleteCountryRule(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM country_rules WHERE id = ?`, id)
@@ -651,6 +670,7 @@ func (s *Store) CreateCIDBlacklist(pattern, reason string) (int64, error) {
 	}
 	return res.LastInsertId()
 }
+
 
 // DeleteCIDBlacklist removes an entry from the CID blacklist.
 func (s *Store) DeleteCIDBlacklist(id int64) error {
@@ -695,3 +715,4 @@ func (s *Store) CreateInboundCIDRule(r InboundCIDRule) (int64, error) {
 	}
 	return res.LastInsertId()
 }
+

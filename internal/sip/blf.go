@@ -1,0 +1,199 @@
+package sip
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/emiago/sipgo"
+	"github.com/emiago/sipgo/sip"
+	"github.com/google/uuid"
+)
+
+// BLFState represents RFC 4235 dialog-info state for Yealink/SIP BLF lamps.
+type BLFState string
+
+const (
+	BLFIdle      BLFState = "terminated"
+	BLFRinging   BLFState = "early"
+	BLFBusy      BLFState = "confirmed"
+)
+
+type blfSubscription struct {
+	ID         string
+	Target     string
+	WatcherURI sip.Uri
+	CallID     string
+	FromTag    string
+	ToTag      string
+	ExpiresAt  time.Time
+	Version    int
+}
+
+// BLFManager tracks SIP dialog-event subscriptions and sends NOTIFY updates.
+type BLFManager struct {
+	mu     sync.RWMutex
+	subs   map[string][]*blfSubscription // keyed by watched target (ext or orbit)
+	states map[string]BLFState
+	client *sipgo.Client
+	realm  string
+}
+
+// NewBLFManager creates a BLF subscription manager.
+func NewBLFManager(client *sipgo.Client, realm string) *BLFManager {
+	return &BLFManager{
+		subs:   make(map[string][]*blfSubscription),
+		states: make(map[string]BLFState),
+		client: client,
+		realm:  realm,
+	}
+}
+
+// HandleSubscribe processes SIP SUBSCRIBE (Event: dialog) requests from Yealink/SIP phones.
+func (b *BLFManager) HandleSubscribe(req *sip.Request, tx sip.ServerTransaction) {
+	ev := req.GetHeader("Event")
+	if ev == nil || !strings.Contains(strings.ToLower(ev.Value()), "dialog") {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 489, "Bad Event", nil))
+		return
+	}
+
+	target := req.Recipient.User
+	if target == "" {
+		if to := req.To(); to != nil {
+			target = to.Address.User
+		}
+	}
+	if target == "" {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 404, "Not Found", nil))
+		return
+	}
+
+	expires := 600
+	if expHdr := req.GetHeader("Expires"); expHdr != nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(expHdr.Value())); err == nil {
+			expires = n
+		}
+	}
+
+	var watcher sip.Uri
+	if c := req.Contact(); c != nil {
+		watcher = c.Address
+	} else if f := req.From(); f != nil {
+		watcher = f.Address
+	}
+	if src := req.Source(); src != "" {
+		if h, pStr, err := net.SplitHostPort(src); err == nil {
+			watcher.Host = h
+			if p, err := strconv.Atoi(pStr); err == nil {
+				watcher.Port = p
+			}
+		}
+	}
+
+	callID := ""
+	if cid := req.CallID(); cid != nil {
+		callID = cid.Value()
+	}
+
+	toTag := uuid.NewString()[:8]
+	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+	res.AppendHeader(sip.NewHeader("Expires", strconv.Itoa(expires)))
+	if to := res.To(); to != nil {
+		to.Params.Add("tag", toTag)
+	}
+	_ = tx.Respond(res)
+
+	sub := &blfSubscription{
+		ID:         uuid.NewString(),
+		Target:     target,
+		WatcherURI: watcher,
+		CallID:     callID,
+		ToTag:      toTag,
+		ExpiresAt:  time.Now().Add(time.Duration(expires) * time.Second),
+		Version:    1,
+	}
+
+	b.mu.Lock()
+	if expires == 0 {
+		b.removeSubLocked(target, callID)
+	} else {
+		b.subs[target] = append(b.subs[target], sub)
+	}
+	state := b.states[target]
+	if state == "" {
+		state = BLFIdle
+	}
+	b.mu.Unlock()
+
+	if expires > 0 {
+		go b.sendNotify(sub, state)
+	}
+}
+
+// PublishState updates a target's BLF state and notifies all active watchers.
+func (b *BLFManager) PublishState(target string, state BLFState) {
+	if target == "" {
+		return
+	}
+	b.mu.Lock()
+	b.states[target] = state
+	now := time.Now()
+	list := b.subs[target]
+	active := make([]*blfSubscription, 0, len(list))
+	for _, s := range list {
+		if s.ExpiresAt.After(now) {
+			s.Version++
+			active = append(active, s)
+		}
+	}
+	b.subs[target] = active
+	b.mu.Unlock()
+
+	for _, sub := range active {
+		go b.sendNotify(sub, state)
+	}
+}
+
+func (b *BLFManager) removeSubLocked(target, callID string) {
+	list := b.subs[target]
+	kept := list[:0]
+	for _, s := range list {
+		if s.CallID != callID {
+			kept = append(kept, s)
+		}
+	}
+	b.subs[target] = kept
+}
+
+func (b *BLFManager) sendNotify(sub *blfSubscription, state BLFState) {
+	if b.client == nil {
+		return
+	}
+	xmlBody := fmt.Sprintf(
+		`<?xml version="1.0" encoding="UTF-8"?>`+"\n"+
+			`<dialog-info xmlns="urn:ietf:params:xml:ns:dialog-info" version="%d" state="full" entity="sip:%s@%s">`+"\n"+
+			`  <dialog id="%s">`+"\n"+
+			`    <state>%s</state>`+"\n"+
+			`  </dialog>`+"\n"+
+			`</dialog-info>`,
+		sub.Version, sub.Target, b.realm, sub.Target, string(state),
+	)
+
+	req := sip.NewRequest(sip.NOTIFY, sub.WatcherURI)
+	req.AppendHeader(sip.NewHeader("Event", "dialog"))
+	req.AppendHeader(sip.NewHeader("Subscription-State", "active"))
+	req.AppendHeader(sip.NewHeader("Content-Type", "application/dialog-info+xml"))
+	if sub.CallID != "" {
+		cid := sip.CallIDHeader(sub.CallID)
+		req.AppendHeader(&cid)
+	}
+	req.SetBody([]byte(xmlBody))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = b.client.Do(ctx, req)
+}

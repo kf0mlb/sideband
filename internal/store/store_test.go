@@ -36,4 +36,18 @@ func TestStoreSeedAndStandaloneVoicemail(t *testing.T) {
 	if len(vms) != 2 {
 		t.Fatalf("expected 2 voicemail boxes, got %d", len(vms))
 	}
+
+	if _, err := st.CreateExtension(Extension{Number: "101", SIPSecret: "s"}); err == nil {
+		t.Fatalf("expected 3-digit extension to be rejected")
+	}
+
+	confID, err := st.CreateConferenceRoom("8000", "Executive Bridge")
+	if err != nil {
+		t.Fatalf("CreateConferenceRoom: %v", err)
+	}
+	rooms, err := st.ListConferenceRooms()
+	if err != nil || len(rooms) != 1 || len(rooms[0].CurrentPIN) != 6 {
+		t.Fatalf("unexpected conference rooms: %+v err=%v", rooms, err)
+	}
+	_ = confID
 }

@@ -100,9 +100,9 @@
     <!-- EXTENSIONS -->
     <section x-show="tab==='extensions'" style="display:none">
       <div class="card">
-        <h2>Add Extension</h2>
+        <h2>Add Extension (4-Digit Standard)</h2>
         <form class="inline" method="POST" action="/extensions/create">
-          <input name="number" placeholder="Ext (e.g. 1003)" required />
+          <input name="number" placeholder="4-digit Ext (e.g. 1003)" pattern="\d{4}" maxlength="4" required />
           <input name="caller_id" placeholder="Caller ID Name" required />
           <input name="sip_secret" placeholder="SIP Secret" required />
           <select name="location_id">
@@ -210,6 +210,35 @@
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Named Conference Rooms (Weekly Auto-Rotating PIN)</h2>
+        <form class="inline" method="POST" action="/conferences/create">
+          <input name="number" placeholder="4-digit Number (e.g. 8000)" pattern="\d{4}" maxlength="4" required />
+          <input name="name" placeholder="Room Name (Executive Bridge)" required />
+          <button class="btn" type="submit">Create Conference Room</button>
+        </form>
+        <table style="margin-top:0.75rem">
+          <thead><tr><th>Number</th><th>Name</th><th>Current Weekly PIN</th><th>Last Rotated</th><th>Actions</th></tr></thead>
+          <tbody>
+            {{range .ConferenceRooms}}
+            <tr>
+              <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td>
+              <td><code>{{.CurrentPIN}}</code></td>
+              <td>{{.PINRotatedAt.Format "2006-01-02 15:04"}}</td>
+              <td>
+                <form method="POST" action="/conferences/rotate" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn" type="submit">Rotate PIN</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="5" style="color:var(--muted)">No conference rooms configured</td></tr>
+            {{end}}
+          </tbody>
+        </table>
       </div>
     </section>
 

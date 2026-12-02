@@ -63,6 +63,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ringgroups/create", s.handleCreateRingGroup)
 	mux.HandleFunc("/ivrs/create", s.handleCreateIVR)
 	mux.HandleFunc("/queues/create", s.handleCreateCallQueue)
+	mux.HandleFunc("/conferences/create", s.handleCreateConferenceRoom)
+	mux.HandleFunc("/conferences/rotate", s.handleRotateConferencePIN)
 
 	// JSON status endpoints
 	mux.HandleFunc("/api/status", s.handleAPIStatus)
@@ -88,6 +90,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	ringGroups, _ := s.store.ListRingGroups()
 	ivrs, _ := s.store.ListIVRs()
 	queues, _ := s.store.ListCallQueues()
+	confRooms, _ := s.store.ListConferenceRooms()
 	cdrs, _ := s.store.ListRecentCDRs(25)
 
 	data := map[string]any{
@@ -104,6 +107,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"RingGroups":      ringGroups,
 		"IVRs":            ivrs,
 		"CallQueues":      queues,
+		"ConferenceRooms": confRooms,
 		"CDRs":            cdrs,
 		"Registrations":  s.sip.Registrar().AllBindings(),
 		"ActiveCalls":    s.sip.ActiveCallsSnapshot(),
@@ -405,6 +409,25 @@ func (s *Server) handleCreateCallQueue(w http.ResponseWriter, r *http.Request) {
 			OverflowType: "voicemail",
 			OverflowID:   r.FormValue("overflow_id"),
 		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateConferenceRoom(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if _, err := s.store.CreateConferenceRoom(r.FormValue("number"), r.FormValue("name")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleRotateConferencePIN(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.ForceRotateConferencePIN(id)
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
