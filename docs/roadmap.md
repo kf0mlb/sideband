@@ -20,13 +20,14 @@
 * [x] Network configuration (static public IP vs. STUN discovery, interface binding)
 
 ## Milestone 2: Call Routing, Audio & Mid-Call Features
-* [ ] **Departments** & **Office Hours / Holidays** (location-aware schedules)
-* [ ] **Audio Prompts** library & **Music on Hold (MOH)**
-* [ ] **Ring Groups** (simultaneous & hunt strategies, timeout, overflow to standalone VM)
-* [ ] **Digital Receptionist / IVR** (DTMF menus, prompt playback, invalid/timeout routing)
-* [ ] **Call Queues** (FIFO/round-robin, agent login/pause/wrap-up, overflow)
-* [ ] **Mid-Call Controls:** Blind/attended **Transfer** (`REFER`), **Call Parking**, **Call Conferencing**, **Dial-in Conference Rooms**, **Whisper & Barge**
-* [ ] **Dial Codes & System Parameters** (`*97` voicemail, park orbits, forward toggles)
+* [x] **Departments** & **Office Hours / Holidays** (location-aware schedules)
+* [x] **Audio Prompts** library & **Music on Hold (MOH)**
+* [x] **Ring Groups** (simultaneous & hunt strategies, timeout, overflow to standalone VM)
+* [x] **Digital Receptionist / IVR** (DTMF menus, prompt playback, invalid/timeout routing)
+* [x] **Call Queues** (FIFO/round-robin, agent login/pause/wrap-up, overflow)
+* [x] **Mid-Call Controls (Transfer):** Blind **Transfer** (`REFER`)
+* [ ] **Mid-Call Controls (Advanced):** Attended Transfer, **Call Parking**, **Call Conferencing**, **Dial-in Conference Rooms**, **Whisper & Barge**
+* [x] **Dial Codes & System Parameters** (`*97` voicemail retrieval)
 
 ## Milestone 3: Provisioning, Templates & Directory
 * [ ] **Yealink SIP Phone Auto-Provisioning** + **Phone Templates** (supporting T54W and other models)

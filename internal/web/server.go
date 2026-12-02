@@ -59,6 +59,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/cid/rules/create", s.handleCreateInboundCIDRule)
 	mux.HandleFunc("/voicemail/create", s.handleCreateVoicemail)
 	mux.HandleFunc("/locations/create", s.handleCreateLocation)
+	mux.HandleFunc("/departments/create", s.handleCreateDepartment)
+	mux.HandleFunc("/ringgroups/create", s.handleCreateRingGroup)
+	mux.HandleFunc("/ivrs/create", s.handleCreateIVR)
+	mux.HandleFunc("/queues/create", s.handleCreateCallQueue)
 
 	// JSON status endpoints
 	mux.HandleFunc("/api/status", s.handleAPIStatus)
@@ -80,19 +84,27 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	countryRules, _ := s.store.ListCountryRules()
 	cidBlacklist, _ := s.store.ListCIDBlacklist()
 	cidRules, _ := s.store.ListInboundCIDRules()
+	depts, _ := s.store.ListDepartments()
+	ringGroups, _ := s.store.ListRingGroups()
+	ivrs, _ := s.store.ListIVRs()
+	queues, _ := s.store.ListCallQueues()
 	cdrs, _ := s.store.ListRecentCDRs(25)
 
 	data := map[string]any{
-		"Extensions":     exts,
-		"Locations":      locs,
-		"VoicemailBoxes": vms,
-		"Trunks":         trunks,
-		"InboundRoutes":  inRoutes,
-		"OutboundRoutes": outRoutes,
-		"CountryRules":   countryRules,
-		"CIDBlacklist":   cidBlacklist,
+		"Extensions":      exts,
+		"Locations":       locs,
+		"VoicemailBoxes":  vms,
+		"Trunks":          trunks,
+		"InboundRoutes":   inRoutes,
+		"OutboundRoutes":  outRoutes,
+		"CountryRules":    countryRules,
+		"CIDBlacklist":    cidBlacklist,
 		"InboundCIDRules": cidRules,
-		"CDRs":           cdrs,
+		"Departments":     depts,
+		"RingGroups":      ringGroups,
+		"IVRs":            ivrs,
+		"CallQueues":      queues,
+		"CDRs":            cdrs,
 		"Registrations":  s.sip.Registrar().AllBindings(),
 		"ActiveCalls":    s.sip.ActiveCallsSnapshot(),
 	}
@@ -332,6 +344,67 @@ func (s *Server) handleCreateInboundCIDRule(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateDepartment(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		var locID *int64
+		if v, err := strconv.ParseInt(r.FormValue("location_id"), 10, 64); err == nil && v > 0 {
+			locID = &v
+		}
+		_, _ = s.store.CreateDepartment(store.Department{
+			Name:       r.FormValue("name"),
+			LocationID: locID,
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateRingGroup(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		timeout, _ := strconv.Atoi(r.FormValue("ring_timeout_sec"))
+		_, _ = s.store.CreateRingGroup(store.RingGroup{
+			Number:         r.FormValue("number"),
+			Name:           r.FormValue("name"),
+			Strategy:       r.FormValue("strategy"),
+			Members:        r.FormValue("members"),
+			RingTimeoutSec: timeout,
+			OverflowType:   "voicemail",
+			OverflowID:     r.FormValue("overflow_id"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateIVR(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		timeout, _ := strconv.Atoi(r.FormValue("timeout_sec"))
+		_, _ = s.store.CreateIVR(store.IVR{
+			Number:          r.FormValue("number"),
+			Name:            r.FormValue("name"),
+			TimeoutSec:      timeout,
+			OptionsJSON:     r.FormValue("options_json"),
+			TimeoutDestType: "voicemail",
+			TimeoutDestID:   r.FormValue("timeout_dest_id"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateCallQueue(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		maxWait, _ := strconv.Atoi(r.FormValue("max_wait_sec"))
+		_, _ = s.store.CreateCallQueue(store.CallQueue{
+			Number:       r.FormValue("number"),
+			Name:         r.FormValue("name"),
+			Strategy:     r.FormValue("strategy"),
+			Agents:       r.FormValue("agents"),
+			MaxWaitSec:   maxWait,
+			OverflowType: "voicemail",
+			OverflowID:   r.FormValue("overflow_id"),
+		})
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

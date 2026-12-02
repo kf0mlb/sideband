@@ -92,7 +92,8 @@ type RelaySession struct {
 	legBWebRTC  func([]byte) error
 	legBKind    LegKind
 
-	closed atomic.Bool
+	legAPacketHook func([]byte)
+	closed         atomic.Bool
 }
 
 // NewRelaySession creates a new anchored RTP relay session.
@@ -164,10 +165,26 @@ func (s *RelaySession) AttachWebRTCLegB(writeFn func([]byte) error) {
 	s.mu.Unlock()
 }
 
+// SetLegAPacketHook registers an optional tap on incoming RTP packets from Leg A
+// (used for RFC 2833 DTMF detection in IVRs and voicemail recording).
+func (s *RelaySession) SetLegAPacketHook(fn func([]byte)) {
+	s.mu.Lock()
+	s.legAPacketHook = fn
+	s.mu.Unlock()
+}
+
 // PushFromWebRTC forwards an incoming raw RTP packet from a WebRTC leg to the peer leg.
 func (s *RelaySession) PushFromWebRTC(fromA bool, pkt []byte) {
 	if s.closed.Load() {
 		return
+	}
+	if fromA {
+		s.mu.RLock()
+		hook := s.legAPacketHook
+		s.mu.RUnlock()
+		if hook != nil {
+			hook(pkt)
+		}
 	}
 	s.forward(!fromA, pkt)
 }
@@ -193,8 +210,12 @@ func (s *RelaySession) readUDPLoop(conn *net.UDPConn, isLegA bool) {
 		} else {
 			s.legBRemote = src
 		}
+		hook := s.legAPacketHook
 		s.mu.Unlock()
 
+		if isLegA && hook != nil {
+			hook(buf[:n])
+		}
 		s.forward(!isLegA, buf[:n])
 	}
 }

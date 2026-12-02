@@ -42,8 +42,9 @@
     <div class="tabs">
       <button :class="{active: tab==='dashboard'}" @click="tab='dashboard'">Dashboard</button>
       <button :class="{active: tab==='extensions'}" @click="tab='extensions'">Extensions ({{len .Extensions}})</button>
+      <button :class="{active: tab==='routing'}" @click="tab='routing'">Ring Groups, IVR &amp; Queues</button>
       <button :class="{active: tab==='trunks'}" @click="tab='trunks'">Trunks &amp; Routes</button>
-      <button :class="{active: tab==='org'}" @click="tab='org'">Locations &amp; Voicemail</button>
+      <button :class="{active: tab==='org'}" @click="tab='org'">Locations, Depts &amp; VM</button>
     </div>
 
     <!-- DASHBOARD -->
@@ -133,6 +134,82 @@
             {{end}}
           </tbody>
         </table>
+      </div>
+    </section>
+
+    <!-- RING GROUPS, IVR & QUEUES -->
+    <section x-show="tab==='routing'" style="display:none">
+      <div class="card">
+        <h2>Ring Groups</h2>
+        <form class="inline" method="POST" action="/ringgroups/create">
+          <input name="number" placeholder="Ext (e.g. 2000)" style="width:110px" required />
+          <input name="name" placeholder="Name (Sales)" required />
+          <select name="strategy"><option value="simultaneous">Simultaneous</option><option value="hunt">Hunt</option></select>
+          <input name="members" placeholder="Members (1001,1002)" required />
+          <input name="ring_timeout_sec" type="number" value="25" style="width:80px" />
+          <select name="overflow_id">
+            <option value="">-- Overflow VM --</option>
+            {{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+          </select>
+          <button class="btn" type="submit">Add Ring Group</button>
+        </form>
+        <table style="margin-top:0.75rem">
+          <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Members</th><th>Timeout</th></tr></thead>
+          <tbody>
+            {{range .RingGroups}}
+            <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Members}}</td><td>{{.RingTimeoutSec}}s</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Digital Receptionist (IVR)</h2>
+          <form class="inline" method="POST" action="/ivrs/create">
+            <input name="number" placeholder="Ext (e.g. 3000)" style="width:110px" required />
+            <input name="name" placeholder="Name (Main Menu)" required />
+            <input name="timeout_sec" type="number" value="10" style="width:70px" />
+            <input name="options_json" placeholder='{"1":{"dest_type":"extension","dest_id":"1001"}}' style="min-width:240px" />
+            <select name="timeout_dest_id">
+              <option value="">-- Timeout VM --</option>
+              {{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+            </select>
+            <button class="btn" type="submit">Add IVR</button>
+          </form>
+          <table style="margin-top:0.75rem">
+            <thead><tr><th>Number</th><th>Name</th><th>Timeout</th></tr></thead>
+            <tbody>
+              {{range .IVRs}}
+              <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.TimeoutSec}}s</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h2>Call Queues</h2>
+          <form class="inline" method="POST" action="/queues/create">
+            <input name="number" placeholder="Ext (e.g. 4000)" style="width:110px" required />
+            <input name="name" placeholder="Name (Support)" required />
+            <select name="strategy"><option value="ring_all">Ring All</option><option value="round_robin">Round Robin</option></select>
+            <input name="agents" placeholder="Agents (1001,1002)" required />
+            <input name="max_wait_sec" type="number" value="120" style="width:80px" />
+            <select name="overflow_id">
+              <option value="">-- Overflow VM --</option>
+              {{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+            </select>
+            <button class="btn" type="submit">Add Queue</button>
+          </form>
+          <table style="margin-top:0.75rem">
+            <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Agents</th></tr></thead>
+            <tbody>
+              {{range .CallQueues}}
+              <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Agents}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 

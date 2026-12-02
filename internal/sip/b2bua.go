@@ -208,6 +208,7 @@ func (s *Server) registerHandlers() {
 	s.srv.OnAck(s.handleAck)
 	s.srv.OnBye(s.handleBye)
 	s.srv.OnCancel(s.handleCancel)
+	s.srv.OnRefer(s.handleRefer)
 }
 
 func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
@@ -415,9 +416,31 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 }
 
 func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toNum string, legALocalPort int) error {
+	// 0. Check feature dial codes (*97 voicemail, *70x park retrieve).
+	if strings.HasPrefix(toNum, "*") {
+		if handled, err := s.handleDialCode(ctx, call, fromNum, toNum, legALocalPort); handled {
+			return err
+		}
+	}
+
 	// 1. Check if destination is an internal extension (SIP + WebRTC forking).
 	if destExt, err := s.store.GetExtensionByNumber(toNum); err == nil && destExt.Enabled {
-		return s.ringExtension(ctx, call, fromNum, destExt.Number, legALocalPort)
+		err := s.ringExtension(ctx, call, fromNum, destExt.Number, legALocalPort)
+		if err != nil && destExt.VoicemailBoxID != nil && *destExt.VoicemailBoxID > 0 && ctx.Err() == nil {
+			return s.executeVoicemail(ctx, call, fromNum, *destExt.VoicemailBoxID, legALocalPort)
+		}
+		return err
+	}
+
+	// 2. Check Ring Groups, IVRs, and Call Queues.
+	if rg, err := s.store.GetRingGroupByNumber(toNum); err == nil {
+		return s.executeRingGroup(ctx, call, fromNum, rg, legALocalPort)
+	}
+	if ivr, err := s.store.GetIVRByNumber(toNum); err == nil {
+		return s.executeIVR(ctx, call, fromNum, ivr, legALocalPort)
+	}
+	if q, err := s.store.GetCallQueueByNumber(toNum); err == nil {
+		return s.executeCallQueue(ctx, call, fromNum, q, legALocalPort)
 	}
 
 	// 2. Otherwise check outbound routes (e.g., Twilio trunk).
@@ -710,6 +733,59 @@ func (s *Server) handleCancel(req *sip.Request, tx sip.ServerTransaction) {
 	if call != nil {
 		s.endCall(call, "missed")
 	}
+}
+
+func (s *Server) handleRefer(req *sip.Request, tx sip.ServerTransaction) {
+	referTo := req.GetHeader("Refer-To")
+	if referTo == nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 400, "Missing Refer-To", nil))
+		return
+	}
+	call, _ := s.lookupCallByRequest(req)
+	if call == nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
+		return
+	}
+	_ = tx.Respond(sip.NewResponseFromRequest(req, 202, "Accepted", nil))
+
+	target := strings.Trim(referTo.Value(), "<>")
+	var targetURI sip.Uri
+	if err := sip.ParseUri(target, &targetURI); err != nil || targetURI.User == "" {
+		return
+	}
+
+	go func() {
+		log.Printf("sip: blind transfer call %s -> %s", call.ID, targetURI.User)
+		if call.LegBClient != nil {
+			_ = call.LegBClient.Bye(context.Background())
+			_ = call.LegBClient.Close()
+			call.LegBClient = nil
+		}
+		_ = s.connectLegB(context.Background(), call, call.FromNumber, targetURI.User, 0)
+	}()
+}
+
+func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, code string, legALocalPort int) (bool, error) {
+	if code == "*97" {
+		ext, err := s.store.GetExtensionByNumber(fromNum)
+		if err != nil || ext.VoicemailBoxID == nil {
+			return true, fmt.Errorf("no voicemail box assigned to %s", fromNum)
+		}
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+			return true, err
+		}
+		msgs, _ := s.store.ListVoicemailMessages(*ext.VoicemailBoxID)
+		if len(msgs) == 0 {
+			beep := media.GenerateBeepPCMU(330, 500)
+			call.Relay.PlayPCMU(ctx, beep, false)
+			return true, nil
+		}
+		if pcmu, err := media.LoadWAVAsPCMU(msgs[0].FilePath); err == nil {
+			call.Relay.PlayPCMU(ctx, pcmu, false)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func (s *Server) trackCall(call *ActiveCall, dialogID string) {

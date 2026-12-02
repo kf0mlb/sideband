@@ -1,0 +1,250 @@
+package store
+
+// ListDepartments returns all departments.
+func (s *Store) ListDepartments() ([]Department, error) {
+	rows, err := s.db.Query(`SELECT id, name, location_id, hours_json, holidays_json FROM departments ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Department
+	for rows.Next() {
+		var d Department
+		if err := rows.Scan(&d.ID, &d.Name, &d.LocationID, &d.HoursJSON, &d.HolidaysJSON); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// CreateDepartment inserts a department with office hours and holidays JSON.
+func (s *Store) CreateDepartment(d Department) (int64, error) {
+	if d.HoursJSON == "" {
+		d.HoursJSON = "[]"
+	}
+	if d.HolidaysJSON == "" {
+		d.HolidaysJSON = "[]"
+	}
+	res, err := s.db.Exec(`INSERT INTO departments (name, location_id, hours_json, holidays_json) VALUES (?, ?, ?, ?)`,
+		d.Name, d.LocationID, d.HoursJSON, d.HolidaysJSON)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListAudioPrompts returns all audio prompts and MOH tracks.
+func (s *Store) ListAudioPrompts() ([]AudioPrompt, error) {
+	rows, err := s.db.Query(`SELECT id, name, file_path, kind FROM audio_prompts ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AudioPrompt
+	for rows.Next() {
+		var p AudioPrompt
+		if err := rows.Scan(&p.ID, &p.Name, &p.FilePath, &p.Kind); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// GetAudioPrompt fetches an audio prompt by ID.
+func (s *Store) GetAudioPrompt(id int64) (*AudioPrompt, error) {
+	var p AudioPrompt
+	err := s.db.QueryRow(`SELECT id, name, file_path, kind FROM audio_prompts WHERE id = ?`, id).
+		Scan(&p.ID, &p.Name, &p.FilePath, &p.Kind)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// CreateAudioPrompt registers an audio prompt or MOH track.
+func (s *Store) CreateAudioPrompt(p AudioPrompt) (int64, error) {
+	if p.Kind == "" {
+		p.Kind = "prompt"
+	}
+	res, err := s.db.Exec(`INSERT INTO audio_prompts (name, file_path, kind) VALUES (?, ?, ?)`, p.Name, p.FilePath, p.Kind)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListRingGroups returns all configured ring groups.
+func (s *Store) ListRingGroups() ([]RingGroup, error) {
+	rows, err := s.db.Query(`SELECT id, number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id FROM ring_groups ORDER BY number ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RingGroup
+	for rows.Next() {
+		var rg RingGroup
+		if err := rows.Scan(&rg.ID, &rg.Number, &rg.Name, &rg.Strategy, &rg.Members, &rg.RingTimeoutSec, &rg.OverflowType, &rg.OverflowID); err != nil {
+			return nil, err
+		}
+		out = append(out, rg)
+	}
+	return out, rows.Err()
+}
+
+// GetRingGroupByNumber fetches a ring group by its dialable number.
+func (s *Store) GetRingGroupByNumber(number string) (*RingGroup, error) {
+	var rg RingGroup
+	err := s.db.QueryRow(`SELECT id, number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id FROM ring_groups WHERE number = ?`, number).
+		Scan(&rg.ID, &rg.Number, &rg.Name, &rg.Strategy, &rg.Members, &rg.RingTimeoutSec, &rg.OverflowType, &rg.OverflowID)
+	if err != nil {
+		return nil, err
+	}
+	return &rg, nil
+}
+
+// CreateRingGroup inserts a ring group.
+func (s *Store) CreateRingGroup(rg RingGroup) (int64, error) {
+	if rg.Strategy == "" {
+		rg.Strategy = "simultaneous"
+	}
+	if rg.RingTimeoutSec <= 0 {
+		rg.RingTimeoutSec = 25
+	}
+	if rg.OverflowType == "" {
+		rg.OverflowType = "voicemail"
+	}
+	res, err := s.db.Exec(`INSERT INTO ring_groups (number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rg.Number, rg.Name, rg.Strategy, rg.Members, rg.RingTimeoutSec, rg.OverflowType, rg.OverflowID)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListIVRs returns all configured IVR menus.
+func (s *Store) ListIVRs() ([]IVR, error) {
+	rows, err := s.db.Query(`SELECT id, number, name, prompt_id, timeout_sec, options_json, timeout_dest_type, timeout_dest_id FROM ivrs ORDER BY number ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []IVR
+	for rows.Next() {
+		var ivr IVR
+		if err := rows.Scan(&ivr.ID, &ivr.Number, &ivr.Name, &ivr.PromptID, &ivr.TimeoutSec, &ivr.OptionsJSON, &ivr.TimeoutDestType, &ivr.TimeoutDestID); err != nil {
+			return nil, err
+		}
+		out = append(out, ivr)
+	}
+	return out, rows.Err()
+}
+
+// GetIVRByNumber fetches an IVR by its dialable number.
+func (s *Store) GetIVRByNumber(number string) (*IVR, error) {
+	var ivr IVR
+	err := s.db.QueryRow(`SELECT id, number, name, prompt_id, timeout_sec, options_json, timeout_dest_type, timeout_dest_id FROM ivrs WHERE number = ?`, number).
+		Scan(&ivr.ID, &ivr.Number, &ivr.Name, &ivr.PromptID, &ivr.TimeoutSec, &ivr.OptionsJSON, &ivr.TimeoutDestType, &ivr.TimeoutDestID)
+	if err != nil {
+		return nil, err
+	}
+	return &ivr, nil
+}
+
+// CreateIVR inserts a Digital Receptionist IVR.
+func (s *Store) CreateIVR(ivr IVR) (int64, error) {
+	if ivr.TimeoutSec <= 0 {
+		ivr.TimeoutSec = 10
+	}
+	if ivr.OptionsJSON == "" {
+		ivr.OptionsJSON = "{}"
+	}
+	if ivr.TimeoutDestType == "" {
+		ivr.TimeoutDestType = "voicemail"
+	}
+	res, err := s.db.Exec(`INSERT INTO ivrs (number, name, prompt_id, timeout_sec, options_json, timeout_dest_type, timeout_dest_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		ivr.Number, ivr.Name, ivr.PromptID, ivr.TimeoutSec, ivr.OptionsJSON, ivr.TimeoutDestType, ivr.TimeoutDestID)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListCallQueues returns all call queues.
+func (s *Store) ListCallQueues() ([]CallQueue, error) {
+	rows, err := s.db.Query(`SELECT id, number, name, strategy, moh_prompt_id, agents, max_wait_sec, overflow_type, overflow_id FROM call_queues ORDER BY number ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CallQueue
+	for rows.Next() {
+		var q CallQueue
+		if err := rows.Scan(&q.ID, &q.Number, &q.Name, &q.Strategy, &q.MOHPromptID, &q.Agents, &q.MaxWaitSec, &q.OverflowType, &q.OverflowID); err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+// GetCallQueueByNumber fetches a call queue by its dialable number.
+func (s *Store) GetCallQueueByNumber(number string) (*CallQueue, error) {
+	var q CallQueue
+	err := s.db.QueryRow(`SELECT id, number, name, strategy, moh_prompt_id, agents, max_wait_sec, overflow_type, overflow_id FROM call_queues WHERE number = ?`, number).
+		Scan(&q.ID, &q.Number, &q.Name, &q.Strategy, &q.MOHPromptID, &q.Agents, &q.MaxWaitSec, &q.OverflowType, &q.OverflowID)
+	if err != nil {
+		return nil, err
+	}
+	return &q, nil
+}
+
+// CreateCallQueue inserts a call queue.
+func (s *Store) CreateCallQueue(q CallQueue) (int64, error) {
+	if q.Strategy == "" {
+		q.Strategy = "ring_all"
+	}
+	if q.MaxWaitSec <= 0 {
+		q.MaxWaitSec = 120
+	}
+	if q.OverflowType == "" {
+		q.OverflowType = "voicemail"
+	}
+	res, err := s.db.Exec(`INSERT INTO call_queues (number, name, strategy, moh_prompt_id, agents, max_wait_sec, overflow_type, overflow_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		q.Number, q.Name, q.Strategy, q.MOHPromptID, q.Agents, q.MaxWaitSec, q.OverflowType, q.OverflowID)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// InsertVoicemailMessage records a saved voicemail message.
+func (s *Store) InsertVoicemailMessage(m VoicemailMessage) (int64, error) {
+	res, err := s.db.Exec(`INSERT INTO voicemail_messages (box_id, from_number, file_path, duration_sec, heard) VALUES (?, ?, ?, ?, ?)`,
+		m.BoxID, m.FromNumber, m.FilePath, m.DurationSec, 0)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListVoicemailMessages returns messages for a standalone voicemail box.
+func (s *Store) ListVoicemailMessages(boxID int64) ([]VoicemailMessage, error) {
+	rows, err := s.db.Query(`SELECT id, box_id, from_number, file_path, duration_sec, heard, created_at FROM voicemail_messages WHERE box_id = ? ORDER BY created_at DESC`, boxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []VoicemailMessage
+	for rows.Next() {
+		var m VoicemailMessage
+		var heardInt int
+		if err := rows.Scan(&m.ID, &m.BoxID, &m.FromNumber, &m.FilePath, &m.DurationSec, &heardInt, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		m.Heard = heardInt == 1
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}

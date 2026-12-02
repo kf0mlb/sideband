@@ -97,6 +97,77 @@ type InboundCIDRule struct {
 	Enabled         bool   `json:"enabled"`
 }
 
+// Department groups users/extensions with an office-hours schedule and holidays.
+type Department struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	LocationID   *int64 `json:"location_id"`
+	HoursJSON    string `json:"hours_json"`
+	HolidaysJSON string `json:"holidays_json"`
+}
+
+// AudioPrompt stores an uploaded WAV prompt or Music-on-Hold track.
+type AudioPrompt struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	FilePath string `json:"file_path"`
+	Kind     string `json:"kind"` // prompt, moh
+}
+
+// RingGroup rings multiple extensions simultaneously or sequentially (hunt).
+type RingGroup struct {
+	ID             int64  `json:"id"`
+	Number         string `json:"number"`
+	Name           string `json:"name"`
+	Strategy       string `json:"strategy"` // simultaneous, hunt
+	Members        string `json:"members"`  // comma-separated extension numbers
+	RingTimeoutSec int    `json:"ring_timeout_sec"`
+	OverflowType   string `json:"overflow_type"` // voicemail, extension, hangup
+	OverflowID     string `json:"overflow_id"`
+}
+
+// IVROption maps a DTMF key ("1", "2", "*", etc.) to a destination.
+type IVROption struct {
+	DestType string `json:"dest_type"`
+	DestID   string `json:"dest_id"`
+}
+
+// IVR represents a Digital Receptionist menu.
+type IVR struct {
+	ID              int64  `json:"id"`
+	Number          string `json:"number"`
+	Name            string `json:"name"`
+	PromptID        *int64 `json:"prompt_id"`
+	TimeoutSec      int    `json:"timeout_sec"`
+	OptionsJSON     string `json:"options_json"`
+	TimeoutDestType string `json:"timeout_dest_type"`
+	TimeoutDestID   string `json:"timeout_dest_id"`
+}
+
+// CallQueue holds callers on MOH and distributes them to agents.
+type CallQueue struct {
+	ID           int64  `json:"id"`
+	Number       string `json:"number"`
+	Name         string `json:"name"`
+	Strategy     string `json:"strategy"` // ring_all, round_robin
+	MOHPromptID  *int64 `json:"moh_prompt_id"`
+	Agents       string `json:"agents"` // comma-separated extension numbers
+	MaxWaitSec   int    `json:"max_wait_sec"`
+	OverflowType string `json:"overflow_type"`
+	OverflowID   string `json:"overflow_id"`
+}
+
+// VoicemailMessage stores a recorded message in a standalone VoicemailBox.
+type VoicemailMessage struct {
+	ID          int64     `json:"id"`
+	BoxID       int64     `json:"box_id"`
+	FromNumber  string    `json:"from_number"`
+	FilePath    string    `json:"file_path"`
+	DurationSec int       `json:"duration_sec"`
+	Heard       bool      `json:"heard"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 // InboundRoute maps an incoming DID pattern to a destination (extension, ring_group, queue, ivr, voicemail).
 type InboundRoute struct {
 	ID              int64  `json:"id"`
