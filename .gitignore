@@ -1,0 +1,33 @@
+# Binaries & build artifacts
+/sideband
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+/dist/
+/build/
+
+# SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local runtime config, certs, and media
+sideband.json
+*.pem
+*.key
+*.crt
+/recordings/
+/voicemail/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.zed/

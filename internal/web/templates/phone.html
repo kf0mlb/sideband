@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sideband WebRTC Softphone</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --accent:#38bdf8; --ok:#22c55e; --danger:#ef4444; }
+    body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; }
+    .phone { width:340px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.25rem; box-shadow:0 20px 50px rgba(0,0,0,0.4); }
+    h2 { margin:0 0 1rem; font-size:1.1rem; color:var(--accent); display:flex; justify-content:space-between; align-items:center; }
+    .status { font-size:0.75rem; padding:0.2rem 0.5rem; border-radius:999px; background:#334155; }
+    .status.ok { background:#166534; color:#bbf7d0; }
+    input { width:100%; box-sizing:border-box; margin-bottom:0.6rem; padding:0.6rem; border-radius:6px; border:1px solid var(--border); background:#0f172a; color:var(--text); font-size:1rem; }
+    .row { display:flex; gap:0.5rem; }
+    button { flex:1; padding:0.65rem; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:var(--accent); color:#0f172a; }
+    button.ok { background:var(--ok); color:#052e16; }
+    button.danger { background:var(--danger); color:#fff; }
+    .dialpad { display:grid; grid-template-columns:repeat(3, 1fr); gap:0.4rem; margin:0.75rem 0; }
+    .dialpad button { background:#0f172a; color:var(--text); border:1px solid var(--border); font-size:1.1rem; }
+    .log { margin-top:0.75rem; font-size:0.8rem; color:#94a3b8; min-height:1.2rem; }
+  </style>
+</head>
+<body>
+  <div class="phone">
+    <h2>Sideband Phone <span id="regStatus" class="status">Offline</span></h2>
+
+    <div id="authBox">
+      <input id="ext" placeholder="Extension (e.g. 1001)" value="1001" />
+      <input id="secret" type="password" placeholder="SIP Secret" value="secret1001" />
+      <button onclick="registerPhone()">Connect &amp; Register</button>
+    </div>
+
+    <div id="dialBox" style="display:none">
+      <input id="target" placeholder="Dial extension or number..." />
+      <div class="dialpad">
+        <button onclick="press('1')">1</button><button onclick="press('2')">2</button><button onclick="press('3')">3</button>
+        <button onclick="press('4')">4</button><button onclick="press('5')">5</button><button onclick="press('6')">6</button>
+        <button onclick="press('7')">7</button><button onclick="press('8')">8</button><button onclick="press('9')">9</button>
+        <button onclick="press('*')">*</button><button onclick="press('0')">0</button><button onclick="press('#')">#</button>
+      </div>
+      <div class="row">
+        <button class="ok" id="callBtn" onclick="startCall()">Call</button>
+        <button class="danger" id="hangupBtn" onclick="hangupCall()" style="display:none">Hangup</button>
+      </div>
+    </div>
+
+    <div id="incomingBox" style="display:none; margin-top:0.75rem; padding-top:0.75rem; border-top:1px solid var(--border)">
+      <div id="incomingFrom" style="margin-bottom:0.5rem; font-weight:700"></div>
+      <div class="row">
+        <button class="ok" onclick="answerIncoming()">Answer</button>
+        <button class="danger" onclick="rejectIncoming()">Reject</button>
+      </div>
+    </div>
+
+    <div id="log" class="log">Ready</div>
+    <audio id="remoteAudio" autoplay></audio>
+  </div>
+
+  <script>
+    let ws, pc, localStream, pendingOffer;
+
+    function setLog(msg) { document.getElementById('log').textContent = msg; }
+    function press(d) { document.getElementById('target').value += d; }
+
+    function registerPhone() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      ws = new WebSocket(`${proto}://${location.host}/ws/phone`);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          type: 'register',
+          extension: document.getElementById('ext').value,
+          secret: document.getElementById('secret').value
+        }));
+      };
+      ws.onmessage = async (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'registered') {
+          document.getElementById('regStatus').textContent = 'Ext ' + msg.extension;
+          document.getElementById('regStatus').classList.add('ok');
+          document.getElementById('authBox').style.display = 'none';
+          document.getElementById('dialBox').style.display = 'block';
+          setLog('Registered as ' + msg.extension);
+        } else if (msg.type === 'answer') {
+          await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+          setLog('Connected');
+        } else if (msg.type === 'incoming_call') {
+          pendingOffer = msg;
+          document.getElementById('incomingFrom').textContent = 'Incoming call from ' + msg.from;
+          document.getElementById('incomingBox').style.display = 'block';
+          setLog('Ringing...');
+        } else if (msg.type === 'ice_candidate' && pc && msg.candidate) {
+          await pc.addIceCandidate(msg.candidate);
+        } else if (msg.type === 'hangup') {
+          cleanupCall();
+          setLog('Call ended');
+        } else if (msg.type === 'error') {
+          setLog('Error: ' + msg.error);
+        }
+      };
+    }
+
+    async function setupPC() {
+      pc = new RTCPeerConnection();
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+      pc.ontrack = (ev) => { document.getElementById('remoteAudio').srcObject = ev.streams[0]; };
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) ws.send(JSON.stringify({ type: 'ice_candidate', candidate: ev.candidate }));
+      };
+    }
+
+    async function startCall() {
+      const target = document.getElementById('target').value.trim();
+      if (!target) return;
+      await setupPC();
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      ws.send(JSON.stringify({ type: 'call', target, sdp: offer.sdp }));
+      document.getElementById('callBtn').style.display = 'none';
+      document.getElementById('hangupBtn').style.display = 'block';
+      setLog('Calling ' + target + '...');
+    }
+
+    async function answerIncoming() {
+      document.getElementById('incomingBox').style.display = 'none';
+      await setupPC();
+      await pc.setRemoteDescription({ type: 'offer', sdp: pendingOffer.sdp });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      ws.send(JSON.stringify({ type: 'answer', call_id: pendingOffer.call_id, sdp: answer.sdp }));
+      document.getElementById('callBtn').style.display = 'none';
+      document.getElementById('hangupBtn').style.display = 'block';
+      setLog('In call with ' + pendingOffer.from);
+    }
+
+    function rejectIncoming() {
+      document.getElementById('incomingBox').style.display = 'none';
+      ws.send(JSON.stringify({ type: 'reject', call_id: pendingOffer.call_id }));
+      setLog('Rejected');
+    }
+
+    function hangupCall() {
+      ws.send(JSON.stringify({ type: 'hangup' }));
+      cleanupCall();
+    }
+
+    function cleanupCall() {
+      if (pc) { pc.close(); pc = null; }
+      if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+      document.getElementById('callBtn').style.display = 'block';
+      document.getElementById('hangupBtn').style.display = 'none';
+      document.getElementById('incomingBox').style.display = 'none';
+    }
+  </script>
+</body>
+</html>

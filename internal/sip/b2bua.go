@@ -1,0 +1,878 @@
+package sip
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"fmt"
+	"log"
+	"math/big"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/emiago/sipgo"
+	"github.com/emiago/sipgo/sip"
+	"github.com/google/uuid"
+
+	"sideband/internal/config"
+	"sideband/internal/media"
+	"sideband/internal/store"
+	"sideband/internal/webrtc"
+)
+
+// ActiveCall represents a live B2BUA call bridging two legs (SIP or WebRTC).
+type ActiveCall struct {
+	ID         string
+	Direction  string
+	FromNumber string
+	ToNumber   string
+	TrunkName  string
+	StartedAt  time.Time
+	AnsweredAt *time.Time
+
+	Relay       *media.RelaySession
+	LegAServer  *sipgo.DialogServerSession
+	LegBClient  *sipgo.DialogClientSession
+	LegAWebRTC  string // extension if Leg A is WebRTC
+	LegBWebRTC  string // extension if Leg B is WebRTC
+	OnEndWebRTC func()
+	CancelFunc  context.CancelFunc
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// ActiveCallSummary is a JSON-friendly snapshot for the Admin UI.
+type ActiveCallSummary struct {
+	ID         string    `json:"id"`
+	Direction  string    `json:"direction"`
+	FromNumber string    `json:"from_number"`
+	ToNumber   string    `json:"to_number"`
+	StartedAt  time.Time `json:"started_at"`
+	Answered   bool      `json:"answered"`
+}
+
+// Server is the Sideband SIP Server, Registrar, and B2BUA engine.
+type Server struct {
+	cfg       config.Config
+	store     *store.Store
+	registrar *Registrar
+	limiter   *AuthRateLimiter
+	pool      *media.PortPool
+	hub       *webrtc.Hub
+
+	ua       *sipgo.UserAgent
+	srv      *sipgo.Server
+	client   *sipgo.Client
+	dialogUA *sipgo.DialogUA
+
+	mu           sync.RWMutex
+	activeCalls  map[string]*ActiveCall
+	dialogToCall map[string]*ActiveCall
+}
+
+// NewServer creates and wires the SIP Server and B2BUA.
+func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *webrtc.Hub) (*Server, error) {
+	ua, err := sipgo.NewUA(sipgo.WithUserAgent("SidebandPBX/0.1"))
+	if err != nil {
+		return nil, fmt.Errorf("create sip ua: %w", err)
+	}
+	srv, err := sipgo.NewServer(ua)
+	if err != nil {
+		return nil, fmt.Errorf("create sip server: %w", err)
+	}
+	client, err := sipgo.NewClient(ua)
+	if err != nil {
+		return nil, fmt.Errorf("create sip client: %w", err)
+	}
+
+	advIP := cfg.ExternalIP
+	if advIP == "" {
+		advIP = detectLocalIP()
+	}
+
+	dialogUA := &sipgo.DialogUA{
+		Client:         client,
+		RewriteContact: true,
+		ContactHDR: sip.ContactHeader{
+			Address: sip.Uri{
+				User: "sideband",
+				Host: advIP,
+				Port: 5060,
+			},
+		},
+	}
+
+	s := &Server{
+		cfg:          cfg,
+		store:        st,
+		registrar:    NewRegistrar(),
+		limiter:      NewAuthRateLimiter(cfg.AuthRateLimitPerMin),
+		pool:         pool,
+		hub:          hub,
+		ua:           ua,
+		srv:          srv,
+		client:       client,
+		dialogUA:     dialogUA,
+		activeCalls:  make(map[string]*ActiveCall),
+		dialogToCall: make(map[string]*ActiveCall),
+	}
+
+	s.registerHandlers()
+	return s, nil
+}
+
+// Registrar returns the in-memory registration table.
+func (s *Server) Registrar() *Registrar {
+	return s.registrar
+}
+
+// ActiveCallsSnapshot returns currently active calls for the Admin UI.
+func (s *Server) ActiveCallsSnapshot() []ActiveCallSummary {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ActiveCallSummary, 0, len(s.activeCalls))
+	for _, c := range s.activeCalls {
+		out = append(out, ActiveCallSummary{
+			ID:         c.ID,
+			Direction:  c.Direction,
+			FromNumber: c.FromNumber,
+			ToNumber:   c.ToNumber,
+			StartedAt:  c.StartedAt,
+			Answered:   c.AnsweredAt != nil,
+		})
+	}
+	return out
+}
+
+// ListenAndServe starts SIP listeners on UDP, TCP, and optional TLS.
+func (s *Server) ListenAndServe(ctx context.Context) error {
+	errCh := make(chan error, 3)
+
+	if s.cfg.SIPUDPAddr != "" {
+		go func() {
+			log.Printf("sip: listening UDP on %s", s.cfg.SIPUDPAddr)
+			if err := s.srv.ListenAndServe(ctx, "udp", s.cfg.SIPUDPAddr); err != nil {
+				errCh <- fmt.Errorf("sip udp: %w", err)
+			}
+		}()
+	}
+	if s.cfg.SIPTCPAddr != "" {
+		go func() {
+			log.Printf("sip: listening TCP on %s", s.cfg.SIPTCPAddr)
+			if err := s.srv.ListenAndServe(ctx, "tcp", s.cfg.SIPTCPAddr); err != nil {
+				errCh <- fmt.Errorf("sip tcp: %w", err)
+			}
+		}()
+	}
+	if s.cfg.SIPTLSAddr != "" {
+		tlsCfg, err := s.loadOrGenerateTLS()
+		if err != nil {
+			log.Printf("sip: TLS disabled (%v)", err)
+		} else {
+			go func() {
+				log.Printf("sip: listening TLS on %s", s.cfg.SIPTLSAddr)
+				if err := s.srv.ListenAndServeTLS(ctx, "tcp", s.cfg.SIPTLSAddr, tlsCfg); err != nil {
+					errCh <- fmt.Errorf("sip tls: %w", err)
+				}
+			}()
+		}
+	}
+
+	select {
+	case <-ctx.Done():
+		_ = s.srv.Close()
+		_ = s.ua.Close()
+		return nil
+	case err := <-errCh:
+		return err
+	}
+}
+
+func (s *Server) registerHandlers() {
+	s.srv.OnOptions(func(req *sip.Request, tx sip.ServerTransaction) {
+		res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+		_ = tx.Respond(res)
+	})
+
+	s.srv.OnRegister(s.handleRegister)
+	s.srv.OnInvite(s.handleInvite)
+	s.srv.OnAck(s.handleAck)
+	s.srv.OnBye(s.handleBye)
+	s.srv.OnCancel(s.handleCancel)
+}
+
+func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
+	srcIP := sourceIP(req.Source())
+	if s.limiter.IsBlocked(srcIP) {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Rate Limited", nil))
+		return
+	}
+
+	from := req.From()
+	if from == nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 400, "Missing From", nil))
+		return
+	}
+	extNum := from.Address.User
+	ext, err := s.store.GetExtensionByNumber(extNum)
+	if err != nil || !ext.Enabled {
+		s.limiter.RecordFailure(srcIP)
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Forbidden", nil))
+		return
+	}
+
+	authHdr := req.GetHeader("Authorization")
+	if authHdr == nil {
+		s.sendChallenge(req, tx, 401, "Unauthorized")
+		return
+	}
+	user, ok := s.registrar.VerifyDigest(authHdr.Value(), string(req.Method), ext.SIPSecret)
+	if !ok || user != ext.Number {
+		s.limiter.RecordFailure(srcIP)
+		s.sendChallenge(req, tx, 401, "Unauthorized")
+		return
+	}
+
+	expires := 300
+	if expHdr := req.GetHeader("Expires"); expHdr != nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(expHdr.Value())); err == nil {
+			expires = n
+		}
+	}
+
+	contactURI := ""
+	if c := req.Contact(); c != nil {
+		contactURI = c.Address.String()
+	}
+	if expires == 0 {
+		if contactURI == "" {
+			contactURI = "*"
+		}
+		s.registrar.Unregister(ext.Number, contactURI)
+	} else {
+		uaStr := ""
+		if uaHdr := req.GetHeader("User-Agent"); uaHdr != nil {
+			uaStr = uaHdr.Value()
+		}
+		s.registrar.Register(ContactBinding{
+			Extension:  ext.Number,
+			ContactURI: contactURI,
+			SourceAddr: req.Source(),
+			Transport:  strings.ToLower(req.Transport()),
+			UserAgent:  uaStr,
+			ExpiresAt:  time.Now().Add(time.Duration(expires) * time.Second),
+		}, ext.MaxContacts)
+	}
+
+	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+	res.AppendHeader(sip.NewHeader("Expires", strconv.Itoa(expires)))
+	_ = tx.Respond(res)
+}
+
+func (s *Server) sendChallenge(req *sip.Request, tx sip.ServerTransaction, code int, reason string) {
+	nonce := s.registrar.IssueNonce()
+	res := sip.NewResponseFromRequest(req, code, reason, nil)
+	hdrName := "WWW-Authenticate"
+	if code == 407 {
+		hdrName = "Proxy-Authenticate"
+	}
+	val := fmt.Sprintf(`Digest realm="%s", nonce="%s", algorithm=MD5, qop="auth"`, s.cfg.SIPRealm, nonce)
+	res.AppendHeader(sip.NewHeader(hdrName, val))
+	_ = tx.Respond(res)
+}
+
+func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
+	srcIP := sourceIP(req.Source())
+	if s.limiter.IsBlocked(srcIP) {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Rate Limited", nil))
+		return
+	}
+
+	from := req.From()
+	to := req.To()
+	if from == nil || to == nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 400, "Bad Request", nil))
+		return
+	}
+
+	fromNum := from.Address.User
+	toNum := req.Recipient.User
+	if toNum == "" {
+		toNum = to.Address.User
+	}
+
+	// Check if caller is an internal extension or an external trunk.
+	direction := "internal"
+	trunkName := ""
+	callerExt, extErr := s.store.GetExtensionByNumber(fromNum)
+	isTrunkCall := false
+	if extErr != nil {
+		if trunk := s.matchTrunkBySource(srcIP); trunk != nil {
+			isTrunkCall = true
+			direction = "inbound"
+			trunkName = trunk.Name
+		} else {
+			s.limiter.RecordFailure(srcIP)
+			_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Forbidden", nil))
+			return
+		}
+	} else {
+		if !callerExt.Enabled {
+			_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Extension Disabled", nil))
+			return
+		}
+		authHdr := req.GetHeader("Proxy-Authorization")
+		if authHdr == nil {
+			authHdr = req.GetHeader("Authorization")
+		}
+		if authHdr == nil {
+			s.sendChallenge(req, tx, 407, "Proxy Authentication Required")
+			return
+		}
+		user, ok := s.registrar.VerifyDigest(authHdr.Value(), string(req.Method), callerExt.SIPSecret)
+		if !ok || user != callerExt.Number {
+			s.limiter.RecordFailure(srcIP)
+			s.sendChallenge(req, tx, 407, "Proxy Authentication Required")
+			return
+		}
+	}
+
+	// Accept Leg A into B2BUA DialogServerSession
+	legA, err := s.dialogUA.ReadInvite(req, tx)
+	if err != nil {
+		log.Printf("sip: ReadInvite failed: %v", err)
+		return
+	}
+	_ = legA.Respond(180, "Ringing", nil)
+
+	remoteIP, remotePort, err := media.ParseSDPAudio(req.Body())
+	if err != nil {
+		_ = legA.Respond(488, "Not Acceptable Here", nil)
+		return
+	}
+	legARemoteAddr := &net.UDPAddr{IP: net.ParseIP(remoteIP), Port: remotePort}
+
+	relay := media.NewRelaySession(s.pool)
+	legALocalPort, err := relay.OpenSIPLegA(legARemoteAddr)
+	if err != nil {
+		relay.Close()
+		_ = legA.Respond(500, "Media Allocation Failed", nil)
+		return
+	}
+
+	callCtx, cancel := context.WithCancel(context.Background())
+	call := &ActiveCall{
+		ID:         uuid.NewString(),
+		Direction:  direction,
+		FromNumber: fromNum,
+		ToNumber:   toNum,
+		TrunkName:  trunkName,
+		StartedAt:  time.Now().UTC(),
+		Relay:      relay,
+		LegAServer: legA,
+		CancelFunc: cancel,
+	}
+
+	s.trackCall(call, legA.ID)
+
+	go func() {
+		if isTrunkCall {
+			toNum = s.resolveInboundDID(toNum)
+			call.ToNumber = toNum
+		}
+
+		err := s.connectLegB(callCtx, call, fromNum, toNum, legALocalPort)
+		if err != nil {
+			log.Printf("call %s (%s -> %s) failed: %v", call.ID, fromNum, toNum, err)
+			_ = legA.Respond(486, "Busy / Unavailable", nil)
+			s.endCall(call, "missed")
+		}
+	}()
+}
+
+func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toNum string, legALocalPort int) error {
+	// 1. Check if destination is an internal extension (SIP + WebRTC forking).
+	if destExt, err := s.store.GetExtensionByNumber(toNum); err == nil && destExt.Enabled {
+		return s.ringExtension(ctx, call, fromNum, destExt.Number, legALocalPort)
+	}
+
+	// 2. Otherwise check outbound routes (e.g., Twilio trunk).
+	routes, err := s.store.ListOutboundRoutes()
+	if err == nil {
+		trunks, _ := s.store.ListTrunks()
+		trunkByID := make(map[int64]store.Trunk)
+		for _, t := range trunks {
+			trunkByID[t.ID] = t
+		}
+		for _, r := range routes {
+			if !r.Enabled || !matchPattern(r.Pattern, toNum) {
+				continue
+			}
+			trunk, ok := trunkByID[r.TrunkID]
+			if !ok || !trunk.Enabled {
+				continue
+			}
+			dialNum := toNum
+			if r.StripDigits > 0 && len(dialNum) > r.StripDigits {
+				dialNum = dialNum[r.StripDigits:]
+			}
+			dialNum = r.Prepend + dialNum
+			call.Direction = "outbound"
+			call.TrunkName = trunk.Name
+			return s.dialSIPTrunk(ctx, call, fromNum, dialNum, trunk, legALocalPort)
+		}
+	}
+
+	return fmt.Errorf("no route to destination %s", toNum)
+}
+
+func (s *Server) ringExtension(ctx context.Context, call *ActiveCall, fromNum, targetExt string, legALocalPort int) error {
+	bindings := s.registrar.Lookup(targetExt)
+	hasWebRTC := s.hub != nil && s.hub.IsConnected(targetExt)
+
+	if len(bindings) == 0 && !hasWebRTC {
+		return fmt.Errorf("extension %s has no active registrations", targetExt)
+	}
+
+	forkCtx, forkCancel := context.WithTimeout(ctx, 45*time.Second)
+	defer forkCancel()
+
+	type legResult struct {
+		err        error
+		clientSess *sipgo.DialogClientSession
+		isWebRTC   bool
+	}
+	resCh := make(chan legResult, len(bindings)+1)
+
+	if hasWebRTC {
+		go func() {
+			err := s.hub.OfferIncomingCall(forkCtx, targetExt, call.ID, fromNum, call.Relay)
+			resCh <- legResult{err: err, isWebRTC: true}
+		}()
+	}
+
+	for _, b := range bindings {
+		if b.IsWebRTC {
+			continue
+		}
+		binding := b
+		go func() {
+			legBPort, err := call.Relay.OpenSIPLegB(nil)
+			if err != nil {
+				resCh <- legResult{err: err}
+				return
+			}
+			sdp := media.BuildSDPAudio(s.advertiseIP(), legBPort, time.Now().Unix())
+			recipient, err := parseTargetURI(binding)
+			if err != nil {
+				resCh <- legResult{err: err}
+				return
+			}
+			fromHdr := sip.FromHeader{
+				DisplayName: fromNum,
+				Address:     sip.Uri{User: fromNum, Host: s.advertiseIP()},
+			}
+			sess, err := s.dialogUA.Invite(forkCtx, recipient, sdp, &fromHdr)
+			if err != nil {
+				resCh <- legResult{err: err}
+				return
+			}
+			err = sess.WaitAnswer(forkCtx, sipgo.AnswerOptions{})
+			if err != nil {
+				_ = sess.Close()
+				resCh <- legResult{err: err}
+				return
+			}
+			if ip, port, parseErr := media.ParseSDPAudio(sess.InviteResponse.Body()); parseErr == nil {
+				call.Relay.SetLegBRemote(&net.UDPAddr{IP: net.ParseIP(ip), Port: port})
+			}
+			_ = sess.Ack(context.Background())
+			resCh <- legResult{clientSess: sess}
+		}()
+	}
+
+	attempts := len(bindings)
+	if hasWebRTC {
+		attempts++
+	}
+	for i := 0; i < attempts; i++ {
+		res := <-resCh
+		if res.err != nil {
+			continue
+		}
+		// First leg to answer wins; cancel other forked branches.
+		forkCancel()
+		now := time.Now().UTC()
+		call.AnsweredAt = &now
+
+		if res.isWebRTC {
+			call.LegBWebRTC = targetExt
+		} else if res.clientSess != nil {
+			call.LegBClient = res.clientSess
+			s.mu.Lock()
+			s.dialogToCall[res.clientSess.ID] = call
+			s.mu.Unlock()
+		}
+
+		if call.LegAServer != nil {
+			sdpA := media.BuildSDPAudio(s.advertiseIP(), legALocalPort, time.Now().Unix())
+			if err := call.LegAServer.RespondSDP(sdpA); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	return fmt.Errorf("all endpoints for %s failed or timed out", targetExt)
+}
+
+func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, dialNum string, trunk store.Trunk, legALocalPort int) error {
+	legBPort, err := call.Relay.OpenSIPLegB(nil)
+	if err != nil {
+		return err
+	}
+	sdp := media.BuildSDPAudio(s.advertiseIP(), legBPort, time.Now().Unix())
+
+	domain := trunk.FromDomain
+	if domain == "" {
+		domain = trunk.Host
+	}
+	recipient := sip.Uri{
+		User: dialNum,
+		Host: trunk.Host,
+		Port: trunk.Port,
+	}
+	if trunk.Transport == "tcp" || trunk.Transport == "tls" {
+		recipient.UriParams = sip.NewParams()
+		recipient.UriParams.Add("transport", trunk.Transport)
+	}
+
+	fromHdr := sip.FromHeader{
+		DisplayName: fromNum,
+		Address:     sip.Uri{User: fromNum, Host: domain},
+	}
+	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, &fromHdr)
+	if err != nil {
+		return err
+	}
+	err = sess.WaitAnswer(ctx, sipgo.AnswerOptions{
+		Username: trunk.Username,
+		Password: trunk.Password,
+	})
+	if err != nil {
+		_ = sess.Close()
+		return err
+	}
+	if ip, port, parseErr := media.ParseSDPAudio(sess.InviteResponse.Body()); parseErr == nil {
+		call.Relay.SetLegBRemote(&net.UDPAddr{IP: net.ParseIP(ip), Port: port})
+	}
+	_ = sess.Ack(context.Background())
+
+	now := time.Now().UTC()
+	call.AnsweredAt = &now
+	call.LegBClient = sess
+	s.mu.Lock()
+	s.dialogToCall[sess.ID] = call
+	s.mu.Unlock()
+
+	if call.LegAServer != nil {
+		sdpA := media.BuildSDPAudio(s.advertiseIP(), legALocalPort, time.Now().Unix())
+		return call.LegAServer.RespondSDP(sdpA)
+	}
+	return nil
+}
+
+// DialFromWebRTC implements webrtc.CallRouter for browser-originated calls.
+func (s *Server) DialFromWebRTC(ctx context.Context, fromExt, target string, relay *media.RelaySession, onHangup func()) (string, error) {
+	callCtx, cancel := context.WithCancel(ctx)
+	call := &ActiveCall{
+		ID:          uuid.NewString(),
+		Direction:   "internal",
+		FromNumber:  fromExt,
+		ToNumber:    target,
+		StartedAt:   time.Now().UTC(),
+		Relay:       relay,
+		LegAWebRTC:  fromExt,
+		OnEndWebRTC: onHangup,
+		CancelFunc:  cancel,
+	}
+	s.trackCall(call, "")
+
+	go func() {
+		if err := s.connectLegB(callCtx, call, fromExt, target, 0); err != nil {
+			log.Printf("webrtc call %s failed: %v", call.ID, err)
+			s.endCall(call, "missed")
+		}
+	}()
+	return call.ID, nil
+}
+
+// HangupCall implements webrtc.CallRouter to tear down a call by ID.
+func (s *Server) HangupCall(callID string) {
+	s.mu.RLock()
+	call, ok := s.activeCalls[callID]
+	s.mu.RUnlock()
+	if ok {
+		s.endCall(call, "answered")
+	}
+}
+
+// RegisterWebRTC implements webrtc.CallRouter to mirror WebRTC presence in the Registrar.
+func (s *Server) RegisterWebRTC(ext string, isConnected bool) {
+	if isConnected {
+		s.registrar.Register(ContactBinding{
+			Extension:  ext,
+			ContactURI: "webrtc:" + ext,
+			SourceAddr: "websocket",
+			Transport:  "wss",
+			UserAgent:  "Sideband WebRTC Softphone",
+			IsWebRTC:   true,
+			ExpiresAt:  time.Now().Add(24 * time.Hour),
+		}, 10)
+	} else {
+		s.registrar.Unregister(ext, "webrtc:"+ext)
+	}
+}
+
+func (s *Server) lookupCallByRequest(req *sip.Request) (*ActiveCall, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if id, err := sip.DialogIDFromRequestUAS(req); err == nil {
+		if call := s.dialogToCall[id]; call != nil {
+			return call, id
+		}
+	}
+	if id, err := sip.DialogIDFromRequestUAC(req); err == nil {
+		if call := s.dialogToCall[id]; call != nil {
+			return call, id
+		}
+	}
+	return nil, ""
+}
+
+func (s *Server) handleAck(req *sip.Request, tx sip.ServerTransaction) {
+	call, _ := s.lookupCallByRequest(req)
+	if call != nil && call.LegAServer != nil {
+		_ = call.LegAServer.ReadAck(req, tx)
+	}
+}
+
+func (s *Server) handleBye(req *sip.Request, tx sip.ServerTransaction) {
+	call, dialogID := s.lookupCallByRequest(req)
+	if call == nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
+		return
+	}
+
+	if call.LegAServer != nil && call.LegAServer.ID == dialogID {
+		_ = call.LegAServer.ReadBye(req, tx)
+	} else if call.LegBClient != nil && call.LegBClient.ID == dialogID {
+		_ = call.LegBClient.ReadBye(req, tx)
+	}
+	s.endCall(call, "answered")
+}
+
+func (s *Server) handleCancel(req *sip.Request, tx sip.ServerTransaction) {
+	_ = tx.Respond(sip.NewResponseFromRequest(req, 200, "OK", nil))
+	call, _ := s.lookupCallByRequest(req)
+	if call != nil {
+		s.endCall(call, "missed")
+	}
+}
+
+func (s *Server) trackCall(call *ActiveCall, dialogID string) {
+	s.mu.Lock()
+	s.activeCalls[call.ID] = call
+	if dialogID != "" {
+		s.dialogToCall[dialogID] = call
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
+	call.mu.Lock()
+	if call.closed {
+		call.mu.Unlock()
+		return
+	}
+	call.closed = true
+	call.mu.Unlock()
+
+	if call.CancelFunc != nil {
+		call.CancelFunc()
+	}
+	if call.LegAServer != nil {
+		_ = call.LegAServer.Bye(context.Background())
+		_ = call.LegAServer.Close()
+	}
+	if call.LegBClient != nil {
+		_ = call.LegBClient.Bye(context.Background())
+		_ = call.LegBClient.Close()
+	}
+	if call.LegBWebRTC != "" && s.hub != nil {
+		s.hub.NotifyHangup(call.LegBWebRTC, call.ID)
+	}
+	if call.OnEndWebRTC != nil {
+		call.OnEndWebRTC()
+	}
+	if call.Relay != nil {
+		call.Relay.Close()
+	}
+
+	s.mu.Lock()
+	delete(s.activeCalls, call.ID)
+	if call.LegAServer != nil {
+		delete(s.dialogToCall, call.LegAServer.ID)
+	}
+	if call.LegBClient != nil {
+		delete(s.dialogToCall, call.LegBClient.ID)
+	}
+	s.mu.Unlock()
+
+	ended := time.Now().UTC()
+	dur := 0
+	disp := defaultDisp
+	if call.AnsweredAt != nil {
+		dur = int(ended.Sub(*call.AnsweredAt).Seconds())
+		disp = "answered"
+	}
+	_ = s.store.InsertCDR(store.CDR{
+		CallID:      call.ID,
+		Direction:   call.Direction,
+		FromNumber:  call.FromNumber,
+		ToNumber:    call.ToNumber,
+		TrunkName:   call.TrunkName,
+		StartedAt:   call.StartedAt,
+		AnsweredAt:  call.AnsweredAt,
+		EndedAt:     &ended,
+		DurationSec: dur,
+		Disposition: disp,
+	})
+}
+
+func (s *Server) matchTrunkBySource(srcIP string) *store.Trunk {
+	trunks, err := s.store.ListTrunks()
+	if err != nil {
+		return nil
+	}
+	for i := range trunks {
+		t := &trunks[i]
+		if !t.Enabled {
+			continue
+		}
+		if t.Host == srcIP {
+			return t
+		}
+		if ips, err := net.LookupHost(t.Host); err == nil {
+			for _, ip := range ips {
+				if ip == srcIP {
+					return t
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveInboundDID(did string) string {
+	routes, err := s.store.ListInboundRoutes()
+	if err != nil {
+		return did
+	}
+	for _, r := range routes {
+		if r.Enabled && matchPattern(r.DIDPattern, did) && r.DestinationType == "extension" {
+			return r.DestinationID
+		}
+	}
+	return did
+}
+
+func (s *Server) advertiseIP() string {
+	if s.cfg.ExternalIP != "" {
+		return s.cfg.ExternalIP
+	}
+	return detectLocalIP()
+}
+
+func (s *Server) loadOrGenerateTLS() (*tls.Config, error) {
+	if s.cfg.TLSCertFile != "" && s.cfg.TLSKeyFile != "" {
+		cert, err := tls.LoadX509KeyPair(s.cfg.TLSCertFile, s.cfg.TLSKeyFile)
+		if err != nil {
+			return nil, err
+		}
+		return &tls.Config{Certificates: []tls.Certificate{cert}}, nil
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "sideband.local"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{der},
+			PrivateKey:  priv,
+		}},
+	}, nil
+}
+
+func parseTargetURI(b ContactBinding) (sip.Uri, error) {
+	var uri sip.Uri
+	if err := sip.ParseUri(b.ContactURI, &uri); err != nil {
+		return uri, err
+	}
+	if b.SourceAddr != "" {
+		if host, portStr, err := net.SplitHostPort(b.SourceAddr); err == nil {
+			uri.Host = host
+			if p, err := strconv.Atoi(portStr); err == nil {
+				uri.Port = p
+			}
+		}
+	}
+	return uri, nil
+}
+
+func matchPattern(pattern, target string) bool {
+	if pattern == "*" || pattern == "" || pattern == target {
+		return true
+	}
+	if strings.HasSuffix(pattern, "*") {
+		prefix := strings.TrimSuffix(pattern, "*")
+		return strings.HasPrefix(target, prefix)
+	}
+	return false
+}
+
+func sourceIP(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
+}
+
+func detectLocalIP() string {
+	conn, err := net.Dial("udp4", "8.8.8.8:80")
+	if err != nil {
+		return "127.0.0.1"
+	}
+	defer conn.Close()
+	return conn.LocalAddr().(*net.UDPAddr).IP.String()
+}

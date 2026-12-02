@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sideband PBX — Admin Console</title>
+  <script defer src="https://unpkg.com/alpinejs@3.14.8/dist/cdn.min.js"></script>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --danger:#ef4444; --ok:#22c55e; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; justify-content:space-between; align-items:center; padding:1rem 2rem; background:#0b1120; border-bottom:1px solid var(--border); }
+    header h1 { margin:0; font-size:1.25rem; letter-spacing:0.03em; }
+    nav a { color:var(--accent); text-decoration:none; margin-left:1.25rem; font-weight:600; }
+    main { max-width:1280px; margin:1.5rem auto; padding:0 1.5rem; }
+    .tabs { display:flex; gap:0.5rem; margin-bottom:1.25rem; flex-wrap:wrap; }
+    .tabs button { background:var(--card); color:var(--text); border:1px solid var(--border); padding:0.5rem 1rem; border-radius:6px; cursor:pointer; }
+    .tabs button.active { background:var(--accent); color:#0f172a; font-weight:700; border-color:var(--accent); }
+    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:1rem; margin-bottom:1.5rem; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1rem 1.25rem; margin-bottom:1rem; }
+    .card h2 { margin-top:0; font-size:1rem; color:var(--accent); }
+    table { width:100%; border-collapse:collapse; font-size:0.9rem; }
+    th, td { text-align:left; padding:0.5rem 0.6rem; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:600; }
+    form.inline { display:flex; flex-wrap:wrap; gap:0.5rem; align-items:end; margin-top:0.75rem; }
+    input, select { background:#0f172a; color:var(--text); border:1px solid var(--border); padding:0.45rem 0.6rem; border-radius:5px; }
+    button.btn { background:var(--accent); color:#0f172a; border:none; padding:0.5rem 0.9rem; border-radius:5px; font-weight:700; cursor:pointer; }
+    button.btn-danger { background:var(--danger); color:#fff; border:none; padding:0.3rem 0.6rem; border-radius:4px; cursor:pointer; }
+    .badge { display:inline-block; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.75rem; background:#0ea5e933; color:var(--accent); }
+  </style>
+</head>
+<body x-data="{ tab: 'dashboard' }">
+  <header>
+    <h1>Sideband PBX <span class="badge">MVP</span></h1>
+    <nav>
+      <a href="/">Admin Console</a>
+      <a href="/phone" target="_blank">Open WebRTC Softphone ↗</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="tabs">
+      <button :class="{active: tab==='dashboard'}" @click="tab='dashboard'">Dashboard</button>
+      <button :class="{active: tab==='extensions'}" @click="tab='extensions'">Extensions ({{len .Extensions}})</button>
+      <button :class="{active: tab==='trunks'}" @click="tab='trunks'">Trunks &amp; Routes</button>
+      <button :class="{active: tab==='org'}" @click="tab='org'">Locations &amp; Voicemail</button>
+    </div>
+
+    <!-- DASHBOARD -->
+    <section x-show="tab==='dashboard'">
+      <div class="grid">
+        <div class="card">
+          <h2>Active Calls ({{len .ActiveCalls}})</h2>
+          <table>
+            <thead><tr><th>Dir</th><th>From</th><th>To</th><th>Status</th></tr></thead>
+            <tbody>
+              {{range .ActiveCalls}}
+              <tr><td>{{.Direction}}</td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td><td>{{if .Answered}}Answered{{else}}Ringing{{end}}</td></tr>
+              {{else}}
+              <tr><td colspan="4" style="color:var(--muted)">No active calls</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>Registered Endpoints ({{len .Registrations}})</h2>
+          <table>
+            <thead><tr><th>Ext</th><th>Transport</th><th>Client</th></tr></thead>
+            <tbody>
+              {{range .Registrations}}
+              <tr><td>{{.Extension}}</td><td>{{.Transport}}</td><td>{{.UserAgent}}</td></tr>
+              {{else}}
+              <tr><td colspan="3" style="color:var(--muted)">No endpoints registered</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Recent Call Detail Records (CDRs)</h2>
+        <table>
+          <thead><tr><th>Time</th><th>Dir</th><th>From</th><th>To</th><th>Trunk</th><th>Duration</th><th>Status</th></tr></thead>
+          <tbody>
+            {{range .CDRs}}
+            <tr>
+              <td>{{.StartedAt.Format "2006-01-02 15:04:05"}}</td>
+              <td>{{.Direction}}</td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td>
+              <td>{{.TrunkName}}</td><td>{{.DurationSec}}s</td><td>{{.Disposition}}</td>
+            </tr>
+            {{else}}
+            <tr><td colspan="7" style="color:var(--muted)">No calls recorded yet</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- EXTENSIONS -->
+    <section x-show="tab==='extensions'" style="display:none">
+      <div class="card">
+        <h2>Add Extension</h2>
+        <form class="inline" method="POST" action="/extensions/create">
+          <input name="number" placeholder="Ext (e.g. 1003)" required />
+          <input name="caller_id" placeholder="Caller ID Name" required />
+          <input name="sip_secret" placeholder="SIP Secret" required />
+          <select name="location_id">
+            <option value="">-- Location --</option>
+            {{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+          </select>
+          <select name="voicemail_box_id">
+            <option value="">-- Standalone VM --</option>
+            {{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+          </select>
+          <button class="btn" type="submit">Create Extension</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Extensions</h2>
+        <table>
+          <thead><tr><th>Number</th><th>Caller ID</th><th>Location</th><th>SIP Secret</th><th>Actions</th></tr></thead>
+          <tbody>
+            {{range .Extensions}}
+            <tr>
+              <td><strong>{{.Number}}</strong></td><td>{{.CallerID}}</td><td>{{.LocationName}}</td><td><code>{{.SIPSecret}}</code></td>
+              <td>
+                <form method="POST" action="/extensions/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
+                </form>
+              </td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TRUNKS & ROUTES -->
+    <section x-show="tab==='trunks'" style="display:none">
+      <div class="card">
+        <h2>Add SIP Trunk (e.g., Twilio)</h2>
+        <form class="inline" method="POST" action="/trunks/create">
+          <input name="name" placeholder="Name (Twilio)" required />
+          <input name="host" placeholder="Host (example.pstn.twilio.com)" required />
+          <input name="port" type="number" value="5060" style="width:90px" />
+          <select name="transport"><option value="udp">UDP</option><option value="tcp">TCP</option><option value="tls">TLS</option></select>
+          <input name="username" placeholder="Username" />
+          <input name="password" placeholder="Password" type="password" />
+          <input name="from_domain" placeholder="From Domain" />
+          <button class="btn" type="submit">Add Trunk</button>
+        </form>
+        <table style="margin-top:1rem">
+          <thead><tr><th>Name</th><th>Host</th><th>Transport</th><th>Actions</th></tr></thead>
+          <tbody>
+            {{range .Trunks}}
+            <tr>
+              <td>{{.Name}}</td><td>{{.Host}}:{{.Port}}</td><td>{{.Transport}}</td>
+              <td>
+                <form method="POST" action="/trunks/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="4" style="color:var(--muted)">No SIP trunks configured</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Inbound DID Routes</h2>
+          <form class="inline" method="POST" action="/routes/inbound/create">
+            <input name="name" placeholder="Route Name" required />
+            <input name="did_pattern" placeholder="DID (e.g. +1555* or *)" required />
+            <input name="destination_id" placeholder="Target Ext (e.g. 1001)" required />
+            <button class="btn" type="submit">Add</button>
+          </form>
+          <table style="margin-top:0.75rem">
+            <thead><tr><th>Name</th><th>DID Pattern</th><th>Target Ext</th></tr></thead>
+            <tbody>
+              {{range .InboundRoutes}}
+              <tr><td>{{.Name}}</td><td>{{.DIDPattern}}</td><td>{{.DestinationID}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>Outbound Routes</h2>
+          <form class="inline" method="POST" action="/routes/outbound/create">
+            <input name="name" placeholder="Route Name" required />
+            <input name="pattern" placeholder="Pattern (e.g. +1* or 9*)" required />
+            <select name="trunk_id" required>
+              {{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+            </select>
+            <input name="strip_digits" type="number" value="0" style="width:70px" title="Strip digits" />
+            <input name="prepend" placeholder="Prepend" style="width:90px" />
+            <button class="btn" type="submit">Add</button>
+          </form>
+          <table style="margin-top:0.75rem">
+            <thead><tr><th>Name</th><th>Pattern</th><th>Trunk ID</th></tr></thead>
+            <tbody>
+              {{range .OutboundRoutes}}
+              <tr><td>{{.Name}}</td><td>{{.Pattern}}</td><td>{{.TrunkID}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOCATIONS & VOICEMAIL -->
+    <section x-show="tab==='org'" style="display:none">
+      <div class="grid">
+        <div class="card">
+          <h2>Locations</h2>
+          <form class="inline" method="POST" action="/locations/create">
+            <input name="name" placeholder="Location Name" required />
+            <input name="timezone" value="America/Chicago" />
+            <input name="default_caller_id" placeholder="Default CID" />
+            <button class="btn" type="submit">Add Location</button>
+          </form>
+          <table style="margin-top:0.75rem">
+            <thead><tr><th>Name</th><th>Timezone</th><th>Default CID</th></tr></thead>
+            <tbody>
+              {{range .Locations}}
+              <tr><td>{{.Name}}</td><td>{{.Timezone}}</td><td>{{.DefaultCallerID}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>Standalone Voicemail Boxes</h2>
+          <form class="inline" method="POST" action="/voicemail/create">
+            <input name="name" placeholder="Mailbox Name" required />
+            <input name="pin" placeholder="PIN" value="1234" style="width:80px" />
+            <input name="email_to" placeholder="Email notification" />
+            <button class="btn" type="submit">Add Mailbox</button>
+          </form>
+          <table style="margin-top:0.75rem">
+            <thead><tr><th>Name</th><th>PIN</th><th>Email</th></tr></thead>
+            <tbody>
+              {{range .VoicemailBoxes}}
+              <tr><td>{{.Name}}</td><td>{{.PIN}}</td><td>{{.EmailTo}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,488 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Store wraps SQLite persistence in WAL mode.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens (or creates) the SQLite database, enables WAL + foreign keys, and runs migrations.
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// SQLite WAL allows concurrent readers with a single writer; keep pool small and safe.
+	db.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA foreign_keys=ON;",
+		"PRAGMA busy_timeout=5000;",
+		"PRAGMA synchronous=NORMAL;",
+	}
+	for _, p := range pragmas {
+		if _, err := db.Exec(p); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("exec %s: %w", p, err)
+		}
+	}
+
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.seedDefaults(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close closes the underlying database connection.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	schema := `
+CREATE TABLE IF NOT EXISTS locations (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL UNIQUE,
+	timezone TEXT NOT NULL DEFAULT 'America/Chicago',
+	default_caller_id TEXT NOT NULL DEFAULT '',
+	emergency_cid TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS voicemail_boxes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL UNIQUE,
+	pin TEXT NOT NULL DEFAULT '1234',
+	email_to TEXT NOT NULL DEFAULT '',
+	greeting_path TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS users (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	email TEXT NOT NULL DEFAULT '',
+	role TEXT NOT NULL DEFAULT 'user',
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS extensions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	number TEXT NOT NULL UNIQUE,
+	user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
+	sip_secret TEXT NOT NULL,
+	caller_id TEXT NOT NULL DEFAULT '',
+	max_contacts INTEGER NOT NULL DEFAULT 5,
+	voicemail_box_id INTEGER REFERENCES voicemail_boxes(id) ON DELETE SET NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS trunks (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL UNIQUE,
+	host TEXT NOT NULL,
+	port INTEGER NOT NULL DEFAULT 5060,
+	transport TEXT NOT NULL DEFAULT 'udp',
+	username TEXT NOT NULL DEFAULT '',
+	password TEXT NOT NULL DEFAULT '',
+	from_domain TEXT NOT NULL DEFAULT '',
+	codecs TEXT NOT NULL DEFAULT 'PCMU,PCMA',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS inbound_routes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	did_pattern TEXT NOT NULL,
+	destination_type TEXT NOT NULL,
+	destination_id TEXT NOT NULL,
+	priority INTEGER NOT NULL DEFAULT 100,
+	enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS outbound_routes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	pattern TEXT NOT NULL,
+	trunk_id INTEGER NOT NULL REFERENCES trunks(id) ON DELETE CASCADE,
+	strip_digits INTEGER NOT NULL DEFAULT 0,
+	prepend TEXT NOT NULL DEFAULT '',
+	priority INTEGER NOT NULL DEFAULT 100,
+	enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS cdrs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	call_id TEXT NOT NULL,
+	direction TEXT NOT NULL,
+	from_number TEXT NOT NULL,
+	to_number TEXT NOT NULL,
+	trunk_name TEXT NOT NULL DEFAULT '',
+	started_at DATETIME NOT NULL,
+	answered_at DATETIME,
+	ended_at DATETIME,
+	duration_sec INTEGER NOT NULL DEFAULT 0,
+	disposition TEXT NOT NULL DEFAULT 'failed'
+);
+CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
+`
+	_, err := s.db.Exec(schema)
+	return err
+}
+
+func (s *Store) seedDefaults() error {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM extensions`).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+
+	locRes, err := s.db.Exec(`INSERT INTO locations (name, timezone) VALUES ('HQ', 'America/Chicago')`)
+	if err != nil {
+		return err
+	}
+	locID, _ := locRes.LastInsertId()
+
+	vmRes, err := s.db.Exec(`INSERT INTO voicemail_boxes (name, pin) VALUES ('General Reception VM', '1234')`)
+	if err != nil {
+		return err
+	}
+	vmID, _ := vmRes.LastInsertId()
+
+	u1, err := s.db.Exec(`INSERT INTO users (name, email, role) VALUES ('Alice Admin', 'alice@sideband.local', 'admin')`)
+	if err != nil {
+		return err
+	}
+	u1ID, _ := u1.LastInsertId()
+
+	u2, err := s.db.Exec(`INSERT INTO users (name, email, role) VALUES ('Bob Test', 'bob@sideband.local', 'user')`)
+	if err != nil {
+		return err
+	}
+	u2ID, _ := u2.LastInsertId()
+
+	_, err = s.db.Exec(`
+		INSERT INTO extensions (number, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
+		VALUES
+		('1001', ?, ?, 'secret1001', 'Alice Admin', 5, ?, 1),
+		('1002', ?, ?, 'secret1002', 'Bob Test', 5, ?, 1)
+	`, u1ID, locID, vmID, u2ID, locID, vmID)
+	return err
+}
+
+// GetExtensionByNumber fetches an enabled extension by its dialable number.
+func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
+	row := s.db.QueryRow(`
+		SELECT e.id, e.number, e.user_id, e.location_id, e.sip_secret, e.caller_id,
+		       e.max_contacts, e.voicemail_box_id, e.enabled, e.created_at,
+		       COALESCE(u.name, ''), COALESCE(l.name, '')
+		FROM extensions e
+		LEFT JOIN users u ON u.id = e.user_id
+		LEFT JOIN locations l ON l.id = e.location_id
+		WHERE e.number = ?`, number)
+	var ext Extension
+	var enabledInt int
+	err := row.Scan(
+		&ext.ID, &ext.Number, &ext.UserID, &ext.LocationID, &ext.SIPSecret,
+		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &enabledInt, &ext.CreatedAt,
+		&ext.UserName, &ext.LocationName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	ext.Enabled = enabledInt == 1
+	return &ext, nil
+}
+
+// ListExtensions returns all extensions ordered by number.
+func (s *Store) ListExtensions() ([]Extension, error) {
+	rows, err := s.db.Query(`
+		SELECT e.id, e.number, e.user_id, e.location_id, e.sip_secret, e.caller_id,
+		       e.max_contacts, e.voicemail_box_id, e.enabled, e.created_at,
+		       COALESCE(u.name, ''), COALESCE(l.name, '')
+		FROM extensions e
+		LEFT JOIN users u ON u.id = e.user_id
+		LEFT JOIN locations l ON l.id = e.location_id
+		ORDER BY e.number ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Extension
+	for rows.Next() {
+		var ext Extension
+		var enabledInt int
+		if err := rows.Scan(
+			&ext.ID, &ext.Number, &ext.UserID, &ext.LocationID, &ext.SIPSecret,
+			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &enabledInt, &ext.CreatedAt,
+			&ext.UserName, &ext.LocationName,
+		); err != nil {
+			return nil, err
+		}
+		ext.Enabled = enabledInt == 1
+		out = append(out, ext)
+	}
+	return out, rows.Err()
+}
+
+// CreateExtension inserts a new extension.
+func (s *Store) CreateExtension(ext Extension) (int64, error) {
+	if ext.MaxContacts <= 0 {
+		ext.MaxContacts = 5
+	}
+	enabled := 0
+	if ext.Enabled {
+		enabled = 1
+	}
+	res, err := s.db.Exec(`
+		INSERT INTO extensions (number, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		ext.Number, ext.UserID, ext.LocationID, ext.SIPSecret, ext.CallerID, ext.MaxContacts, ext.VoicemailBoxID, enabled)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// DeleteExtension deletes an extension by ID.
+func (s *Store) DeleteExtension(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM extensions WHERE id = ?`, id)
+	return err
+}
+
+// ListLocations returns all configured locations.
+func (s *Store) ListLocations() ([]Location, error) {
+	rows, err := s.db.Query(`SELECT id, name, timezone, default_caller_id, emergency_cid FROM locations ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Location
+	for rows.Next() {
+		var l Location
+		if err := rows.Scan(&l.ID, &l.Name, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// CreateLocation inserts a new location.
+func (s *Store) CreateLocation(l Location) (int64, error) {
+	if l.Timezone == "" {
+		l.Timezone = "America/Chicago"
+	}
+	res, err := s.db.Exec(`INSERT INTO locations (name, timezone, default_caller_id, emergency_cid) VALUES (?, ?, ?, ?)`,
+		l.Name, l.Timezone, l.DefaultCallerID, l.EmergencyCID)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListVoicemailBoxes returns all standalone voicemail boxes.
+func (s *Store) ListVoicemailBoxes() ([]VoicemailBox, error) {
+	rows, err := s.db.Query(`SELECT id, name, pin, email_to, greeting_path, created_at FROM voicemail_boxes ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []VoicemailBox
+	for rows.Next() {
+		var v VoicemailBox
+		if err := rows.Scan(&v.ID, &v.Name, &v.PIN, &v.EmailTo, &v.GreetingPath, &v.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// CreateVoicemailBox creates a standalone voicemail box.
+func (s *Store) CreateVoicemailBox(v VoicemailBox) (int64, error) {
+	if v.PIN == "" {
+		v.PIN = "1234"
+	}
+	res, err := s.db.Exec(`INSERT INTO voicemail_boxes (name, pin, email_to, greeting_path) VALUES (?, ?, ?, ?)`,
+		v.Name, v.PIN, v.EmailTo, v.GreetingPath)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListTrunks returns all SIP trunks.
+func (s *Store) ListTrunks() ([]Trunk, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, host, port, transport, username, password, from_domain, codecs, enabled, created_at
+		FROM trunks ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Trunk
+	for rows.Next() {
+		var t Trunk
+		var enabledInt int
+		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.Codecs, &enabledInt, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		t.Enabled = enabledInt == 1
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// CreateTrunk inserts a SIP trunk.
+func (s *Store) CreateTrunk(t Trunk) (int64, error) {
+	if t.Port <= 0 {
+		t.Port = 5060
+	}
+	if t.Transport == "" {
+		t.Transport = "udp"
+	}
+	if t.Codecs == "" {
+		t.Codecs = "PCMU,PCMA"
+	}
+	enabled := 0
+	if t.Enabled {
+		enabled = 1
+	}
+	res, err := s.db.Exec(`
+		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, codecs, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.Codecs, enabled)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// DeleteTrunk deletes a SIP trunk by ID.
+func (s *Store) DeleteTrunk(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM trunks WHERE id = ?`, id)
+	return err
+}
+
+// ListInboundRoutes returns enabled or all inbound DID routes ordered by priority.
+func (s *Store) ListInboundRoutes() ([]InboundRoute, error) {
+	rows, err := s.db.Query(`SELECT id, name, did_pattern, destination_type, destination_id, priority, enabled FROM inbound_routes ORDER BY priority ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboundRoute
+	for rows.Next() {
+		var r InboundRoute
+		var enabledInt int
+		if err := rows.Scan(&r.ID, &r.Name, &r.DIDPattern, &r.DestinationType, &r.DestinationID, &r.Priority, &enabledInt); err != nil {
+			return nil, err
+		}
+		r.Enabled = enabledInt == 1
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CreateInboundRoute inserts an inbound DID route.
+func (s *Store) CreateInboundRoute(r InboundRoute) (int64, error) {
+	enabled := 0
+	if r.Enabled {
+		enabled = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO inbound_routes (name, did_pattern, destination_type, destination_id, priority, enabled) VALUES (?, ?, ?, ?, ?, ?)`,
+		r.Name, r.DIDPattern, r.DestinationType, r.DestinationID, r.Priority, enabled)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListOutboundRoutes returns outbound dialing rules ordered by priority.
+func (s *Store) ListOutboundRoutes() ([]OutboundRoute, error) {
+	rows, err := s.db.Query(`SELECT id, name, pattern, trunk_id, strip_digits, prepend, priority, enabled FROM outbound_routes ORDER BY priority ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OutboundRoute
+	for rows.Next() {
+		var r OutboundRoute
+		var enabledInt int
+		if err := rows.Scan(&r.ID, &r.Name, &r.Pattern, &r.TrunkID, &r.StripDigits, &r.Prepend, &r.Priority, &enabledInt); err != nil {
+			return nil, err
+		}
+		r.Enabled = enabledInt == 1
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CreateOutboundRoute inserts an outbound dialing rule.
+func (s *Store) CreateOutboundRoute(r OutboundRoute) (int64, error) {
+	enabled := 0
+	if r.Enabled {
+		enabled = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO outbound_routes (name, pattern, trunk_id, strip_digits, prepend, priority, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, r.Pattern, r.TrunkID, r.StripDigits, r.Prepend, r.Priority, enabled)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// InsertCDR records a call detail record.
+func (s *Store) InsertCDR(c CDR) error {
+	if c.StartedAt.IsZero() {
+		c.StartedAt = time.Now().UTC()
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO cdrs (call_id, direction, from_number, to_number, trunk_name, started_at, answered_at, ended_at, duration_sec, disposition)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.CallID, c.Direction, c.FromNumber, c.ToNumber, c.TrunkName, c.StartedAt, c.AnsweredAt, c.EndedAt, c.DurationSec, c.Disposition)
+	return err
+}
+
+// ListRecentCDRs returns the most recent CDRs up to limit.
+func (s *Store) ListRecentCDRs(limit int) ([]CDR, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`
+		SELECT id, call_id, direction, from_number, to_number, trunk_name, started_at, answered_at, ended_at, duration_sec, disposition
+		FROM cdrs ORDER BY started_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CDR
+	for rows.Next() {
+		var c CDR
+		if err := rows.Scan(&c.ID, &c.CallID, &c.Direction, &c.FromNumber, &c.ToNumber, &c.TrunkName, &c.StartedAt, &c.AnsweredAt, &c.EndedAt, &c.DurationSec, &c.Disposition); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

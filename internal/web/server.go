@@ -1,0 +1,254 @@
+package web
+
+import (
+	"embed"
+	"encoding/json"
+	"html/template"
+	"net/http"
+	"strconv"
+
+	"sideband/internal/sip"
+	"sideband/internal/store"
+	"sideband/internal/webrtc"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+// Server serves the Admin Console, JSON API, and Browser WebRTC Softphone.
+type Server struct {
+	store *store.Store
+	sip   *sip.Server
+	hub   *webrtc.Hub
+	tmpl  *template.Template
+}
+
+// NewServer creates the embedded HTTP server.
+func NewServer(st *store.Store, sipSrv *sip.Server, hub *webrtc.Hub) (*Server, error) {
+	tmpl, err := template.ParseFS(templateFS, "templates/*.html")
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		store: st,
+		sip:   sipSrv,
+		hub:   hub,
+		tmpl:  tmpl,
+	}, nil
+}
+
+// Handler returns the configured http.Handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/", s.handleAdmin)
+	mux.HandleFunc("/phone", s.handlePhone)
+	mux.HandleFunc("/ws/phone", s.hub.HandleWS)
+
+	// HTMX / Form actions
+	mux.HandleFunc("/extensions/create", s.handleCreateExtension)
+	mux.HandleFunc("/extensions/delete", s.handleDeleteExtension)
+	mux.HandleFunc("/trunks/create", s.handleCreateTrunk)
+	mux.HandleFunc("/trunks/delete", s.handleDeleteTrunk)
+	mux.HandleFunc("/routes/inbound/create", s.handleCreateInboundRoute)
+	mux.HandleFunc("/routes/outbound/create", s.handleCreateOutboundRoute)
+	mux.HandleFunc("/voicemail/create", s.handleCreateVoicemail)
+	mux.HandleFunc("/locations/create", s.handleCreateLocation)
+
+	// JSON status endpoints
+	mux.HandleFunc("/api/status", s.handleAPIStatus)
+
+	return mux
+}
+
+func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	exts, _ := s.store.ListExtensions()
+	locs, _ := s.store.ListLocations()
+	vms, _ := s.store.ListVoicemailBoxes()
+	trunks, _ := s.store.ListTrunks()
+	inRoutes, _ := s.store.ListInboundRoutes()
+	outRoutes, _ := s.store.ListOutboundRoutes()
+	cdrs, _ := s.store.ListRecentCDRs(25)
+
+	data := map[string]any{
+		"Extensions":     exts,
+		"Locations":      locs,
+		"VoicemailBoxes": vms,
+		"Trunks":         trunks,
+		"InboundRoutes":  inRoutes,
+		"OutboundRoutes": outRoutes,
+		"CDRs":           cdrs,
+		"Registrations":  s.sip.Registrar().AllBindings(),
+		"ActiveCalls":    s.sip.ActiveCallsSnapshot(),
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = s.tmpl.ExecuteTemplate(w, "index.html", data)
+}
+
+func (s *Server) handlePhone(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = s.tmpl.ExecuteTemplate(w, "phone.html", nil)
+}
+
+func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"registrations": s.sip.Registrar().AllBindings(),
+		"active_calls":  s.sip.ActiveCallsSnapshot(),
+	})
+}
+
+func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var locID, vmID *int64
+	if v, err := strconv.ParseInt(r.FormValue("location_id"), 10, 64); err == nil && v > 0 {
+		locID = &v
+	}
+	if v, err := strconv.ParseInt(r.FormValue("voicemail_box_id"), 10, 64); err == nil && v > 0 {
+		vmID = &v
+	}
+	_, err := s.store.CreateExtension(store.Extension{
+		Number:         r.FormValue("number"),
+		SIPSecret:      r.FormValue("sip_secret"),
+		CallerID:       r.FormValue("caller_id"),
+		LocationID:     locID,
+		VoicemailBoxID: vmID,
+		MaxContacts:    5,
+		Enabled:        true,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteExtension(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+		_ = s.store.DeleteExtension(id)
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateTrunk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	port, _ := strconv.Atoi(r.FormValue("port"))
+	_, err := s.store.CreateTrunk(store.Trunk{
+		Name:       r.FormValue("name"),
+		Host:       r.FormValue("host"),
+		Port:       port,
+		Transport:  r.FormValue("transport"),
+		Username:   r.FormValue("username"),
+		Password:   r.FormValue("password"),
+		FromDomain: r.FormValue("from_domain"),
+		Enabled:    true,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteTrunk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+		_ = s.store.DeleteTrunk(id)
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateInboundRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, err := s.store.CreateInboundRoute(store.InboundRoute{
+		Name:            r.FormValue("name"),
+		DIDPattern:      r.FormValue("did_pattern"),
+		DestinationType: "extension",
+		DestinationID:   r.FormValue("destination_id"),
+		Priority:        100,
+		Enabled:         true,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateOutboundRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	trunkID, _ := strconv.ParseInt(r.FormValue("trunk_id"), 10, 64)
+	strip, _ := strconv.Atoi(r.FormValue("strip_digits"))
+	_, err := s.store.CreateOutboundRoute(store.OutboundRoute{
+		Name:        r.FormValue("name"),
+		Pattern:     r.FormValue("pattern"),
+		TrunkID:     trunkID,
+		StripDigits: strip,
+		Prepend:     r.FormValue("prepend"),
+		Priority:    100,
+		Enabled:     true,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateVoicemail(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, err := s.store.CreateVoicemailBox(store.VoicemailBox{
+		Name:    r.FormValue("name"),
+		PIN:     r.FormValue("pin"),
+		EmailTo: r.FormValue("email_to"),
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, err := s.store.CreateLocation(store.Location{
+		Name:            r.FormValue("name"),
+		Timezone:        r.FormValue("timezone"),
+		DefaultCallerID: r.FormValue("default_caller_id"),
+		EmergencyCID:    r.FormValue("emergency_cid"),
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}

@@ -1,0 +1,292 @@
+package media
+
+import (
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// PortPool allocates even RTP ports from a configured range.
+type PortPool struct {
+	mu   sync.Mutex
+	min  int
+	max  int
+	next int
+	used map[int]bool
+}
+
+// NewPortPool creates an RTP port allocator for [minPort, maxPort].
+func NewPortPool(minPort, maxPort int) *PortPool {
+	if minPort%2 != 0 {
+		minPort++
+	}
+	if maxPort <= minPort {
+		maxPort = minPort + 1000
+	}
+	return &PortPool{
+		min:  minPort,
+		max:  maxPort,
+		next: minPort,
+		used: make(map[int]bool),
+	}
+}
+
+// Alloc reserves an even UDP port and binds it on all interfaces.
+func (p *PortPool) Alloc() (int, *net.UDPConn, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	total := (p.max - p.min) / 2
+	for i := 0; i <= total; i++ {
+		port := p.next
+		p.next += 2
+		if p.next > p.max {
+			p.next = p.min
+		}
+		if p.used[port] {
+			continue
+		}
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+		if err != nil {
+			continue
+		}
+		p.used[port] = true
+		return port, conn, nil
+	}
+	return 0, nil, fmt.Errorf("no free RTP ports in range %d-%d", p.min, p.max)
+}
+
+// Release frees a previously allocated port.
+func (p *PortPool) Release(port int) {
+	p.mu.Lock()
+	delete(p.used, port)
+	p.mu.Unlock()
+}
+
+// LegKind identifies whether a media leg is a UDP SIP socket or an in-process WebRTC track.
+type LegKind int
+
+const (
+	LegSIP LegKind = iota
+	LegWebRTC
+)
+
+// RelaySession anchors and bridges RTP media between Leg A and Leg B.
+type RelaySession struct {
+	pool *PortPool
+
+	mu          sync.RWMutex
+	legAConn    *net.UDPConn
+	legAPort    int
+	legARemote  *net.UDPAddr
+	legAWebRTC  func([]byte) error
+	legAKind    LegKind
+
+	legBConn    *net.UDPConn
+	legBPort    int
+	legBRemote  *net.UDPAddr
+	legBWebRTC  func([]byte) error
+	legBKind    LegKind
+
+	closed atomic.Bool
+}
+
+// NewRelaySession creates a new anchored RTP relay session.
+func NewRelaySession(pool *PortPool) *RelaySession {
+	return &RelaySession{pool: pool}
+}
+
+// OpenSIPLegA allocates an RTP UDP socket for Leg A and starts reading packets.
+func (s *RelaySession) OpenSIPLegA(initialRemote *net.UDPAddr) (int, error) {
+	port, conn, err := s.pool.Alloc()
+	if err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	s.legAKind = LegSIP
+	s.legAPort = port
+	s.legAConn = conn
+	s.legARemote = initialRemote
+	s.mu.Unlock()
+
+	go s.readUDPLoop(conn, true)
+	return port, nil
+}
+
+// OpenSIPLegB allocates an RTP UDP socket for Leg B and starts reading packets.
+func (s *RelaySession) OpenSIPLegB(initialRemote *net.UDPAddr) (int, error) {
+	port, conn, err := s.pool.Alloc()
+	if err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	s.legBKind = LegSIP
+	s.legBPort = port
+	s.legBConn = conn
+	s.legBRemote = initialRemote
+	s.mu.Unlock()
+
+	go s.readUDPLoop(conn, false)
+	return port, nil
+}
+
+// SetLegARemote updates Leg A's destination RTP address (from SDP answer/offer).
+func (s *RelaySession) SetLegARemote(addr *net.UDPAddr) {
+	s.mu.Lock()
+	s.legARemote = addr
+	s.mu.Unlock()
+}
+
+// SetLegBRemote updates Leg B's destination RTP address.
+func (s *RelaySession) SetLegBRemote(addr *net.UDPAddr) {
+	s.mu.Lock()
+	s.legBRemote = addr
+	s.mu.Unlock()
+}
+
+// AttachWebRTCLegA attaches a WebRTC audio writer as Leg A.
+func (s *RelaySession) AttachWebRTCLegA(writeFn func([]byte) error) {
+	s.mu.Lock()
+	s.legAKind = LegWebRTC
+	s.legAWebRTC = writeFn
+	s.mu.Unlock()
+}
+
+// AttachWebRTCLegB attaches a WebRTC audio writer as Leg B.
+func (s *RelaySession) AttachWebRTCLegB(writeFn func([]byte) error) {
+	s.mu.Lock()
+	s.legBKind = LegWebRTC
+	s.legBWebRTC = writeFn
+	s.mu.Unlock()
+}
+
+// PushFromWebRTC forwards an incoming raw RTP packet from a WebRTC leg to the peer leg.
+func (s *RelaySession) PushFromWebRTC(fromA bool, pkt []byte) {
+	if s.closed.Load() {
+		return
+	}
+	s.forward(!fromA, pkt)
+}
+
+func (s *RelaySession) readUDPLoop(conn *net.UDPConn, isLegA bool) {
+	buf := make([]byte, 2048)
+	for !s.closed.Load() {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, src, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			return
+		}
+		if n < 12 {
+			continue
+		}
+		// Symmetric RTP: learn actual NATed source address from incoming media.
+		s.mu.Lock()
+		if isLegA {
+			s.legARemote = src
+		} else {
+			s.legBRemote = src
+		}
+		s.mu.Unlock()
+
+		s.forward(!isLegA, buf[:n])
+	}
+}
+
+func (s *RelaySession) forward(toLegA bool, pkt []byte) {
+	s.mu.RLock()
+	var (
+		kind     LegKind
+		conn     *net.UDPConn
+		remote   *net.UDPAddr
+		webrtcFn func([]byte) error
+	)
+	if toLegA {
+		kind = s.legAKind
+		conn = s.legAConn
+		remote = s.legARemote
+		webrtcFn = s.legAWebRTC
+	} else {
+		kind = s.legBKind
+		conn = s.legBConn
+		remote = s.legBRemote
+		webrtcFn = s.legBWebRTC
+	}
+	s.mu.RUnlock()
+
+	if kind == LegWebRTC {
+		if webrtcFn != nil {
+			_ = webrtcFn(pkt)
+		}
+		return
+	}
+	if conn != nil && remote != nil {
+		_, _ = conn.WriteToUDP(pkt, remote)
+	}
+}
+
+// Close tears down both RTP sockets and releases their ports.
+func (s *RelaySession) Close() {
+	if !s.closed.CompareAndSwap(false, true) {
+		return
+	}
+	s.mu.Lock()
+	if s.legAConn != nil {
+		_ = s.legAConn.Close()
+		s.pool.Release(s.legAPort)
+	}
+	if s.legBConn != nil {
+		_ = s.legBConn.Close()
+		s.pool.Release(s.legBPort)
+	}
+	s.mu.Unlock()
+}
+
+// ParseSDPAudio extracts the connection IP and audio port from an SDP payload.
+func ParseSDPAudio(sdp []byte) (ip string, port int, err error) {
+	lines := strings.Split(string(sdp), "\n")
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "c=IN IP4 ") {
+			ip = strings.TrimSpace(strings.TrimPrefix(line, "c=IN IP4 "))
+		} else if strings.HasPrefix(line, "m=audio ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				p, convErr := strconv.Atoi(fields[1])
+				if convErr == nil {
+					port = p
+				}
+			}
+		}
+	}
+	if ip == "" || port <= 0 {
+		return "", 0, fmt.Errorf("invalid audio SDP: ip=%q port=%d", ip, port)
+	}
+	return ip, port, nil
+}
+
+// BuildSDPAudio generates a clean G.711 (PCMU/PCMA) + RFC 2833 DTMF SDP body.
+func BuildSDPAudio(advertiseIP string, rtpPort int, sessionID int64) []byte {
+	sdp := fmt.Sprintf(
+		"v=0\r\n"+
+			"o=sideband %d %d IN IP4 %s\r\n"+
+			"s=Sideband PBX\r\n"+
+			"c=IN IP4 %s\r\n"+
+			"t=0 0\r\n"+
+			"m=audio %d RTP/AVP 0 8 101\r\n"+
+			"a=rtpmap:0 PCMU/8000\r\n"+
+			"a=rtpmap:8 PCMA/8000\r\n"+
+			"a=rtpmap:101 telephone-event/8000\r\n"+
+			"a=fmtp:101 0-16\r\n"+
+			"a=ptime:20\r\n"+
+			"a=sendrecv\r\n",
+		sessionID, sessionID, advertiseIP, advertiseIP, rtpPort,
+	)
+	return []byte(sdp)
+}

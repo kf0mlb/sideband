@@ -1,0 +1,412 @@
+package webrtc
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/pion/webrtc/v4"
+
+	"sideband/internal/media"
+	"sideband/internal/store"
+)
+
+// CallRouter bridges WebRTC calls into the B2BUA call engine without circular imports.
+type CallRouter interface {
+	DialFromWebRTC(ctx context.Context, fromExt, target string, relay *media.RelaySession, onHangup func()) (callID string, err error)
+	HangupCall(callID string)
+	RegisterWebRTC(ext string, isConnected bool)
+}
+
+// SignalMessage is the lightweight JSON-over-WebSocket protocol for the browser softphone.
+type SignalMessage struct {
+	Type      string                     `json:"type"`
+	Extension string                     `json:"extension,omitempty"`
+	Secret    string                     `json:"secret,omitempty"`
+	Target    string                     `json:"target,omitempty"`
+	CallID    string                     `json:"call_id,omitempty"`
+	From      string                     `json:"from,omitempty"`
+	SDP       string                     `json:"sdp,omitempty"`
+	Candidate *webrtc.ICECandidateInit   `json:"candidate,omitempty"`
+	Digit     string                     `json:"digit,omitempty"`
+	Error     string                     `json:"error,omitempty"`
+}
+
+type clientConn struct {
+	mu     sync.Mutex
+	ws     *websocket.Conn
+	ext    string
+	pc     *webrtc.PeerConnection
+	callID string
+	relay  *media.RelaySession
+	// pendingIncoming holds an incoming call waiting for the browser user to answer.
+	pendingAnswer chan string
+	pendingReject chan struct{}
+}
+
+func (c *clientConn) send(msg SignalMessage) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ws.WriteJSON(msg)
+}
+
+// Hub manages connected browser WebRTC softphone clients.
+type Hub struct {
+	store    *store.Store
+	pool     *media.PortPool
+	router   CallRouter
+	iceURLs  []string
+	turnUser string
+	turnPass string
+
+	mu      sync.RWMutex
+	clients map[string]*clientConn // keyed by extension number
+
+	upgrader websocket.Upgrader
+}
+
+// NewHub creates a WebRTC signaling hub.
+func NewHub(st *store.Store, pool *media.PortPool, iceURLs []string, turnUser, turnPass string) *Hub {
+	return &Hub{
+		store:    st,
+		pool:     pool,
+		iceURLs:  iceURLs,
+		turnUser: turnUser,
+		turnPass: turnPass,
+		clients:  make(map[string]*clientConn),
+		upgrader: websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool { return true },
+		},
+	}
+}
+
+// SetRouter wires the B2BUA CallRouter after initialization.
+func (h *Hub) SetRouter(r CallRouter) {
+	h.router = r
+}
+
+// IsConnected returns true if a WebRTC browser softphone is active for the extension.
+func (h *Hub) IsConnected(ext string) bool {
+	h.mu.RLock()
+	_, ok := h.clients[ext]
+	h.mu.RUnlock()
+	return ok
+}
+
+// HandleWS upgrades an HTTP request to a WebRTC softphone signaling WebSocket.
+func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
+	ws, err := h.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	client := &clientConn{ws: ws}
+	defer func() {
+		h.cleanupClient(client)
+		_ = ws.Close()
+	}()
+
+	for {
+		var msg SignalMessage
+		if err := ws.ReadJSON(&msg); err != nil {
+			return
+		}
+		h.handleMessage(client, msg)
+	}
+}
+
+func (h *Hub) handleMessage(c *clientConn, msg SignalMessage) {
+	switch msg.Type {
+	case "register":
+		ext, err := h.store.GetExtensionByNumber(msg.Extension)
+		if err != nil || !ext.Enabled || ext.SIPSecret != msg.Secret {
+			_ = c.send(SignalMessage{Type: "error", Error: "invalid extension or secret"})
+			return
+		}
+		h.mu.Lock()
+		if old, exists := h.clients[ext.Number]; exists && old != c {
+			_ = old.ws.Close()
+		}
+		c.ext = ext.Number
+		h.clients[ext.Number] = c
+		h.mu.Unlock()
+		if h.router != nil {
+			h.router.RegisterWebRTC(ext.Number, true)
+		}
+		_ = c.send(SignalMessage{Type: "registered", Extension: ext.Number})
+
+	case "call":
+		if c.ext == "" || h.router == nil {
+			_ = c.send(SignalMessage{Type: "error", Error: "not registered"})
+			return
+		}
+		go h.startOutboundWebRTCCall(c, msg.Target, msg.SDP)
+
+	case "answer":
+		if c.pendingAnswer != nil {
+			select {
+			case c.pendingAnswer <- msg.SDP:
+			default:
+			}
+		}
+
+	case "reject":
+		if c.pendingReject != nil {
+			select {
+			case c.pendingReject <- struct{}{}:
+			default:
+			}
+		}
+
+	case "ice_candidate":
+		if c.pc != nil && msg.Candidate != nil {
+			_ = c.pc.AddICECandidate(*msg.Candidate)
+		}
+
+	case "hangup":
+		if c.callID != "" && h.router != nil {
+			h.router.HangupCall(c.callID)
+		}
+		h.closePeerConnection(c)
+	}
+}
+
+func (h *Hub) newPeerConnection(c *clientConn, relay *media.RelaySession, isLegA bool) (*webrtc.PeerConnection, error) {
+	m := &webrtc.MediaEngine{}
+	// Pure-Go G.711 PCMU/PCMA for Windows dev compatibility; Opus cgo bridge plugs in on Linux.
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000},
+		PayloadType:        0,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
+		return nil, err
+	}
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMA, ClockRate: 8000},
+		PayloadType:        8,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
+		return nil, err
+	}
+
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
+	cfg := webrtc.Configuration{}
+	if len(h.iceURLs) > 0 {
+		cfg.ICEServers = []webrtc.ICEServer{{
+			URLs:           h.iceURLs,
+			Username:       h.turnUser,
+			Credential:     h.turnPass,
+			CredentialType: webrtc.ICECredentialTypePassword,
+		}}
+	}
+
+	pc, err := api.NewPeerConnection(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	localTrack, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000},
+		"audio", "sideband",
+	)
+	if err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+	if _, err := pc.AddTrack(localTrack); err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+
+	writeFn := func(raw []byte) error {
+		_, err := localTrack.Write(raw)
+		return err
+	}
+	if isLegA {
+		relay.AttachWebRTCLegA(writeFn)
+	} else {
+		relay.AttachWebRTCLegB(writeFn)
+	}
+
+	pc.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+		buf := make([]byte, 1500)
+		for {
+			n, _, readErr := remote.Read(buf)
+			if readErr != nil {
+				return
+			}
+			relay.PushFromWebRTC(isLegA, buf[:n])
+		}
+	})
+
+	pc.OnICECandidate(func(cand *webrtc.ICECandidate) {
+		if cand == nil {
+			return
+		}
+		init := cand.ToJSON()
+		_ = c.send(SignalMessage{Type: "ice_candidate", Candidate: &init})
+	})
+
+	c.pc = pc
+	c.relay = relay
+	return pc, nil
+}
+
+func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, offerSDP string) {
+	relay := media.NewRelaySession(h.pool)
+	pc, err := h.newPeerConnection(c, relay, true)
+	if err != nil {
+		_ = c.send(SignalMessage{Type: "error", Error: err.Error()})
+		relay.Close()
+		return
+	}
+
+	if err := pc.SetRemoteDescription(webrtc.SessionDescription{
+		Type: webrtc.SDPTypeOffer,
+		SDP:  offerSDP,
+	}); err != nil {
+		_ = c.send(SignalMessage{Type: "error", Error: fmt.Sprintf("bad sdp offer: %v", err)})
+		h.closePeerConnection(c)
+		return
+	}
+
+	answer, err := pc.CreateAnswer(nil)
+	if err != nil {
+		_ = c.send(SignalMessage{Type: "error", Error: err.Error()})
+		h.closePeerConnection(c)
+		return
+	}
+	if err := pc.SetLocalDescription(answer); err != nil {
+		_ = c.send(SignalMessage{Type: "error", Error: err.Error()})
+		h.closePeerConnection(c)
+		return
+	}
+
+	callID, err := h.router.DialFromWebRTC(context.Background(), c.ext, target, relay, func() {
+		_ = c.send(SignalMessage{Type: "hangup", CallID: c.callID})
+		h.closePeerConnection(c)
+	})
+	if err != nil {
+		_ = c.send(SignalMessage{Type: "error", Error: err.Error()})
+		h.closePeerConnection(c)
+		return
+	}
+	c.callID = callID
+
+	_ = c.send(SignalMessage{
+		Type:   "answer",
+		CallID: callID,
+		SDP:    answer.SDP,
+	})
+}
+
+// OfferIncomingCall rings a connected WebRTC softphone and waits for answer/reject/cancel.
+func (h *Hub) OfferIncomingCall(ctx context.Context, ext, callID, from string, relay *media.RelaySession) error {
+	h.mu.RLock()
+	c, ok := h.clients[ext]
+	h.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("webrtc extension %s not connected", ext)
+	}
+
+	pc, err := h.newPeerConnection(c, relay, false)
+	if err != nil {
+		return err
+	}
+
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		h.closePeerConnection(c)
+		return err
+	}
+	if err := pc.SetLocalDescription(offer); err != nil {
+		h.closePeerConnection(c)
+		return err
+	}
+
+	c.callID = callID
+	c.pendingAnswer = make(chan string, 1)
+	c.pendingReject = make(chan struct{}, 1)
+
+	if err := c.send(SignalMessage{
+		Type:   "incoming_call",
+		CallID: callID,
+		From:   from,
+		SDP:    offer.SDP,
+	}); err != nil {
+		h.closePeerConnection(c)
+		return err
+	}
+
+	select {
+	case answerSDP := <-c.pendingAnswer:
+		if err := pc.SetRemoteDescription(webrtc.SessionDescription{
+			Type: webrtc.SDPTypeAnswer,
+			SDP:  answerSDP,
+		}); err != nil {
+			h.closePeerConnection(c)
+			return err
+		}
+		return nil
+	case <-c.pendingReject:
+		h.closePeerConnection(c)
+		return fmt.Errorf("call rejected by webrtc user")
+	case <-ctx.Done():
+		_ = c.send(SignalMessage{Type: "hangup", CallID: callID})
+		h.closePeerConnection(c)
+		return ctx.Err()
+	case <-time.After(45 * time.Second):
+		_ = c.send(SignalMessage{Type: "hangup", CallID: callID})
+		h.closePeerConnection(c)
+		return fmt.Errorf("webrtc ring timeout")
+	}
+}
+
+// NotifyHangup tells the WebRTC client that the remote leg disconnected.
+func (h *Hub) NotifyHangup(ext, callID string) {
+	h.mu.RLock()
+	c, ok := h.clients[ext]
+	h.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if c.callID == callID {
+		_ = c.send(SignalMessage{Type: "hangup", CallID: callID})
+		h.closePeerConnection(c)
+	}
+}
+
+func (h *Hub) closePeerConnection(c *clientConn) {
+	if c.pc != nil {
+		_ = c.pc.Close()
+		c.pc = nil
+	}
+	if c.relay != nil {
+		c.relay.Close()
+		c.relay = nil
+	}
+	c.callID = ""
+}
+
+func (h *Hub) cleanupClient(c *clientConn) {
+	if c.callID != "" && h.router != nil {
+		h.router.HangupCall(c.callID)
+	}
+	h.closePeerConnection(c)
+	if c.ext != "" {
+		h.mu.Lock()
+		if cur, ok := h.clients[c.ext]; ok && cur == c {
+			delete(h.clients, c.ext)
+			if h.router != nil {
+				h.router.RegisterWebRTC(c.ext, false)
+			}
+		}
+		h.mu.Unlock()
+		log.Printf("webrtc: extension %s disconnected", c.ext)
+	}
+}
+
+// Ensure json import is used for future extensions.
+var _ = json.Marshal

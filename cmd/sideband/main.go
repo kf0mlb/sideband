@@ -1,0 +1,94 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"sideband/internal/config"
+	"sideband/internal/media"
+	"sideband/internal/sip"
+	"sideband/internal/store"
+	"sideband/internal/web"
+	"sideband/internal/webrtc"
+)
+
+func main() {
+	cfgPath := flag.String("config", "sideband.json", "Path to optional JSON config file")
+	flag.Parse()
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	pool := media.NewPortPool(cfg.RTPPortMin, cfg.RTPPortMax)
+
+	var iceURLs []string
+	if cfg.TURNAddr != "" {
+		turnSrv, err := webrtc.StartTURN(cfg.TURNAddr, cfg.ExternalIP, cfg.TURNRealm, cfg.TURNUser, cfg.TURNPass)
+		if err != nil {
+			log.Printf("turn: disabled (%v)", err)
+		} else {
+			defer turnSrv.Close()
+			host := cfg.ExternalIP
+			if host == "" {
+				host = "127.0.0.1"
+			}
+			iceURLs = append(iceURLs, "stun:"+host+cfg.TURNAddr, "turn:"+host+cfg.TURNAddr)
+			log.Printf("turn: listening UDP on %s", cfg.TURNAddr)
+		}
+	}
+
+	hub := webrtc.NewHub(st, pool, iceURLs, cfg.TURNUser, cfg.TURNPass)
+
+	sipSrv, err := sip.NewServer(cfg, st, pool, hub)
+	if err != nil {
+		log.Fatalf("init sip server: %v", err)
+	}
+	hub.SetRouter(sipSrv)
+
+	webSrv, err := web.NewServer(st, sipSrv, hub)
+	if err != nil {
+		log.Fatalf("init web server: %v", err)
+	}
+
+	httpServer := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           webSrv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("web: Admin Console at http://localhost%s  |  Softphone at http://localhost%s/phone", cfg.HTTPAddr, cfg.HTTPAddr)
+		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("http server: %v", err)
+		}
+	}()
+
+	go func() {
+		if err := sipSrv.ListenAndServe(ctx); err != nil {
+			log.Fatalf("sip server: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("sideband: shutting down...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(shutdownCtx)
+}
