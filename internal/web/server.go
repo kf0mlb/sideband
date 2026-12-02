@@ -4,9 +4,12 @@ import (
 	"embed"
 	"encoding/json"
 	"html/template"
+	"net"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"sideband/internal/provisioning"
 	"sideband/internal/sip"
 	"sideband/internal/store"
 	"sideband/internal/webrtc"
@@ -68,6 +71,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/conferences/create", s.handleCreateConferenceRoom)
 	mux.HandleFunc("/conferences/rotate", s.handleRotateConferencePIN)
 
+	// Provisioning & Directory endpoints
+	mux.HandleFunc("/prov/", s.handleProvisionConfig)
+	mux.HandleFunc("/directory/yealink.xml", s.handleYealinkDirectory)
+	mux.HandleFunc("/api/phonebook", s.handleAPIPhoneBook)
+	mux.HandleFunc("/phones/create", s.handleCreateProvisionedPhone)
+	mux.HandleFunc("/phones/delete", s.handleDeleteProvisionedPhone)
+	mux.HandleFunc("/templates/phone/create", s.handleCreatePhoneTemplate)
+	mux.HandleFunc("/templates/email/create", s.handleCreateEmailTemplate)
+	mux.HandleFunc("/phonebook/create", s.handleCreatePhoneBookEntry)
+	mux.HandleFunc("/phonebook/delete", s.handleDeletePhoneBookEntry)
+
 	// JSON status endpoints
 	mux.HandleFunc("/api/status", s.handleAPIStatus)
 	mux.HandleFunc("/api/parked", s.handleAPIParked)
@@ -95,24 +109,33 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	ivrs, _ := s.store.ListIVRs()
 	queues, _ := s.store.ListCallQueues()
 	confRooms, _ := s.store.ListConferenceRooms()
+	phones, _ := s.store.ListProvisionedPhones()
+	phoneTemplates, _ := s.store.ListPhoneTemplates()
+	emailTemplates, _ := s.store.ListEmailTemplates()
+	phoneBook, _ := s.store.ListPhoneBookEntries()
 	cdrs, _ := s.store.ListRecentCDRs(25)
 
 	data := map[string]any{
-		"Extensions":      exts,
-		"Locations":       locs,
-		"VoicemailBoxes":  vms,
-		"Trunks":          trunks,
-		"InboundRoutes":   inRoutes,
-		"OutboundRoutes":  outRoutes,
-		"CountryRules":    countryRules,
-		"CIDBlacklist":    cidBlacklist,
-		"InboundCIDRules": cidRules,
-		"Departments":     depts,
-		"RingGroups":      ringGroups,
-		"IVRs":            ivrs,
-		"CallQueues":      queues,
-		"ConferenceRooms": confRooms,
-		"CDRs":            cdrs,
+		"Extensions":       exts,
+		"Locations":        locs,
+		"VoicemailBoxes":   vms,
+		"Trunks":           trunks,
+		"InboundRoutes":    inRoutes,
+		"OutboundRoutes":   outRoutes,
+		"CountryRules":     countryRules,
+		"CIDBlacklist":     cidBlacklist,
+		"InboundCIDRules":  cidRules,
+		"Departments":      depts,
+		"RingGroups":       ringGroups,
+		"IVRs":             ivrs,
+		"CallQueues":       queues,
+		"ConferenceRooms":  confRooms,
+		"ProvisionedPhones": phones,
+		"PhoneTemplates":   phoneTemplates,
+		"EmailTemplates":   emailTemplates,
+		"PhoneBook":        phoneBook,
+		"TrunkPresets":     provisioning.BuiltinTrunkPresets(),
+		"CDRs":             cdrs,
 		"Registrations":  s.sip.Registrar().AllBindings(),
 		"ActiveCalls":    s.sip.ActiveCallsSnapshot(),
 	}
@@ -321,6 +344,134 @@ func (s *Server) handleAPIParkedPickup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
+	file := strings.TrimPrefix(r.URL.Path, "/prov/")
+	mac := strings.TrimSuffix(file, ".cfg")
+	if mac == "" || mac == "y000000000000" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("#!version:1.0.0.1\n# Sideband PBX Common Boot Config\n"))
+		return
+	}
+	phone, ext, tmpl, err := s.store.GetProvisionedPhoneByMAC(mac)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	host := r.Host
+	if h, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+		host = h
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	dirURL := scheme + "://" + r.Host + "/directory/yealink.xml"
+	rendered, err := provisioning.RenderPhoneConfig(phone, ext, tmpl, host, 5060, "udp", dirURL)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(rendered))
+}
+
+func (s *Server) handleYealinkDirectory(w http.ResponseWriter, r *http.Request) {
+	exts, _ := s.store.ListExtensions()
+	entries, _ := s.store.ListPhoneBookEntries()
+	xmlBytes, err := provisioning.RenderYealinkDirectoryXML(exts, entries)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	_, _ = w.Write(xmlBytes)
+}
+
+func (s *Server) handleAPIPhoneBook(w http.ResponseWriter, r *http.Request) {
+	exts, _ := s.store.ListExtensions()
+	entries, _ := s.store.ListPhoneBookEntries()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"extensions": exts,
+		"contacts":   entries,
+	})
+}
+
+func (s *Server) handleCreateProvisionedPhone(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		extID, _ := strconv.ParseInt(r.FormValue("extension_id"), 10, 64)
+		tmplID, _ := strconv.ParseInt(r.FormValue("template_id"), 10, 64)
+		if _, err := s.store.CreateProvisionedPhone(store.ProvisionedPhone{
+			MAC:         r.FormValue("mac"),
+			Vendor:      r.FormValue("vendor"),
+			Model:       r.FormValue("model"),
+			ExtensionID: extID,
+			TemplateID:  tmplID,
+			BLFKeysJSON: r.FormValue("blf_keys_json"),
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteProvisionedPhone(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteProvisionedPhone(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreatePhoneTemplate(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		_, _ = s.store.CreatePhoneTemplate(store.PhoneTemplate{
+			Name:       r.FormValue("name"),
+			Vendor:     r.FormValue("vendor"),
+			Model:      r.FormValue("model"),
+			ConfigBody: r.FormValue("config_body"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateEmailTemplate(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		_, _ = s.store.CreateEmailTemplate(store.EmailTemplate{
+			Name:      r.FormValue("name"),
+			EventType: r.FormValue("event_type"),
+			Subject:   r.FormValue("subject"),
+			Body:      r.FormValue("body"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreatePhoneBookEntry(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		_, _ = s.store.CreatePhoneBookEntry(store.PhoneBookEntry{
+			FirstName:   r.FormValue("first_name"),
+			LastName:    r.FormValue("last_name"),
+			Company:     r.FormValue("company"),
+			PhoneNumber: r.FormValue("phone_number"),
+			Extension:   r.FormValue("extension"),
+			Email:       r.FormValue("email"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeletePhoneBookEntry(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeletePhoneBookEntry(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleCreateCountryRule(w http.ResponseWriter, r *http.Request) {

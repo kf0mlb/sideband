@@ -179,6 +179,59 @@ type ConferenceRoom struct {
 	Enabled      bool      `json:"enabled"`
 }
 
+// BLFKeyConfig defines a DSS/BLF key on a provisioned hardware phone.
+type BLFKeyConfig struct {
+	Key   int    `json:"key"`
+	Type  string `json:"type"`  // blf, speeddial, park
+	Value string `json:"value"` // extension or orbit (e.g. 701)
+	Label string `json:"label"`
+}
+
+// PhoneTemplate stores a Go text/template for vendor/model auto-provisioning.
+type PhoneTemplate struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Vendor     string `json:"vendor"` // yealink, etc.
+	Model      string `json:"model"`  // T54W, T46U, etc.
+	ConfigBody string `json:"config_body"`
+}
+
+// ProvisionedPhone maps a hardware phone MAC address to an extension and template.
+type ProvisionedPhone struct {
+	ID          int64     `json:"id"`
+	MAC         string    `json:"mac"`
+	Vendor      string    `json:"vendor"`
+	Model       string    `json:"model"`
+	ExtensionID int64     `json:"extension_id"`
+	TemplateID  int64     `json:"template_id"`
+	BLFKeysJSON string    `json:"blf_keys_json"`
+	CreatedAt   time.Time `json:"created_at"`
+
+	ExtNumber    string `json:"ext_number,omitempty"`
+	TemplateName string `json:"template_name,omitempty"`
+}
+
+// EmailTemplate stores customizable notification templates.
+type EmailTemplate struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	EventType string `json:"event_type"` // voicemail, missed_call, system_alert
+	Subject   string `json:"subject"`
+	Body      string `json:"body"`
+}
+
+// PhoneBookEntry stores an external or shared contact in the Company Phone Book.
+type PhoneBookEntry struct {
+	ID          int64  `json:"id"`
+	FirstName   string `json:"first_name"`
+	LastName    string `json:"last_name"`
+	Company     string `json:"company"`
+	PhoneNumber string `json:"phone_number"`
+	Extension   string `json:"extension"`
+	Email       string `json:"email"`
+	LocationID  *int64 `json:"location_id"`
+}
+
 // InboundRoute maps an incoming DID pattern to a destination (extension, ring_group, queue, ivr, voicemail).
 type InboundRoute struct {
 	ID              int64  `json:"id"`

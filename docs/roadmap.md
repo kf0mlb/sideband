@@ -30,9 +30,9 @@
 * [x] **Dial Codes & System Parameters** (`*97` voicemail retrieval, `*70` park, `*800`-`*809` conf, `*55`/`*56` barge/whisper)
 
 ## Milestone 3: Provisioning, Templates & Directory
-* [ ] **Yealink SIP Phone Auto-Provisioning** + **Phone Templates** (supporting T54W and other models)
-* [ ] **Provider Templates** (Twilio, etc.), **Gateway Templates** (Yealink SBC), and **Email Templates**
-* [ ] **Company Phone Books** (Yealink XML/remote directory + WebRTC softphone lookup)
+* [x] **Yealink SIP Phone Auto-Provisioning** + **Phone Templates** (supporting T54W and other models, `/prov/{mac}.cfg`)
+* [x] **Provider Templates** (Twilio, etc.), **Gateway Templates** (Yealink SBC), and **Email Templates**
+* [x] **Company Phone Books** (Yealink XML/remote directory `/directory/yealink.xml` + `/api/phonebook`)
 
 ## Milestone 4: Hardening, Access Control & Certificates
 * [ ] Automated **ACME / Let's Encrypt** certificates for SIPS (TLS) & WSS (WebRTC)

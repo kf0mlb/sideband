@@ -72,6 +72,9 @@
       <button :class="{active: tab==='trunks'}" @click="tab='trunks'">
         <span>Trunks &amp; Routes</span>
       </button>
+      <button :class="{active: tab==='provisioning'}" @click="tab='provisioning'">
+        <span>Provisioning &amp; Directory</span>
+      </button>
       <button :class="{active: tab==='org'}" @click="tab='org'">
         <span>Locations, Depts &amp; VM</span>
       </button>
@@ -385,6 +388,92 @@
       </div>
     </section>
 
+    <!-- PROVISIONING & DIRECTORY -->
+    <section x-show="tab==='provisioning'" style="display:none">
+      <div class="card">
+        <div class="card-header">
+          <h2>Provisioned Hardware Phones (Yealink Auto-Provisioning)</h2>
+          <button class="btn" @click="modal='new-phone'">+ Provision Phone</button>
+        </div>
+        <table>
+          <thead><tr><th>MAC</th><th>Model</th><th>Extension</th><th>Template</th><th>Config URL</th><th></th></tr></thead>
+          <tbody>
+            {{range .ProvisionedPhones}}
+            <tr>
+              <td><code>{{.MAC}}</code></td><td>{{.Vendor}} {{.Model}}</td><td><strong>{{.ExtNumber}}</strong></td><td>{{.TemplateName}}</td>
+              <td><a href="/prov/{{.MAC}}.cfg" target="_blank" style="color:var(--accent)">/prov/{{.MAC}}.cfg ↗</a></td>
+              <td>
+                <form method="POST" action="/phones/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Del</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="6" style="color:var(--muted)">No hardware phones provisioned yet</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <div class="card-header">
+            <h2>Phone Templates</h2>
+            <button class="btn" @click="modal='new-phone-tmpl'">+ New Template</button>
+          </div>
+          <table>
+            <thead><tr><th>Name</th><th>Vendor</th><th>Model</th></tr></thead>
+            <tbody>
+              {{range .PhoneTemplates}}
+              <tr><td>{{.Name}}</td><td>{{.Vendor}}</td><td>{{.Model}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Email Templates</h2>
+            <button class="btn" @click="modal='new-email-tmpl'">+ New Email Template</button>
+          </div>
+          <table>
+            <thead><tr><th>Name</th><th>Event</th><th>Subject</th></tr></thead>
+            <tbody>
+              {{range .EmailTemplates}}
+              <tr><td>{{.Name}}</td><td><code>{{.EventType}}</code></td><td>{{.Subject}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Company Phone Book (<a href="/directory/yealink.xml" target="_blank" style="color:var(--accent);font-size:0.85rem">Yealink XML ↗</a>)</h2>
+          <button class="btn" @click="modal='new-contact'">+ Add Contact</button>
+        </div>
+        <table>
+          <thead><tr><th>Name</th><th>Company</th><th>Phone</th><th>Ext</th><th>Email</th><th></th></tr></thead>
+          <tbody>
+            {{range .PhoneBook}}
+            <tr>
+              <td>{{.FirstName}} {{.LastName}}</td><td>{{.Company}}</td><td>{{.PhoneNumber}}</td><td>{{.Extension}}</td><td>{{.Email}}</td>
+              <td>
+                <form method="POST" action="/phonebook/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Del</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="6" style="color:var(--muted)">No external contacts added (internal extensions are included automatically in XML)</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- LOCATIONS, DEPTS & VOICEMAIL -->
     <section x-show="tab==='org'" style="display:none">
       <div class="grid">
@@ -513,20 +602,32 @@
     <!-- New Trunk -->
     <div class="modal" x-show="modal === 'new-trunk'">
       <div class="modal-header"><h3>New SIP Trunk / SBC Gateway</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/trunks/create">
-        <div class="field"><label>Name</label><input name="name" placeholder="Twilio / Branch SBC" required /></div>
-        <div class="field"><label>Host</label><input name="host" placeholder="example.pstn.twilio.com" required /></div>
+      <form class="form-grid" method="POST" action="/trunks/create" x-data="{ preset: '' }" @change="
+        if (preset === 'twilio') { $refs.tName.value='Twilio'; $refs.tHost.value='your-trunk.pstn.twilio.com'; $refs.tPort.value='5060'; $refs.tTrans.value='udp'; $refs.tCodecs.value='PCMU,PCMA'; $refs.tSBC.checked=false; }
+        else if (preset === 'twilio-tls') { $refs.tName.value='Twilio TLS'; $refs.tHost.value='your-trunk.pstn.twilio.com'; $refs.tPort.value='5061'; $refs.tTrans.value='tls'; $refs.tCodecs.value='PCMU,PCMA'; $refs.tSBC.checked=false; }
+        else if (preset === 'yealink-sbc') { $refs.tName.value='Yealink Branch SBC'; $refs.tHost.value='192.168.1.50'; $refs.tPort.value='5060'; $refs.tTrans.value='tcp'; $refs.tCodecs.value='PCMU,PCMA,G722'; $refs.tSBC.checked=true; }
+      ">
+        <div class="field"><label>Provider / Gateway Preset</label>
+          <select x-model="preset">
+            <option value="">-- Custom --</option>
+            <option value="twilio">Twilio Elastic SIP Trunk (UDP)</option>
+            <option value="twilio-tls">Twilio Elastic SIP Trunk (TLS)</option>
+            <option value="yealink-sbc">Yealink T54W / Branch SBC Gateway</option>
+          </select>
+        </div>
+        <div class="field"><label>Name</label><input x-ref="tName" name="name" placeholder="Twilio / Branch SBC" required /></div>
+        <div class="field"><label>Host</label><input x-ref="tHost" name="host" placeholder="example.pstn.twilio.com" required /></div>
         <div class="field"><label>Port &amp; Transport</label>
           <div style="display:flex;gap:0.5rem">
-            <input name="port" type="number" value="5060" style="width:100px" />
-            <select name="transport"><option value="udp">UDP</option><option value="tcp">TCP</option><option value="tls">TLS</option></select>
+            <input x-ref="tPort" name="port" type="number" value="5060" style="width:100px" />
+            <select x-ref="tTrans" name="transport"><option value="udp">UDP</option><option value="tcp">TCP</option><option value="tls">TLS</option></select>
           </div>
         </div>
         <div class="field"><label>Username</label><input name="username" /></div>
         <div class="field"><label>Password</label><input name="password" type="password" /></div>
         <div class="field"><label>From Domain</label><input name="from_domain" /></div>
-        <div class="field"><label>Codecs</label><input name="codecs" value="PCMU,PCMA" /></div>
-        <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem"><input type="checkbox" name="is_sbc_gateway" /> Yealink / Branch SBC Gateway</label>
+        <div class="field"><label>Codecs</label><input x-ref="tCodecs" name="codecs" value="PCMU,PCMA" /></div>
+        <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem"><input x-ref="tSBC" type="checkbox" name="is_sbc_gateway" /> Yealink / Branch SBC Gateway</label>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Trunk</button></div>
       </form>
     </div>
@@ -616,6 +717,66 @@
         <div class="field"><label>PIN</label><input name="pin" value="1234" /></div>
         <div class="field"><label>Email Notification</label><input name="email_to" placeholder="reception@example.com" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Mailbox</button></div>
+      </form>
+    </div>
+
+    <!-- Provision Phone -->
+    <div class="modal" x-show="modal === 'new-phone'">
+      <div class="modal-header"><h3>Provision Hardware Phone</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/phones/create">
+        <div class="field"><label>MAC Address</label><input name="mac" placeholder="80:5E:C0:11:22:33" required /></div>
+        <div class="field"><label>Vendor &amp; Model</label>
+          <div style="display:flex;gap:0.5rem">
+            <select name="vendor"><option value="yealink">Yealink</option></select>
+            <input name="model" value="T54W" required />
+          </div>
+        </div>
+        <div class="field"><label>Assign Extension</label>
+          <select name="extension_id" required>{{range .Extensions}}<option value="{{.ID}}">{{.Number}} ({{.CallerID}})</option>{{end}}</select>
+        </div>
+        <div class="field"><label>Phone Template</label>
+          <select name="template_id" required>{{range .PhoneTemplates}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="field"><label>BLF Keys JSON (optional)</label><input name="blf_keys_json" placeholder='[{"key":1,"type":"blf","value":"701","label":"Park 1"}]' /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Provision Phone</button></div>
+      </form>
+    </div>
+
+    <!-- New Phone Template -->
+    <div class="modal" x-show="modal === 'new-phone-tmpl'">
+      <div class="modal-header"><h3>New Phone Provisioning Template</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/templates/phone/create">
+        <div class="field"><label>Template Name</label><input name="name" placeholder="Yealink T46U" required /></div>
+        <div class="field"><label>Vendor</label><input name="vendor" value="yealink" required /></div>
+        <div class="field"><label>Model</label><input name="model" placeholder="T46U" required /></div>
+        <div class="field"><label>Config Body (Go text/template)</label><textarea name="config_body" rows="6" style="background:#0f172a;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%" required></textarea></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Template</button></div>
+      </form>
+    </div>
+
+    <!-- New Email Template -->
+    <div class="modal" x-show="modal === 'new-email-tmpl'">
+      <div class="modal-header"><h3>New Email Template</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/templates/email/create">
+        <div class="field"><label>Name</label><input name="name" required /></div>
+        <div class="field"><label>Event Type</label><select name="event_type"><option value="voicemail">voicemail</option><option value="missed_call">missed_call</option><option value="system_alert">system_alert</option></select></div>
+        <div class="field"><label>Subject</label><input name="subject" required /></div>
+        <div class="field"><label>Body</label><textarea name="body" rows="4" style="background:#0f172a;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%" required></textarea></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Template</button></div>
+      </form>
+    </div>
+
+    <!-- New Phone Book Contact -->
+    <div class="modal" x-show="modal === 'new-contact'">
+      <div class="modal-header"><h3>Add Company Phone Book Contact</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/phonebook/create">
+        <div class="field"><label>First Name</label><input name="first_name" required /></div>
+        <div class="field"><label>Last Name</label><input name="last_name" /></div>
+        <div class="field"><label>Company</label><input name="company" /></div>
+        <div class="field"><label>Phone Number</label><input name="phone_number" placeholder="+15551234567" required /></div>
+        <div class="field"><label>Extension (optional)</label><input name="extension" /></div>
+        <div class="field"><label>Email</label><input name="email" type="email" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Add Contact</button></div>
       </form>
     </div>
   </div>

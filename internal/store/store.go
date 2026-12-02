@@ -44,6 +44,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := s.seedProvisioningDefaults(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -219,6 +223,44 @@ CREATE TABLE IF NOT EXISTS extension_locations (
 	extension_id INTEGER NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
 	location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
 	PRIMARY KEY (extension_id, location_id)
+);
+
+CREATE TABLE IF NOT EXISTS phone_templates (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL UNIQUE,
+	vendor TEXT NOT NULL DEFAULT 'yealink',
+	model TEXT NOT NULL DEFAULT 'T54W',
+	config_body TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provisioned_phones (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	mac TEXT NOT NULL UNIQUE,
+	vendor TEXT NOT NULL DEFAULT 'yealink',
+	model TEXT NOT NULL DEFAULT 'T54W',
+	extension_id INTEGER NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+	template_id INTEGER NOT NULL REFERENCES phone_templates(id) ON DELETE RESTRICT,
+	blf_keys_json TEXT NOT NULL DEFAULT '[]',
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS email_templates (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL UNIQUE,
+	event_type TEXT NOT NULL,
+	subject TEXT NOT NULL,
+	body TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS phonebook_entries (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	first_name TEXT NOT NULL,
+	last_name TEXT NOT NULL DEFAULT '',
+	company TEXT NOT NULL DEFAULT '',
+	phone_number TEXT NOT NULL,
+	extension TEXT NOT NULL DEFAULT '',
+	email TEXT NOT NULL DEFAULT '',
+	location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS outbound_routes (
