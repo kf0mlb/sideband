@@ -87,12 +87,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/cid/rules/create", s.handleCreateInboundCIDRule)
 	mux.HandleFunc("/cid/rules/delete", s.handleDeleteInboundCIDRule)
 	mux.HandleFunc("/voicemail/create", s.handleCreateVoicemail)
+	mux.HandleFunc("/voicemail/update", s.handleUpdateVoicemail)
 	mux.HandleFunc("/locations/create", s.handleCreateLocation)
+	mux.HandleFunc("/locations/update", s.handleUpdateLocation)
 	mux.HandleFunc("/departments/create", s.handleCreateDepartment)
 	mux.HandleFunc("/ringgroups/create", s.handleCreateRingGroup)
+	mux.HandleFunc("/ringgroups/update", s.handleUpdateRingGroup)
 	mux.HandleFunc("/ivrs/create", s.handleCreateIVR)
+	mux.HandleFunc("/ivrs/update", s.handleUpdateIVR)
 	mux.HandleFunc("/queues/create", s.handleCreateCallQueue)
+	mux.HandleFunc("/queues/update", s.handleUpdateCallQueue)
 	mux.HandleFunc("/conferences/create", s.handleCreateConferenceRoom)
+	mux.HandleFunc("/conferences/update", s.handleUpdateConferenceRoom)
 	mux.HandleFunc("/conferences/rotate", s.handleRotateConferencePIN)
 
 	// Provisioning & Directory endpoints
@@ -166,9 +172,12 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	recordings, _ := s.store.ListCallRecordings(30)
 	cdrs, _ := s.store.ListRecentCDRs(25)
 
+	nextSiteCode, _ := s.store.NextAvailableSiteCode()
+
 	data := map[string]any{
 		"Extensions":        exts,
 		"Locations":         locs,
+		"NextSiteCode":      nextSiteCode,
 		"VoicemailBoxes":    vms,
 		"Trunks":            trunks,
 		"InboundRoutes":     inRoutes,
@@ -784,10 +793,70 @@ func (s *Server) handleCreateDepartment(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func parseIVROptionsFromForm(r *http.Request) string {
+	opts := make(map[string]store.IVROption)
+	for i := 0; i <= 9; i++ {
+		k := strconv.Itoa(i)
+		dt := strings.TrimSpace(r.FormValue("opt_type_" + k))
+		di := strings.TrimSpace(r.FormValue("opt_id_" + k))
+		if dt != "" && (di != "" || dt == "hangup") {
+			opts[k] = store.IVROption{DestType: dt, DestID: di}
+		}
+	}
+	b, _ := json.Marshal(opts)
+	return string(b)
+}
+
+func (s *Server) handleUpdateVoicemail(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		_ = s.store.UpdateVoicemailBox(store.VoicemailBox{
+			ID:      id,
+			Name:    r.FormValue("name"),
+			PIN:     r.FormValue("pin"),
+			EmailTo: r.FormValue("email_to"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		_ = s.store.UpdateLocation(store.Location{
+			ID:              id,
+			Name:            r.FormValue("name"),
+			SiteCode:        r.FormValue("site_code"),
+			Timezone:        r.FormValue("timezone"),
+			DefaultCallerID: r.FormValue("default_caller_id"),
+			EmergencyCID:    r.FormValue("emergency_cid"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 func (s *Server) handleCreateRingGroup(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		timeout, _ := strconv.Atoi(r.FormValue("ring_timeout_sec"))
 		_, _ = s.store.CreateRingGroup(store.RingGroup{
+			Number:         r.FormValue("number"),
+			Name:           r.FormValue("name"),
+			Strategy:       r.FormValue("strategy"),
+			Members:        r.FormValue("members"),
+			RingTimeoutSec: timeout,
+			OverflowType:   "voicemail",
+			OverflowID:     r.FormValue("overflow_id"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateRingGroup(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		timeout, _ := strconv.Atoi(r.FormValue("ring_timeout_sec"))
+		_ = s.store.UpdateRingGroup(store.RingGroup{
+			ID:             id,
 			Number:         r.FormValue("number"),
 			Name:           r.FormValue("name"),
 			Strategy:       r.FormValue("strategy"),
@@ -807,7 +876,24 @@ func (s *Server) handleCreateIVR(w http.ResponseWriter, r *http.Request) {
 			Number:          r.FormValue("number"),
 			Name:            r.FormValue("name"),
 			TimeoutSec:      timeout,
-			OptionsJSON:     r.FormValue("options_json"),
+			OptionsJSON:     parseIVROptionsFromForm(r),
+			TimeoutDestType: "voicemail",
+			TimeoutDestID:   r.FormValue("timeout_dest_id"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateIVR(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		timeout, _ := strconv.Atoi(r.FormValue("timeout_sec"))
+		_ = s.store.UpdateIVR(store.IVR{
+			ID:              id,
+			Number:          r.FormValue("number"),
+			Name:            r.FormValue("name"),
+			TimeoutSec:      timeout,
+			OptionsJSON:     parseIVROptionsFromForm(r),
 			TimeoutDestType: "voicemail",
 			TimeoutDestID:   r.FormValue("timeout_dest_id"),
 		})
@@ -831,9 +917,38 @@ func (s *Server) handleCreateCallQueue(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (s *Server) handleUpdateCallQueue(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		maxWait, _ := strconv.Atoi(r.FormValue("max_wait_sec"))
+		_ = s.store.UpdateCallQueue(store.CallQueue{
+			ID:           id,
+			Number:       r.FormValue("number"),
+			Name:         r.FormValue("name"),
+			Strategy:     r.FormValue("strategy"),
+			Agents:       r.FormValue("agents"),
+			MaxWaitSec:   maxWait,
+			OverflowType: "voicemail",
+			OverflowID:   r.FormValue("overflow_id"),
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 func (s *Server) handleCreateConferenceRoom(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		if _, err := s.store.CreateConferenceRoom(r.FormValue("number"), r.FormValue("name")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateConferenceRoom(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		if err := s.store.UpdateConferenceRoom(id, r.FormValue("number"), r.FormValue("name")); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

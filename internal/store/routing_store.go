@@ -124,7 +124,35 @@ func (s *Store) GetRingGroupByNumber(number string) (*RingGroup, error) {
 	return &rg, nil
 }
 
-// CreateRingGroup inserts a ring group.
+// UpdateRingGroup updates an existing ring group.
+func (s *Store) UpdateRingGroup(rg RingGroup) error {
+	_, err := s.db.Exec(`UPDATE ring_groups SET number = ?, name = ?, strategy = ?, members = ?, ring_timeout_sec = ?, overflow_type = ?, overflow_id = ? WHERE id = ?`,
+		rg.Number, rg.Name, rg.Strategy, rg.Members, rg.RingTimeoutSec, rg.OverflowType, rg.OverflowID, rg.ID)
+	return err
+}
+
+// UpdateIVR updates an existing IVR menu.
+func (s *Store) UpdateIVR(ivr IVR) error {
+	_, err := s.db.Exec(`UPDATE ivrs SET number = ?, name = ?, timeout_sec = ?, options_json = ?, timeout_dest_type = ?, timeout_dest_id = ? WHERE id = ?`,
+		ivr.Number, ivr.Name, ivr.TimeoutSec, ivr.OptionsJSON, ivr.TimeoutDestType, ivr.TimeoutDestID, ivr.ID)
+	return err
+}
+
+// UpdateCallQueue updates an existing call queue.
+func (s *Store) UpdateCallQueue(q CallQueue) error {
+	_, err := s.db.Exec(`UPDATE call_queues SET number = ?, name = ?, strategy = ?, agents = ?, max_wait_sec = ?, overflow_type = ?, overflow_id = ? WHERE id = ?`,
+		q.Number, q.Name, q.Strategy, q.Agents, q.MaxWaitSec, q.OverflowType, q.OverflowID, q.ID)
+	return err
+}
+
+// UpdateConferenceRoom updates a conference room's number and name.
+func (s *Store) UpdateConferenceRoom(id int64, number, name string) error {
+	if !IsValid4DigitExtension(number) {
+		return fmt.Errorf("conference room number %q must be 4 digits", number)
+	}
+	_, err := s.db.Exec(`UPDATE conference_rooms SET number = ?, name = ? WHERE id = ?`, number, name, id)
+	return err
+}
 func (s *Store) CreateRingGroup(rg RingGroup) (int64, error) {
 	if rg.Strategy == "" {
 		rg.Strategy = "simultaneous"

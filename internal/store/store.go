@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -476,6 +477,20 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 		return 0, err
 	}
 	id, _ := res.LastInsertId()
+	// Auto-create a personal voicemail box for new user extensions if none was explicitly selected.
+	if ext.VoicemailBoxID == nil {
+		vmName := fmt.Sprintf("Ext %s VM", ext.Number)
+		if ext.CallerID != "" {
+			vmName = fmt.Sprintf("%s (%s) VM", ext.CallerID, ext.Number)
+		}
+		if vmID, vmErr := s.CreateVoicemailBox(VoicemailBox{
+			Name:    vmName,
+			PIN:     "1234",
+			EmailTo: ext.Email,
+		}); vmErr == nil && vmID > 0 {
+			_, _ = s.db.Exec(`UPDATE extensions SET voicemail_box_id = ? WHERE id = ?`, vmID, id)
+		}
+	}
 	if ext.AssignedDID != "" {
 		_, _ = s.CreateInboundRoute(InboundRoute{
 			Name:            "DID -> Ext " + ext.Number,
@@ -530,13 +545,44 @@ func (s *Store) ListLocations() ([]Location, error) {
 	return out, rows.Err()
 }
 
-// CreateLocation inserts a new location.
+// NextAvailableSiteCode finds the lowest unused positive integer site code,
+// formatted as 2 digits ("01".."99") and auto-expanding to 3+ digits ("100"+).
+func (s *Store) NextAvailableSiteCode() (string, error) {
+	rows, err := s.db.Query(`SELECT site_code FROM locations`)
+	if err != nil {
+		return "01", err
+	}
+	defer rows.Close()
+	used := make(map[int]bool)
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err == nil {
+			if n, convErr := strconv.Atoi(strings.TrimSpace(code)); convErr == nil && n > 0 {
+				used[n] = true
+			}
+		}
+	}
+	for n := 1; ; n++ {
+		if !used[n] {
+			if n < 100 {
+				return fmt.Sprintf("%02d", n), nil
+			}
+			return fmt.Sprintf("%d", n), nil
+		}
+	}
+}
+
+// CreateLocation inserts a new location, auto-assigning the lowest available site_code if blank.
 func (s *Store) CreateLocation(l Location) (int64, error) {
 	if l.Timezone == "" {
 		l.Timezone = "America/Chicago"
 	}
-	if l.SiteCode == "" {
-		l.SiteCode = "01"
+	if strings.TrimSpace(l.SiteCode) == "" {
+		code, err := s.NextAvailableSiteCode()
+		if err != nil {
+			return 0, err
+		}
+		l.SiteCode = code
 	}
 	res, err := s.db.Exec(`INSERT INTO locations (name, site_code, timezone, default_caller_id, emergency_cid) VALUES (?, ?, ?, ?, ?)`,
 		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID)
@@ -544,6 +590,23 @@ func (s *Store) CreateLocation(l Location) (int64, error) {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// UpdateLocation updates an existing location's settings.
+func (s *Store) UpdateLocation(l Location) error {
+	if l.Timezone == "" {
+		l.Timezone = "America/Chicago"
+	}
+	_, err := s.db.Exec(`UPDATE locations SET name = ?, site_code = ?, timezone = ?, default_caller_id = ?, emergency_cid = ? WHERE id = ?`,
+		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID, l.ID)
+	return err
+}
+
+// UpdateVoicemailBox updates a standalone voicemail box.
+func (s *Store) UpdateVoicemailBox(v VoicemailBox) error {
+	_, err := s.db.Exec(`UPDATE voicemail_boxes SET name = ?, pin = ?, email_to = ? WHERE id = ?`,
+		v.Name, v.PIN, v.EmailTo, v.ID)
+	return err
 }
 
 

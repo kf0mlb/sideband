@@ -892,10 +892,10 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 		orbit := code[1:] // "701".."709"
 		return true, s.retrieveParkedCallLocal(ctx, call, fromNum, orbit, legALocalPort)
 
-	case strings.HasPrefix(code, "*70") && len(code) == 6:
-		// Cross-location pickup: *70<2-digit site_code><1-digit orbit 1..9>
-		siteCode := code[3:5]
-		orbit := "70" + code[5:6]
+	case strings.HasPrefix(code, "*70") && len(code) >= 6:
+		// Cross-location pickup: *70<site_code (2+ digits)><1-digit orbit 1..9>
+		siteCode := code[3 : len(code)-1]
+		orbit := "70" + code[len(code)-1:]
 		return true, s.retrieveParkedCallCrossSite(ctx, call, fromNum, siteCode, orbit, legALocalPort)
 
 	case strings.HasPrefix(code, "*80") && len(code) == 4:

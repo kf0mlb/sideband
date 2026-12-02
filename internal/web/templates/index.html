@@ -52,7 +52,29 @@
     .modal-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:1rem; padding-top:0.75rem; border-top:1px solid var(--border); }
   </style>
 </head>
-<body x-data="{ tab: 'dashboard', modal: null, editExt: {} }" @keydown.escape.window="modal = null">
+<body x-data="{
+  tab: 'dashboard',
+  modal: null,
+  editExt: {},
+  editRG: {},
+  editIVR: { opts: {} },
+  editQueue: {},
+  editConf: {},
+  editLoc: {},
+  editVM: {},
+  allExts: [{{range .Extensions}}{ number: '{{.Number}}', name: '{{.FirstName}} {{.LastName}}' },{{end}}],
+  openEditIVR(id, number, name, timeoutSec, optJson) {
+    let parsed = {};
+    try { parsed = JSON.parse(optJson || '{}'); } catch {}
+    const opts = {};
+    for (let i = 0; i <= 9; i++) {
+      const k = String(i);
+      opts[k] = parsed[k] ? { dest_type: parsed[k].dest_type || '', dest_id: parsed[k].dest_id || '' } : { dest_type: '', dest_id: '' };
+    }
+    this.editIVR = { id, number, name, timeout_sec: timeoutSec, opts };
+    this.modal = 'edit-ivr';
+  }
+}" @keydown.escape.window="modal = null">
   <aside class="sidebar">
     <div class="brand">
       <h1>Sideband PBX</h1>
@@ -190,12 +212,15 @@
           <button class="btn" @click="modal='new-rg'">+ New Ring Group</button>
         </div>
         <table>
-          <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Members</th><th>Timeout</th></tr></thead>
+          <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Members</th><th>Timeout</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .RingGroups}}
-            <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Members}}</td><td>{{.RingTimeoutSec}}s</td></tr>
+            <tr>
+              <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Members}}</td><td>{{.RingTimeoutSec}}s</td>
+              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editRG={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', members:'{{.Members}}', timeout:'{{.RingTimeoutSec}}', overflow:'{{.OverflowID}}'}; modal='edit-rg'">Edit</button></td>
+            </tr>
             {{else}}
-            <tr><td colspan="5" style="color:var(--muted)">No ring groups configured</td></tr>
+            <tr><td colspan="6" style="color:var(--muted)">No ring groups configured</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -208,12 +233,15 @@
             <button class="btn" @click="modal='new-ivr'">+ New IVR</button>
           </div>
           <table>
-            <thead><tr><th>Number</th><th>Name</th><th>Timeout</th></tr></thead>
+            <thead><tr><th>Number</th><th>Name</th><th>Timeout</th><th>Actions</th></tr></thead>
             <tbody>
               {{range .IVRs}}
-              <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.TimeoutSec}}s</td></tr>
+              <tr>
+                <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.TimeoutSec}}s</td>
+                <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="openEditIVR('{{.ID}}','{{.Number}}','{{.Name}}','{{.TimeoutSec}}', {{printf "%q" .OptionsJSON}})">Edit</button></td>
+              </tr>
               {{else}}
-              <tr><td colspan="3" style="color:var(--muted)">No IVRs configured</td></tr>
+              <tr><td colspan="4" style="color:var(--muted)">No IVRs configured</td></tr>
               {{end}}
             </tbody>
           </table>
@@ -225,12 +253,15 @@
             <button class="btn" @click="modal='new-queue'">+ New Queue</button>
           </div>
           <table>
-            <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Agents</th></tr></thead>
+            <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Agents</th><th>Actions</th></tr></thead>
             <tbody>
               {{range .CallQueues}}
-              <tr><td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Agents}}</td></tr>
+              <tr>
+                <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Agents}}</td>
+                <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editQueue={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', agents:'{{.Agents}}', max_wait:'{{.MaxWaitSec}}', overflow:'{{.OverflowID}}'}; modal='edit-queue'">Edit</button></td>
+              </tr>
               {{else}}
-              <tr><td colspan="4" style="color:var(--muted)">No call queues configured</td></tr>
+              <tr><td colspan="5" style="color:var(--muted)">No call queues configured</td></tr>
               {{end}}
             </tbody>
           </table>
@@ -251,6 +282,7 @@
               <td><code>{{.CurrentPIN}}</code></td>
               <td>{{.PINRotatedAt.Format "2006-01-02 15:04"}}</td>
               <td>
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editConf={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}'}; modal='edit-conf'">Edit</button>
                 <form method="POST" action="/conferences/rotate" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn" type="submit">Rotate PIN</button>
@@ -595,10 +627,13 @@
             <button class="btn" @click="modal='new-location'">+ New Location</button>
           </div>
           <table>
-            <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Default CID</th></tr></thead>
+            <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Default CID</th><th>Actions</th></tr></thead>
             <tbody>
               {{range .Locations}}
-              <tr><td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td><td>{{.DefaultCallerID}}</td></tr>
+              <tr>
+                <td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td><td>{{.DefaultCallerID}}</td>
+                <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editLoc={id:'{{.ID}}', name:'{{.Name}}', site_code:'{{.SiteCode}}', timezone:'{{.Timezone}}', cid:'{{.DefaultCallerID}}', ecid:'{{.EmergencyCID}}'}; modal='edit-loc'">Edit</button></td>
+              </tr>
               {{end}}
             </tbody>
           </table>
@@ -609,10 +644,13 @@
             <button class="btn" @click="modal='new-vm'">+ New Mailbox</button>
           </div>
           <table>
-            <thead><tr><th>Name</th><th>PIN</th><th>Email</th></tr></thead>
+            <thead><tr><th>Name</th><th>PIN</th><th>Email</th><th>Actions</th></tr></thead>
             <tbody>
               {{range .VoicemailBoxes}}
-              <tr><td>{{.Name}}</td><td>{{.PIN}}</td><td>{{.EmailTo}}</td></tr>
+              <tr>
+                <td>{{.Name}}</td><td>{{.PIN}}</td><td>{{.EmailTo}}</td>
+                <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editVM={id:'{{.ID}}', name:'{{.Name}}', pin:'{{.PIN}}', email:'{{.EmailTo}}'}; modal='edit-vm'">Edit</button></td>
+              </tr>
               {{end}}
             </tbody>
           </table>
@@ -667,8 +705,8 @@
         <div class="field"><label>Primary Location</label>
           <select name="location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
-        <div class="field"><label>Standalone Voicemail Box</label>
-          <select name="voicemail_box_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        <div class="field"><label>Personal Voicemail Box</label>
+          <select name="voicemail_box_id"><option value="">-- Auto-create personal VM (Recommended) --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Extension</button></div>
       </form>
@@ -694,8 +732,8 @@
         <div class="field"><label>Primary Location</label>
           <select name="location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
-        <div class="field"><label>Standalone Voicemail Box</label>
-          <select name="voicemail_box_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        <div class="field"><label>Personal Voicemail Box</label>
+          <select name="voicemail_box_id"><option value="">-- Auto-create personal VM (Recommended) --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Changes</button></div>
       </form>
@@ -718,11 +756,28 @@
     <!-- New Ring Group -->
     <div class="modal" x-show="modal === 'new-rg'">
       <div class="modal-header"><h3>New Ring Group</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/ringgroups/create">
+      <form class="form-grid" method="POST" action="/ringgroups/create" x-data="{ q: '', selected: [] }">
         <div class="field"><label>Ring Group Number</label><input name="number" placeholder="2000" required /></div>
         <div class="field"><label>Name</label><input name="name" placeholder="Sales" required /></div>
         <div class="field"><label>Strategy</label><select name="strategy"><option value="simultaneous">Simultaneous</option><option value="hunt">Hunt</option></select></div>
-        <div class="field"><label>Member Extensions (comma-separated)</label><input name="members" placeholder="1001,1002" required /></div>
+        <div class="field">
+          <label>Member Extensions</label>
+          <input type="hidden" name="members" :value="selected.join(',')" />
+          <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
+            <template x-for="num in selected" :key="num">
+              <span class="badge" style="cursor:pointer" @click="selected = selected.filter(x => x !== num)" x-text="num + ' ×'"></span>
+            </template>
+          </div>
+          <input x-model="q" placeholder="Search extension or name to add..." />
+          <div style="max-height:110px;overflow-y:auto;border:1px solid var(--border);border-radius:5px;margin-top:0.25rem;background:#0f172a">
+            <template x-for="e in allExts.filter(x => !selected.includes(x.number) && (x.number.includes(q) || x.name.toLowerCase().includes(q.toLowerCase())))" :key="e.number">
+              <div style="display:flex;justify-content:space-between;padding:0.3rem 0.5rem;font-size:0.85rem;border-bottom:1px solid #1e293b">
+                <span x-text="e.number + ' — ' + e.name"></span>
+                <button type="button" class="btn" style="padding:0.1rem 0.45rem;font-size:0.75rem" @click="selected.push(e.number)">+ Add</button>
+              </div>
+            </template>
+          </div>
+        </div>
         <div class="field"><label>Ring Timeout (seconds)</label><input name="ring_timeout_sec" type="number" value="25" /></div>
         <div class="field"><label>Overflow Voicemail Box</label>
           <select name="overflow_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
@@ -731,14 +786,66 @@
       </form>
     </div>
 
+    <!-- Edit Ring Group -->
+    <div class="modal" x-show="modal === 'edit-rg'">
+      <div class="modal-header"><h3>Edit Ring Group</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/ringgroups/update" x-data="{ q: '' }">
+        <input type="hidden" name="id" :value="editRG.id" />
+        <div class="field"><label>Ring Group Number</label><input name="number" x-model="editRG.number" required /></div>
+        <div class="field"><label>Name</label><input name="name" x-model="editRG.name" required /></div>
+        <div class="field"><label>Strategy</label><select name="strategy" x-model="editRG.strategy"><option value="simultaneous">Simultaneous</option><option value="hunt">Hunt</option></select></div>
+        <div class="field">
+          <label>Member Extensions</label>
+          <input type="hidden" name="members" :value="editRG.members" />
+          <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
+            <template x-for="num in (editRG.members || '').split(',').map(s=>s.trim()).filter(Boolean)" :key="num">
+              <span class="badge" style="cursor:pointer" @click="editRG.members = (editRG.members||'').split(',').map(s=>s.trim()).filter(x => x && x !== num).join(',')" x-text="num + ' ×'"></span>
+            </template>
+          </div>
+          <input x-model="q" placeholder="Search extension or name to add..." />
+          <div style="max-height:110px;overflow-y:auto;border:1px solid var(--border);border-radius:5px;margin-top:0.25rem;background:#0f172a">
+            <template x-for="e in allExts.filter(x => !(editRG.members||'').split(',').includes(x.number) && (x.number.includes(q) || x.name.toLowerCase().includes(q.toLowerCase())))" :key="e.number">
+              <div style="display:flex;justify-content:space-between;padding:0.3rem 0.5rem;font-size:0.85rem;border-bottom:1px solid #1e293b">
+                <span x-text="e.number + ' — ' + e.name"></span>
+                <button type="button" class="btn" style="padding:0.1rem 0.45rem;font-size:0.75rem" @click="editRG.members = [editRG.members, e.number].filter(Boolean).join(',')">+ Add</button>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div class="field"><label>Ring Timeout (seconds)</label><input name="ring_timeout_sec" type="number" x-model="editRG.timeout" /></div>
+        <div class="field"><label>Overflow Voicemail Box</label>
+          <select name="overflow_id" x-model="editRG.overflow"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Ring Group</button></div>
+      </form>
+    </div>
+
     <!-- New IVR -->
     <div class="modal" x-show="modal === 'new-ivr'">
       <div class="modal-header"><h3>New Digital Receptionist (IVR)</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/ivrs/create">
+      <form class="form-grid" method="POST" action="/ivrs/create" style="max-height:80vh;overflow-y:auto">
         <div class="field"><label>IVR Number</label><input name="number" placeholder="3000" required /></div>
         <div class="field"><label>Name</label><input name="name" placeholder="Main Menu" required /></div>
         <div class="field"><label>Timeout (seconds)</label><input name="timeout_sec" type="number" value="10" /></div>
-        <div class="field"><label>DTMF Options JSON</label><input name="options_json" placeholder='{"1":{"dest_type":"extension","dest_id":"1001"}}' /></div>
+        <div class="field">
+          <label>DTMF Menu Options (0–9)</label>
+          <div style="display:flex;flex-direction:column;gap:0.35rem">
+            <template x-for="d in [0,1,2,3,4,5,6,7,8,9]" :key="d">
+              <div style="display:flex;gap:0.4rem;align-items:center">
+                <strong style="width:22px" x-text="d + ':'"></strong>
+                <select :name="'opt_type_' + d" style="flex:1">
+                  <option value="">-- None --</option>
+                  <option value="extension">Extension</option>
+                  <option value="ring_group">Ring Group</option>
+                  <option value="queue">Call Queue</option>
+                  <option value="voicemail">Voicemail</option>
+                  <option value="hangup">Hangup</option>
+                </select>
+                <input :name="'opt_id_' + d" placeholder="Target #" style="width:110px" />
+              </div>
+            </template>
+          </div>
+        </div>
         <div class="field"><label>Timeout Voicemail Box</label>
           <select name="timeout_dest_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
@@ -746,19 +853,104 @@
       </form>
     </div>
 
+    <!-- Edit IVR -->
+    <div class="modal" x-show="modal === 'edit-ivr'">
+      <div class="modal-header"><h3>Edit IVR</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/ivrs/update" style="max-height:80vh;overflow-y:auto">
+        <input type="hidden" name="id" :value="editIVR.id" />
+        <div class="field"><label>IVR Number</label><input name="number" x-model="editIVR.number" required /></div>
+        <div class="field"><label>Name</label><input name="name" x-model="editIVR.name" required /></div>
+        <div class="field"><label>Timeout (seconds)</label><input name="timeout_sec" type="number" x-model="editIVR.timeout_sec" /></div>
+        <div class="field">
+          <label>DTMF Menu Options (0–9)</label>
+          <div style="display:flex;flex-direction:column;gap:0.35rem">
+            <template x-for="d in [0,1,2,3,4,5,6,7,8,9]" :key="d">
+              <div style="display:flex;gap:0.4rem;align-items:center">
+                <strong style="width:22px" x-text="d + ':'"></strong>
+                <select :name="'opt_type_' + d" x-model="editIVR.opts[String(d)].dest_type" style="flex:1">
+                  <option value="">-- None --</option>
+                  <option value="extension">Extension</option>
+                  <option value="ring_group">Ring Group</option>
+                  <option value="queue">Call Queue</option>
+                  <option value="voicemail">Voicemail</option>
+                  <option value="hangup">Hangup</option>
+                </select>
+                <input :name="'opt_id_' + d" x-model="editIVR.opts[String(d)].dest_id" placeholder="Target #" style="width:110px" />
+              </div>
+            </template>
+          </div>
+        </div>
+        <div class="field"><label>Timeout Voicemail Box</label>
+          <select name="timeout_dest_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save IVR</button></div>
+      </form>
+    </div>
+
     <!-- New Call Queue -->
     <div class="modal" x-show="modal === 'new-queue'">
       <div class="modal-header"><h3>New Call Queue</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/queues/create">
+      <form class="form-grid" method="POST" action="/queues/create" x-data="{ q: '', selected: [] }">
         <div class="field"><label>Queue Number</label><input name="number" placeholder="4000" required /></div>
         <div class="field"><label>Name</label><input name="name" placeholder="Support" required /></div>
         <div class="field"><label>Strategy</label><select name="strategy"><option value="ring_all">Ring All</option><option value="round_robin">Round Robin</option></select></div>
-        <div class="field"><label>Agent Extensions (comma-separated)</label><input name="agents" placeholder="1001,1002" required /></div>
+        <div class="field">
+          <label>Agent Extensions</label>
+          <input type="hidden" name="agents" :value="selected.join(',')" />
+          <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
+            <template x-for="num in selected" :key="num">
+              <span class="badge" style="cursor:pointer" @click="selected = selected.filter(x => x !== num)" x-text="num + ' ×'"></span>
+            </template>
+          </div>
+          <input x-model="q" placeholder="Search extension or name to add..." />
+          <div style="max-height:110px;overflow-y:auto;border:1px solid var(--border);border-radius:5px;margin-top:0.25rem;background:#0f172a">
+            <template x-for="e in allExts.filter(x => !selected.includes(x.number) && (x.number.includes(q) || x.name.toLowerCase().includes(q.toLowerCase())))" :key="e.number">
+              <div style="display:flex;justify-content:space-between;padding:0.3rem 0.5rem;font-size:0.85rem;border-bottom:1px solid #1e293b">
+                <span x-text="e.number + ' — ' + e.name"></span>
+                <button type="button" class="btn" style="padding:0.1rem 0.45rem;font-size:0.75rem" @click="selected.push(e.number)">+ Add</button>
+              </div>
+            </template>
+          </div>
+        </div>
         <div class="field"><label>Max Wait (seconds)</label><input name="max_wait_sec" type="number" value="120" /></div>
         <div class="field"><label>Overflow Voicemail Box</label>
           <select name="overflow_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Queue</button></div>
+      </form>
+    </div>
+
+    <!-- Edit Call Queue -->
+    <div class="modal" x-show="modal === 'edit-queue'">
+      <div class="modal-header"><h3>Edit Call Queue</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/queues/update" x-data="{ q: '' }">
+        <input type="hidden" name="id" :value="editQueue.id" />
+        <div class="field"><label>Queue Number</label><input name="number" x-model="editQueue.number" required /></div>
+        <div class="field"><label>Name</label><input name="name" x-model="editQueue.name" required /></div>
+        <div class="field"><label>Strategy</label><select name="strategy" x-model="editQueue.strategy"><option value="ring_all">Ring All</option><option value="round_robin">Round Robin</option></select></div>
+        <div class="field">
+          <label>Agent Extensions</label>
+          <input type="hidden" name="agents" :value="editQueue.agents" />
+          <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
+            <template x-for="num in (editQueue.agents || '').split(',').map(s=>s.trim()).filter(Boolean)" :key="num">
+              <span class="badge" style="cursor:pointer" @click="editQueue.agents = (editQueue.agents||'').split(',').map(s=>s.trim()).filter(x => x && x !== num).join(',')" x-text="num + ' ×'"></span>
+            </template>
+          </div>
+          <input x-model="q" placeholder="Search extension or name to add..." />
+          <div style="max-height:110px;overflow-y:auto;border:1px solid var(--border);border-radius:5px;margin-top:0.25rem;background:#0f172a">
+            <template x-for="e in allExts.filter(x => !(editQueue.agents||'').split(',').includes(x.number) && (x.number.includes(q) || x.name.toLowerCase().includes(q.toLowerCase())))" :key="e.number">
+              <div style="display:flex;justify-content:space-between;padding:0.3rem 0.5rem;font-size:0.85rem;border-bottom:1px solid #1e293b">
+                <span x-text="e.number + ' — ' + e.name"></span>
+                <button type="button" class="btn" style="padding:0.1rem 0.45rem;font-size:0.75rem" @click="editQueue.agents = [editQueue.agents, e.number].filter(Boolean).join(',')">+ Add</button>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div class="field"><label>Max Wait (seconds)</label><input name="max_wait_sec" type="number" x-model="editQueue.max_wait" /></div>
+        <div class="field"><label>Overflow Voicemail Box</label>
+          <select name="overflow_id" x-model="editQueue.overflow"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Queue</button></div>
       </form>
     </div>
 
@@ -769,6 +961,17 @@
         <div class="field"><label>4-Digit Room Number</label><input name="number" placeholder="8000" pattern="\d{4}" maxlength="4" required /></div>
         <div class="field"><label>Room Name</label><input name="name" placeholder="Executive Bridge" required /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Room</button></div>
+      </form>
+    </div>
+
+    <!-- Edit Conference Room -->
+    <div class="modal" x-show="modal === 'edit-conf'">
+      <div class="modal-header"><h3>Edit Conference Room</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/conferences/update">
+        <input type="hidden" name="id" :value="editConf.id" />
+        <div class="field"><label>4-Digit Room Number</label><input name="number" x-model="editConf.number" pattern="\d{4}" maxlength="4" required /></div>
+        <div class="field"><label>Room Name</label><input name="name" x-model="editConf.name" required /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Room</button></div>
       </form>
     </div>
 
@@ -876,10 +1079,24 @@
       <div class="modal-header"><h3>New Location</h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/locations/create">
         <div class="field"><label>Location Name</label><input name="name" placeholder="Des Moines (IA)" required /></div>
-        <div class="field"><label>Site Code</label><input name="site_code" placeholder="02" maxlength="4" required /></div>
+        <div class="field"><label>Site Code (auto-numbered, expands 2→3+ digits)</label><input name="site_code" value="{{.NextSiteCode}}" /></div>
         <div class="field"><label>Timezone</label><input name="timezone" value="America/Chicago" /></div>
         <div class="field"><label>Default Caller ID</label><input name="default_caller_id" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Location</button></div>
+      </form>
+    </div>
+
+    <!-- Edit Location -->
+    <div class="modal" x-show="modal === 'edit-loc'">
+      <div class="modal-header"><h3>Edit Location</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/locations/update">
+        <input type="hidden" name="id" :value="editLoc.id" />
+        <div class="field"><label>Location Name</label><input name="name" x-model="editLoc.name" required /></div>
+        <div class="field"><label>Site Code</label><input name="site_code" x-model="editLoc.site_code" required /></div>
+        <div class="field"><label>Timezone</label><input name="timezone" x-model="editLoc.timezone" /></div>
+        <div class="field"><label>Default Caller ID</label><input name="default_caller_id" x-model="editLoc.cid" /></div>
+        <div class="field"><label>Emergency CID (E911)</label><input name="emergency_cid" x-model="editLoc.ecid" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Location</button></div>
       </form>
     </div>
 
@@ -891,6 +1108,18 @@
         <div class="field"><label>PIN</label><input name="pin" value="1234" /></div>
         <div class="field"><label>Email Notification</label><input name="email_to" placeholder="reception@example.com" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Mailbox</button></div>
+      </form>
+    </div>
+
+    <!-- Edit Voicemail Box -->
+    <div class="modal" x-show="modal === 'edit-vm'">
+      <div class="modal-header"><h3>Edit Voicemail Box</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/voicemail/update">
+        <input type="hidden" name="id" :value="editVM.id" />
+        <div class="field"><label>Mailbox Name</label><input name="name" x-model="editVM.name" required /></div>
+        <div class="field"><label>PIN</label><input name="pin" x-model="editVM.pin" required /></div>
+        <div class="field"><label>Email Notification</label><input name="email_to" x-model="editVM.email" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Mailbox</button></div>
       </form>
     </div>
 
