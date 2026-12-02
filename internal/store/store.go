@@ -222,6 +222,7 @@ CREATE TABLE IF NOT EXISTS inbound_routes (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
 	did_pattern TEXT NOT NULL,
+	trunk_id INTEGER REFERENCES trunks(id) ON DELETE SET NULL,
 	location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
 	destination_type TEXT NOT NULL,
 	destination_id TEXT NOT NULL,
@@ -343,6 +344,7 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN default_cid TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN site_code TEXT NOT NULL DEFAULT '01'`)
 	_, _ = s.db.Exec(`ALTER TABLE inbound_routes ADD COLUMN location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL`)
+	_, _ = s.db.Exec(`ALTER TABLE inbound_routes ADD COLUMN trunk_id INTEGER REFERENCES trunks(id) ON DELETE SET NULL`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN first_name TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN last_name TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN email TEXT NOT NULL DEFAULT ''`)
@@ -705,6 +707,32 @@ func (s *Store) CreateTrunk(t Trunk) (int64, error) {
 }
 
 
+// UpdateTrunk updates an existing SIP trunk.
+func (s *Store) UpdateTrunk(t Trunk) error {
+	if t.Port <= 0 {
+		t.Port = 5060
+	}
+	if t.Transport == "" {
+		t.Transport = "udp"
+	}
+	if t.Codecs == "" {
+		t.Codecs = "PCMU,PCMA"
+	}
+	sbc := 0
+	if t.IsSBCGateway {
+		sbc = 1
+	}
+	_, err := s.db.Exec(`
+		UPDATE trunks SET name = ?, host = ?, port = ?, transport = ?, username = ?,
+		password = CASE WHEN ? != '' THEN ? ELSE password END,
+		from_domain = ?, default_cid = ?, codecs = ?, is_sbc_gateway = ?
+		WHERE id = ?`,
+		t.Name, t.Host, t.Port, t.Transport, t.Username,
+		t.Password, t.Password,
+		t.FromDomain, t.DefaultCID, t.Codecs, sbc, t.ID)
+	return err
+}
+
 // DeleteTrunk deletes a SIP trunk by ID.
 func (s *Store) DeleteTrunk(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM trunks WHERE id = ?`, id)
@@ -713,7 +741,7 @@ func (s *Store) DeleteTrunk(id int64) error {
 
 // ListInboundRoutes returns enabled or all inbound DID routes ordered by priority.
 func (s *Store) ListInboundRoutes() ([]InboundRoute, error) {
-	rows, err := s.db.Query(`SELECT id, name, did_pattern, location_id, destination_type, destination_id, priority, enabled FROM inbound_routes ORDER BY priority ASC`)
+	rows, err := s.db.Query(`SELECT id, name, did_pattern, trunk_id, location_id, destination_type, destination_id, priority, enabled FROM inbound_routes ORDER BY priority ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -722,7 +750,7 @@ func (s *Store) ListInboundRoutes() ([]InboundRoute, error) {
 	for rows.Next() {
 		var r InboundRoute
 		var enabledInt int
-		if err := rows.Scan(&r.ID, &r.Name, &r.DIDPattern, &r.LocationID, &r.DestinationType, &r.DestinationID, &r.Priority, &enabledInt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.DIDPattern, &r.TrunkID, &r.LocationID, &r.DestinationType, &r.DestinationID, &r.Priority, &enabledInt); err != nil {
 			return nil, err
 		}
 		r.Enabled = enabledInt == 1
@@ -737,8 +765,8 @@ func (s *Store) CreateInboundRoute(r InboundRoute) (int64, error) {
 	if r.Enabled {
 		enabled = 1
 	}
-	res, err := s.db.Exec(`INSERT INTO inbound_routes (name, did_pattern, location_id, destination_type, destination_id, priority, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.Name, r.DIDPattern, r.LocationID, r.DestinationType, r.DestinationID, r.Priority, enabled)
+	res, err := s.db.Exec(`INSERT INTO inbound_routes (name, did_pattern, trunk_id, location_id, destination_type, destination_id, priority, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, r.DIDPattern, r.TrunkID, r.LocationID, r.DestinationType, r.DestinationID, r.Priority, enabled)
 	if err != nil {
 		return 0, err
 	}

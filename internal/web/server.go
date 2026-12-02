@@ -81,6 +81,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/extensions/locations", s.requirePerm(security.PermManageUsers, s.handleSetExtensionLocations))
 	mux.HandleFunc("/extensions/delete", s.requirePerm(security.PermManageUsers, s.handleDeleteExtension))
 	mux.HandleFunc("/trunks/create", s.requirePerm(security.PermManageTrunks, s.handleCreateTrunk))
+	mux.HandleFunc("/trunks/update", s.requirePerm(security.PermManageTrunks, s.handleUpdateTrunk))
 	mux.HandleFunc("/trunks/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteTrunk))
 	mux.HandleFunc("/routes/inbound/create", s.requirePerm(security.PermManageTrunks, s.handleCreateInboundRoute))
 	mux.HandleFunc("/routes/outbound/create", s.requirePerm(security.PermManageTrunks, s.handleCreateOutboundRoute))
@@ -362,6 +363,33 @@ func (s *Server) handleCreateTrunk(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (s *Server) handleUpdateTrunk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+	port, _ := strconv.Atoi(r.FormValue("port"))
+	if err := s.store.UpdateTrunk(store.Trunk{
+		ID:           id,
+		Name:         r.FormValue("name"),
+		Host:         r.FormValue("host"),
+		Port:         port,
+		Transport:    r.FormValue("transport"),
+		Username:     r.FormValue("username"),
+		Password:     r.FormValue("password"),
+		FromDomain:   r.FormValue("from_domain"),
+		DefaultCID:   r.FormValue("default_cid"),
+		Codecs:       r.FormValue("codecs"),
+		IsSBCGateway: r.FormValue("is_sbc_gateway") == "on",
+	}); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.store.InsertAuditLog("admin", "update_trunk", strconv.FormatInt(id, 10), r.FormValue("name"))
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 func (s *Server) handleDeleteTrunk(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -378,9 +406,14 @@ func (s *Server) handleCreateInboundRoute(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	var trunkID *int64
+	if v, err := strconv.ParseInt(r.FormValue("trunk_id"), 10, 64); err == nil && v > 0 {
+		trunkID = &v
+	}
 	_, err := s.store.CreateInboundRoute(store.InboundRoute{
 		Name:            r.FormValue("name"),
 		DIDPattern:      r.FormValue("did_pattern"),
+		TrunkID:         trunkID,
 		DestinationType: "extension",
 		DestinationID:   r.FormValue("destination_id"),
 		Priority:        100,

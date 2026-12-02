@@ -289,6 +289,7 @@ type InboundRoute struct {
 	ID              int64  `json:"id"`
 	Name            string `json:"name"`
 	DIDPattern      string `json:"did_pattern"`
+	TrunkID         *int64 `json:"trunk_id"`
 	LocationID      *int64 `json:"location_id"`
 	DestinationType string `json:"destination_type"`
 	DestinationID   string `json:"destination_id"`

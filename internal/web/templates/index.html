@@ -61,7 +61,9 @@
 <body x-data="{
   tab: '{{.DefaultTab}}',
   callTab: 'ring_groups',
+  settingsTab: 'network',
   modal: null,
+  trunkModalTab: 'general',
   editExt: {},
   editRG: {},
   editIVR: { opts: {} },
@@ -69,6 +71,8 @@
   editConf: {},
   editLoc: {},
   editVM: {},
+  editTrunk: {},
+  allInboundDIDs: [{{range .InboundRoutes}}{ id:'{{.ID}}', name:'{{.Name}}', did:'{{.DIDPattern}}', trunk_id:'{{if .TrunkID}}{{.TrunkID}}{{end}}', dest:'{{.DestinationID}}' },{{end}}],
   allExts: [{{range .Extensions}}{ number: '{{.Number}}', name: '{{.FirstName}} {{.LastName}}' },{{end}}],
   openEditIVR(id, number, name, timeoutSec, optJson) {
     let parsed = {};
@@ -105,11 +109,6 @@
       {{if .Can.ManageRouting}}
       <button :class="{active: tab==='routing'}" @click="tab='routing'">
         <span>Call Handling</span>
-      </button>
-      {{end}}
-      {{if .Can.ManageTrunks}}
-      <button :class="{active: tab==='trunks'}" @click="tab='trunks'">
-        <span>Trunks &amp; Routes</span>
       </button>
       {{end}}
       {{if .Can.ManageUsers}}
@@ -248,6 +247,11 @@
         <button :class="{active: callTab==='ivr'}" @click="callTab='ivr'">Digital Receptionist / IVR ({{len .IVRs}})</button>
         <button :class="{active: callTab==='queues'}" @click="callTab='queues'">Call Queues ({{len .CallQueues}})</button>
         <button :class="{active: callTab==='conferences'}" @click="callTab='conferences'">Conference Rooms ({{len .ConferenceRooms}})</button>
+        {{if .Can.ManageTrunks}}
+        <button :class="{active: callTab==='trunks'}" @click="callTab='trunks'">SIP Trunks ({{len .Trunks}})</button>
+        <button :class="{active: callTab==='outbound'}" @click="callTab='outbound'">Outbound Routes ({{len .OutboundRoutes}})</button>
+        <button :class="{active: callTab==='inbound_rules'}" @click="callTab='inbound_rules'">Inbound Rules &amp; Filtering</button>
+        {{end}}
       </nav>
 
       <div class="card" x-show="callTab==='ring_groups'">
@@ -337,23 +341,23 @@
           </tbody>
         </table>
       </div>
-    </section>
 
-    <!-- TRUNKS & ROUTES -->
-    <section x-show="tab==='trunks'" style="display:none">
-      <div class="card">
+      {{if .Can.ManageTrunks}}
+      <div class="card" x-show="callTab==='trunks'">
         <div class="card-header">
           <h2>SIP Trunks (Twilio / Yealink SBC Gateways)</h2>
           <button class="btn" @click="modal='new-trunk'">+ New Trunk</button>
         </div>
         <table>
-          <thead><tr><th>Name</th><th>Host</th><th>Transport</th><th>Codecs</th><th>Type</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Name</th><th>Host</th><th>Transport</th><th>Default CID</th><th>Codecs</th><th>Type</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .Trunks}}
             <tr>
-              <td>{{.Name}}</td><td>{{.Host}}:{{.Port}}</td><td>{{.Transport}}</td><td>{{.Codecs}}</td>
+              <td><strong>{{.Name}}</strong></td><td>{{.Host}}:{{.Port}}</td><td>{{.Transport}}</td><td><code>{{.DefaultCID}}</code></td><td>{{.Codecs}}</td>
               <td>{{if .IsSBCGateway}}SBC Gateway{{else}}SIP Trunk{{end}}</td>
               <td>
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem"
+                  @click="editTrunk={id:'{{.ID}}', name:'{{.Name}}', host:'{{.Host}}', port:'{{.Port}}', transport:'{{.Transport}}', username:'{{.Username}}', from_domain:'{{.FromDomain}}', default_cid:'{{.DefaultCID}}', codecs:'{{.Codecs}}', sbc:{{.IsSBCGateway}}}; trunkModalTab='general'; modal='edit-trunk'">Edit</button>
                 <form method="POST" action="/trunks/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Delete</button>
@@ -361,123 +365,124 @@
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="6" style="color:var(--muted)">No SIP trunks configured</td></tr>
+            <tr><td colspan="7" style="color:var(--muted)">No SIP trunks configured</td></tr>
             {{end}}
           </tbody>
         </table>
       </div>
 
-      <div class="grid">
-        <div class="card">
-          <div class="card-header">
-            <h2>Inbound DID Routes</h2>
-            <button class="btn" @click="modal='new-inbound'">+ New Inbound</button>
-          </div>
-          <table>
-            <thead><tr><th>Name</th><th>DID Pattern</th><th>Target Ext</th></tr></thead>
-            <tbody>
-              {{range .InboundRoutes}}
-              <tr><td>{{.Name}}</td><td>{{.DIDPattern}}</td><td>{{.DestinationID}}</td></tr>
-              {{else}}
-              <tr><td colspan="3" style="color:var(--muted)">No inbound routes</td></tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-        <div class="card">
-          <div class="card-header">
-            <h2>Outbound Routes</h2>
-            <button class="btn" @click="modal='new-outbound'">+ New Outbound</button>
-          </div>
-          <table>
-            <thead><tr><th>Name</th><th>Pattern</th><th>Trunk ID</th></tr></thead>
-            <tbody>
-              {{range .OutboundRoutes}}
-              <tr><td>{{.Name}}</td><td>{{.Pattern}}</td><td>{{.TrunkID}}</td></tr>
-              {{else}}
-              <tr><td colspan="3" style="color:var(--muted)">No outbound routes</td></tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="grid">
-        <div class="card">
-          <div class="card-header">
-            <h2>Country Dialing Rules (E.164)</h2>
-            <button class="btn" @click="modal='new-country'">+ New Rule</button>
-          </div>
-          <table>
-            <thead><tr><th>Code</th><th>Action</th><th>Description</th><th></th></tr></thead>
-            <tbody>
-              {{range .CountryRules}}
-              <tr>
-                <td>+{{.CountryCode}}</td><td>{{.Action}}</td><td>{{.Description}}</td>
-                <td>
-                  <form method="POST" action="/routes/country/delete" style="display:inline">
-                    <input type="hidden" name="id" value="{{.ID}}" />
-                    <button class="btn-danger" type="submit">Del</button>
-                  </form>
-                </td>
-              </tr>
-              {{else}}
-              <tr><td colspan="4" style="color:var(--muted)">No country rules</td></tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>Inbound CID Blacklist</h2>
-            <button class="btn" @click="modal='new-blacklist'">+ Block CID</button>
-          </div>
-          <table>
-            <thead><tr><th>Pattern</th><th>Reason</th><th></th></tr></thead>
-            <tbody>
-              {{range .CIDBlacklist}}
-              <tr>
-                <td>{{.Pattern}}</td><td>{{.Reason}}</td>
-                <td>
-                  <form method="POST" action="/cid/blacklist/delete" style="display:inline">
-                    <input type="hidden" name="id" value="{{.ID}}" />
-                    <button class="btn-danger" type="submit">Del</button>
-                  </form>
-                </td>
-              </tr>
-              {{else}}
-              <tr><td colspan="3" style="color:var(--muted)">No blocked caller IDs</td></tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="card">
+      <div class="card" x-show="callTab==='outbound'">
         <div class="card-header">
-          <h2>Inbound CID Redirection Rules (Bypass Queues/IVRs)</h2>
-          <button class="btn" @click="modal='new-cid-rule'">+ New CID Rule</button>
+          <h2>Outbound Routes</h2>
+          <button class="btn" @click="modal='new-outbound'">+ New Outbound</button>
         </div>
         <table>
-          <thead><tr><th>Name</th><th>Caller ID</th><th>DID</th><th>Destination</th><th></th></tr></thead>
+          <thead><tr><th>Name</th><th>Pattern</th><th>Trunk ID</th><th>Strip</th><th>Prepend</th></tr></thead>
           <tbody>
-            {{range .InboundCIDRules}}
-            <tr>
-              <td>{{.Name}}</td><td>{{.CIDPattern}}</td><td>{{.DIDPattern}}</td><td>{{.DestinationType}}: <strong>{{.DestinationID}}</strong></td>
-              <td>
-                <form method="POST" action="/cid/rules/delete" style="display:inline">
-                  <input type="hidden" name="id" value="{{.ID}}" />
-                  <button class="btn-danger" type="submit">Del</button>
-                </form>
-              </td>
-            </tr>
+            {{range .OutboundRoutes}}
+            <tr><td>{{.Name}}</td><td><code>{{.Pattern}}</code></td><td>{{.TrunkID}}</td><td>{{.StripDigits}}</td><td>{{.Prepend}}</td></tr>
             {{else}}
-            <tr><td colspan="5" style="color:var(--muted)">No inbound CID rules</td></tr>
+            <tr><td colspan="5" style="color:var(--muted)">No outbound routes</td></tr>
             {{end}}
           </tbody>
         </table>
       </div>
+
+      <div x-show="callTab==='inbound_rules'">
+        <div class="grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>Inbound DID Routes</h2>
+              <button class="btn" @click="modal='new-inbound'">+ New Inbound</button>
+            </div>
+            <table>
+              <thead><tr><th>Name</th><th>DID Pattern</th><th>Target Ext</th></tr></thead>
+              <tbody>
+                {{range .InboundRoutes}}
+                <tr><td>{{.Name}}</td><td><code>{{.DIDPattern}}</code></td><td>{{.DestinationID}}</td></tr>
+                {{else}}
+                <tr><td colspan="3" style="color:var(--muted)">No inbound routes</td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Country Dialing Rules (E.164)</h2>
+              <button class="btn" @click="modal='new-country'">+ New Rule</button>
+            </div>
+            <table>
+              <thead><tr><th>Code</th><th>Action</th><th>Description</th><th></th></tr></thead>
+              <tbody>
+                {{range .CountryRules}}
+                <tr>
+                  <td>+{{.CountryCode}}</td><td>{{.Action}}</td><td>{{.Description}}</td>
+                  <td>
+                    <form method="POST" action="/routes/country/delete" style="display:inline">
+                      <input type="hidden" name="id" value="{{.ID}}" />
+                      <button class="btn-danger" type="submit">Del</button>
+                    </form>
+                  </td>
+                </tr>
+                {{else}}
+                <tr><td colspan="4" style="color:var(--muted)">No country rules</td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>Inbound CID Blacklist</h2>
+              <button class="btn" @click="modal='new-blacklist'">+ Block CID</button>
+            </div>
+            <table>
+              <thead><tr><th>Pattern</th><th>Reason</th><th></th></tr></thead>
+              <tbody>
+                {{range .CIDBlacklist}}
+                <tr>
+                  <td>{{.Pattern}}</td><td>{{.Reason}}</td>
+                  <td>
+                    <form method="POST" action="/cid/blacklist/delete" style="display:inline">
+                      <input type="hidden" name="id" value="{{.ID}}" />
+                      <button class="btn-danger" type="submit">Del</button>
+                    </form>
+                  </td>
+                </tr>
+                {{else}}
+                <tr><td colspan="3" style="color:var(--muted)">No blocked caller IDs</td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Inbound CID Redirection Rules</h2>
+              <button class="btn" @click="modal='new-cid-rule'">+ New CID Rule</button>
+            </div>
+            <table>
+              <thead><tr><th>Name</th><th>Caller ID</th><th>DID</th><th>Destination</th><th></th></tr></thead>
+              <tbody>
+                {{range .InboundCIDRules}}
+                <tr>
+                  <td>{{.Name}}</td><td>{{.CIDPattern}}</td><td>{{.DIDPattern}}</td><td>{{.DestinationType}}: <strong>{{.DestinationID}}</strong></td>
+                  <td>
+                    <form method="POST" action="/cid/rules/delete" style="display:inline">
+                      <input type="hidden" name="id" value="{{.ID}}" />
+                      <button class="btn-danger" type="submit">Del</button>
+                    </form>
+                  </td>
+                </tr>
+                {{else}}
+                <tr><td colspan="5" style="color:var(--muted)">No inbound CID rules</td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      {{end}}
     </section>
 
     <!-- PROVISIONING & DIRECTORY -->
@@ -739,33 +744,46 @@
         </div>
       </div>
     </section>
-    <!-- SETTINGS -->
+    <!-- SETTINGS (WITH PAGE NAV) -->
     <section x-show="tab==='settings'" style="display:none">
+      <nav class="page-nav">
+        <button :class="{active: settingsTab==='network'}" @click="settingsTab='network'">Network &amp; SIP</button>
+        <button :class="{active: settingsTab==='tls'}" @click="settingsTab='tls'">TLS &amp; Certificates</button>
+        <button :class="{active: settingsTab==='storage'}" @click="settingsTab='storage'">Storage &amp; Recording</button>
+        <button :class="{active: settingsTab==='smtp'}" @click="settingsTab='smtp'">Email (SMTP)</button>
+      </nav>
+
       <div class="card">
         <h2>System Settings (persisted to <code>{{.ConfigPath}}</code>)</h2>
-        <form class="form-grid" method="POST" action="/settings/save" style="max-width:640px">
-          <div class="field"><label>External Public IP (blank = auto/STUN)</label><input name="external_ip" value="{{.Config.ExternalIP}}" placeholder="203.0.113.10" /></div>
-          <div class="field"><label>STUN Server (if External IP is blank)</label><input name="stun_server" value="{{.Config.STUNServer}}" placeholder="stun.l.google.com:19302" /></div>
-          <div class="field"><label>SIP Realm</label><input name="sip_realm" value="{{.Config.SIPRealm}}" /></div>
-          <div class="field"><label>Default Country Code (E.164)</label><input name="default_country_code" value="{{.Config.DefaultCountryCode}}" /></div>
-          <div class="field"><label>Preferred Codecs (comma-separated)</label><input name="codecs" value="{{.CodecsCSV}}" /></div>
-          <div class="field"><label>SIP Auth Rate Limit (failures/min)</label><input name="auth_rate_limit_per_min" type="number" value="{{.Config.AuthRateLimitPerMin}}" /></div>
-          <div class="field"><label>ACME / Let's Encrypt Domain</label><input name="acme_domain" value="{{.Config.ACMEDomain}}" placeholder="pbx.example.com" /></div>
-          <div class="field"><label>ACME Email</label><input name="acme_email" value="{{.Config.ACMEEmail}}" placeholder="admin@example.com" /></div>
-          <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem">
-            <input type="checkbox" name="record_calls" {{if .Config.RecordCalls}}checked{{end}} /> Enable Call Recording
-          </label>
-          <div class="field"><label>S3 / DO Spaces Endpoint</label><input name="s3_endpoint" value="{{.Config.S3Endpoint}}" placeholder="nyc3.digitaloceanspaces.com" /></div>
-          <div class="field"><label>S3 Bucket</label><input name="s3_bucket" value="{{.Config.S3Bucket}}" /></div>
-          <div class="field"><label>S3 Region</label><input name="s3_region" value="{{.Config.S3Region}}" placeholder="nyc3" /></div>
-          <div class="field"><label>S3 Access Key</label><input name="s3_access_key" value="{{.Config.S3AccessKey}}" /></div>
-          <div class="field"><label>S3 Secret Key (leave blank to keep existing)</label><input name="s3_secret_key" type="password" /></div>
-          <div class="field"><label>SMTP Host (Voicemail-to-Email)</label><input name="smtp_host" value="{{.Config.SMTPHost}}" placeholder="smtp.sendgrid.net" /></div>
-          <div class="field"><label>SMTP Port</label><input name="smtp_port" type="number" value="{{.Config.SMTPPort}}" /></div>
-          <div class="field"><label>SMTP Username</label><input name="smtp_user" value="{{.Config.SMTPUser}}" /></div>
-          <div class="field"><label>SMTP Password (leave blank to keep)</label><input name="smtp_pass" type="password" /></div>
-          <div class="field"><label>SMTP From Address</label><input name="smtp_from" value="{{.Config.SMTPFrom}}" placeholder="pbx@example.com" /></div>
-          <div><button class="btn" type="submit">Save Settings to {{.ConfigPath}}</button></div>
+        <form class="form-grid" method="POST" action="/settings/save">
+          <div class="field" x-show="settingsTab==='network'"><label>External Public IP (blank = auto/STUN)</label><input name="external_ip" value="{{.Config.ExternalIP}}" placeholder="203.0.113.10" /></div>
+          <div class="field" x-show="settingsTab==='network'"><label>STUN Server (if External IP is blank)</label><input name="stun_server" value="{{.Config.STUNServer}}" placeholder="stun.l.google.com:19302" /></div>
+          <div class="field" x-show="settingsTab==='network'"><label>SIP Realm</label><input name="sip_realm" value="{{.Config.SIPRealm}}" /></div>
+          <div class="field" x-show="settingsTab==='network'"><label>Default Country Code (E.164)</label><input name="default_country_code" value="{{.Config.DefaultCountryCode}}" /></div>
+          <div class="field" x-show="settingsTab==='network'"><label>Preferred Codecs (comma-separated)</label><input name="codecs" value="{{.CodecsCSV}}" /></div>
+          <div class="field" x-show="settingsTab==='network'"><label>SIP Auth Rate Limit (failures/min)</label><input name="auth_rate_limit_per_min" type="number" value="{{.Config.AuthRateLimitPerMin}}" /></div>
+
+          <div class="field" x-show="settingsTab==='tls'"><label>ACME / Let's Encrypt Domain</label><input name="acme_domain" value="{{.Config.ACMEDomain}}" placeholder="pbx.example.com" /></div>
+          <div class="field" x-show="settingsTab==='tls'"><label>ACME Email</label><input name="acme_email" value="{{.Config.ACMEEmail}}" placeholder="admin@example.com" /></div>
+
+          <div class="field span-2" x-show="settingsTab==='storage'">
+            <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.9rem;color:var(--text)">
+              <input type="checkbox" name="record_calls" {{if .Config.RecordCalls}}checked{{end}} /> Enable Call Recording (writes mixed WAV + uploads to S3 if configured)
+            </label>
+          </div>
+          <div class="field" x-show="settingsTab==='storage'"><label>S3 / DO Spaces Endpoint</label><input name="s3_endpoint" value="{{.Config.S3Endpoint}}" placeholder="nyc3.digitaloceanspaces.com" /></div>
+          <div class="field" x-show="settingsTab==='storage'"><label>S3 Bucket</label><input name="s3_bucket" value="{{.Config.S3Bucket}}" /></div>
+          <div class="field" x-show="settingsTab==='storage'"><label>S3 Region</label><input name="s3_region" value="{{.Config.S3Region}}" placeholder="nyc3" /></div>
+          <div class="field" x-show="settingsTab==='storage'"><label>S3 Access Key</label><input name="s3_access_key" value="{{.Config.S3AccessKey}}" /></div>
+          <div class="field span-2" x-show="settingsTab==='storage'"><label>S3 Secret Key (leave blank to keep existing)</label><input name="s3_secret_key" type="password" /></div>
+
+          <div class="field" x-show="settingsTab==='smtp'"><label>SMTP Host (Voicemail-to-Email)</label><input name="smtp_host" value="{{.Config.SMTPHost}}" placeholder="smtp.sendgrid.net" /></div>
+          <div class="field" x-show="settingsTab==='smtp'"><label>SMTP Port</label><input name="smtp_port" type="number" value="{{.Config.SMTPPort}}" /></div>
+          <div class="field" x-show="settingsTab==='smtp'"><label>SMTP Username</label><input name="smtp_user" value="{{.Config.SMTPUser}}" /></div>
+          <div class="field" x-show="settingsTab==='smtp'"><label>SMTP Password (leave blank to keep)</label><input name="smtp_pass" type="password" /></div>
+          <div class="field span-2" x-show="settingsTab==='smtp'"><label>SMTP From Address</label><input name="smtp_from" value="{{.Config.SMTPFrom}}" placeholder="pbx@example.com" /></div>
+
+          <div class="modal-actions"><button class="btn" type="submit">Save Settings to {{.ConfigPath}}</button></div>
         </form>
       </div>
     </section>
@@ -1096,6 +1114,46 @@
         <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem"><input x-ref="tSBC" type="checkbox" name="is_sbc_gateway" /> Yealink / Branch SBC Gateway</label>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Trunk</button></div>
       </form>
+    </div>
+
+    <!-- Edit Trunk (with Inbound DIDs tab) -->
+    <div class="modal" x-show="modal === 'edit-trunk'">
+      <div class="modal-header"><h3>Edit Trunk: <span x-text="editTrunk.name"></span></h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <nav class="page-nav" style="margin-bottom:0.9rem">
+        <button type="button" :class="{active: trunkModalTab==='general'}" @click="trunkModalTab='general'">General</button>
+        <button type="button" :class="{active: trunkModalTab==='dids'}" @click="trunkModalTab='dids'">Inbound DIDs</button>
+      </nav>
+      <form class="form-grid" method="POST" action="/trunks/update" x-show="trunkModalTab==='general'">
+        <input type="hidden" name="id" :value="editTrunk.id" />
+        <div class="field"><label>Name</label><input name="name" x-model="editTrunk.name" required /></div>
+        <div class="field"><label>Host</label><input name="host" x-model="editTrunk.host" required /></div>
+        <div class="field"><label>Port</label><input name="port" type="number" x-model="editTrunk.port" /></div>
+        <div class="field"><label>Transport</label><select name="transport" x-model="editTrunk.transport"><option value="udp">UDP</option><option value="tcp">TCP</option><option value="tls">TLS</option></select></div>
+        <div class="field"><label>Username</label><input name="username" x-model="editTrunk.username" /></div>
+        <div class="field"><label>Password (leave blank to keep)</label><input name="password" type="password" /></div>
+        <div class="field"><label>From Domain</label><input name="from_domain" x-model="editTrunk.from_domain" /></div>
+        <div class="field"><label>Trunk Default Outbound CID</label><input name="default_cid" x-model="editTrunk.default_cid" /></div>
+        <div class="field"><label>Codecs</label><input name="codecs" x-model="editTrunk.codecs" /></div>
+        <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem;padding-top:1.25rem"><input type="checkbox" name="is_sbc_gateway" x-model="editTrunk.sbc" /> Yealink / Branch SBC Gateway</label>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Trunk</button></div>
+      </form>
+      <div x-show="trunkModalTab==='dids'">
+        <table style="margin-bottom:1rem">
+          <thead><tr><th>Name</th><th>DID Pattern</th><th>Target Ext</th></tr></thead>
+          <tbody>
+            <template x-for="d in allInboundDIDs.filter(x => !x.trunk_id || x.trunk_id == editTrunk.id)" :key="d.id">
+              <tr><td x-text="d.name"></td><td><code x-text="d.did"></code></td><td x-text="d.dest"></td></tr>
+            </template>
+          </tbody>
+        </table>
+        <form class="form-grid" method="POST" action="/routes/inbound/create">
+          <input type="hidden" name="trunk_id" :value="editTrunk.id" />
+          <div class="field"><label>DID Name</label><input name="name" placeholder="Main DID" required /></div>
+          <div class="field"><label>DID Pattern</label><input name="did_pattern" placeholder="+15551234567" required /></div>
+          <div class="field span-2"><label>Target Extension</label><input name="destination_id" placeholder="1001" required /></div>
+          <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Close</button><button class="btn" type="submit">+ Add DID to Trunk</button></div>
+        </form>
+      </div>
     </div>
 
     <!-- New Inbound Route -->
