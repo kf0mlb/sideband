@@ -691,10 +691,10 @@ func (s *Store) DeleteCIDBlacklist(id int64) error {
 	return err
 }
 
-// ListInboundCIDRules returns all inbound CID rewrite/routing rules ordered by priority.
+// ListInboundCIDRules returns all inbound CID redirection rules ordered by priority.
 func (s *Store) ListInboundCIDRules() ([]InboundCIDRule, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, cid_pattern, did_pattern, rewrite_name, rewrite_number, destination_type, destination_id, priority, enabled
+		SELECT id, name, cid_pattern, did_pattern, destination_type, destination_id, priority, enabled
 		FROM inbound_cid_rules ORDER BY priority ASC`)
 	if err != nil {
 		return nil, err
@@ -704,7 +704,7 @@ func (s *Store) ListInboundCIDRules() ([]InboundCIDRule, error) {
 	for rows.Next() {
 		var r InboundCIDRule
 		var en int
-		if err := rows.Scan(&r.ID, &r.Name, &r.CIDPattern, &r.DIDPattern, &r.RewriteName, &r.RewriteNumber, &r.DestinationType, &r.DestinationID, &r.Priority, &en); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.CIDPattern, &r.DIDPattern, &r.DestinationType, &r.DestinationID, &r.Priority, &en); err != nil {
 			return nil, err
 		}
 		r.Enabled = en == 1
@@ -713,19 +713,28 @@ func (s *Store) ListInboundCIDRules() ([]InboundCIDRule, error) {
 	return out, rows.Err()
 }
 
-// CreateInboundCIDRule inserts an inbound CID rule.
+// CreateInboundCIDRule inserts an inbound CID redirection rule.
 func (s *Store) CreateInboundCIDRule(r InboundCIDRule) (int64, error) {
+	if r.DestinationType == "" {
+		r.DestinationType = "extension"
+	}
 	en := 0
 	if r.Enabled {
 		en = 1
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO inbound_cid_rules (name, cid_pattern, did_pattern, rewrite_name, rewrite_number, destination_type, destination_id, priority, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Name, r.CIDPattern, r.DIDPattern, r.RewriteName, r.RewriteNumber, r.DestinationType, r.DestinationID, r.Priority, en)
+		INSERT INTO inbound_cid_rules (name, cid_pattern, did_pattern, destination_type, destination_id, priority, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, r.CIDPattern, r.DIDPattern, r.DestinationType, r.DestinationID, r.Priority, en)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// DeleteInboundCIDRule deletes an inbound CID rule by ID.
+func (s *Store) DeleteInboundCIDRule(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM inbound_cid_rules WHERE id = ?`, id)
+	return err
 }
 

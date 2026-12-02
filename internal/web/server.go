@@ -58,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/cid/blacklist/create", s.handleCreateCIDBlacklist)
 	mux.HandleFunc("/cid/blacklist/delete", s.handleDeleteCIDBlacklist)
 	mux.HandleFunc("/cid/rules/create", s.handleCreateInboundCIDRule)
+	mux.HandleFunc("/cid/rules/delete", s.handleDeleteInboundCIDRule)
 	mux.HandleFunc("/voicemail/create", s.handleCreateVoicemail)
 	mux.HandleFunc("/locations/create", s.handleCreateLocation)
 	mux.HandleFunc("/departments/create", s.handleCreateDepartment)
@@ -379,8 +380,7 @@ func (s *Server) handleCreateInboundCIDRule(w http.ResponseWriter, r *http.Reque
 		Name:            r.FormValue("name"),
 		CIDPattern:      r.FormValue("cid_pattern"),
 		DIDPattern:      r.FormValue("did_pattern"),
-		RewriteNumber:   r.FormValue("rewrite_number"),
-		DestinationType: "extension",
+		DestinationType: r.FormValue("destination_type"),
 		DestinationID:   r.FormValue("destination_id"),
 		Priority:        100,
 		Enabled:         true,
@@ -388,6 +388,15 @@ func (s *Server) handleCreateInboundCIDRule(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteInboundCIDRule(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteInboundCIDRule(id)
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

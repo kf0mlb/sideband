@@ -977,7 +977,7 @@ func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string, i
 	normFrom := dialplan.NormalizeE164(fromNum, s.cfg.DefaultCountryCode, false)
 	normTo := dialplan.NormalizeE164(toNum, s.cfg.DefaultCountryCode, false)
 
-	// Check inbound CID rules first (can rewrite CID and/or override destination).
+	// Check inbound CID redirection rules first (bypasses normal DID/IVR/queue routing).
 	if cidRules, err := s.store.ListInboundCIDRules(); err == nil {
 		for _, r := range cidRules {
 			if !r.Enabled {
@@ -985,13 +985,9 @@ func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string, i
 			}
 			if (matchPattern(r.CIDPattern, fromNum) || matchPattern(r.CIDPattern, normFrom)) &&
 				(matchPattern(r.DIDPattern, toNum) || matchPattern(r.DIDPattern, normTo)) {
-				if r.RewriteNumber != "" {
-					normFrom = r.RewriteNumber
-				}
-				if r.DestinationType == "extension" && r.DestinationID != "" {
+				if r.DestinationID != "" {
 					return normFrom, r.DestinationID, 0
 				}
-				break
 			}
 		}
 	}

@@ -361,14 +361,22 @@
 
       <div class="card">
         <div class="card-header">
-          <h2>Inbound CID Rules (Rewrite &amp; VIP Routing)</h2>
+          <h2>Inbound CID Redirection Rules (Bypass Queues/IVRs)</h2>
           <button class="btn" @click="modal='new-cid-rule'">+ New CID Rule</button>
         </div>
         <table>
-          <thead><tr><th>Name</th><th>CID</th><th>DID</th><th>Rewrite</th><th>Target Ext</th></tr></thead>
+          <thead><tr><th>Name</th><th>Caller ID</th><th>DID</th><th>Destination</th><th></th></tr></thead>
           <tbody>
             {{range .InboundCIDRules}}
-            <tr><td>{{.Name}}</td><td>{{.CIDPattern}}</td><td>{{.DIDPattern}}</td><td>{{.RewriteNumber}}</td><td>{{.DestinationID}}</td></tr>
+            <tr>
+              <td>{{.Name}}</td><td>{{.CIDPattern}}</td><td>{{.DIDPattern}}</td><td>{{.DestinationType}}: <strong>{{.DestinationID}}</strong></td>
+              <td>
+                <form method="POST" action="/cid/rules/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Del</button>
+                </form>
+              </td>
+            </tr>
             {{else}}
             <tr><td colspan="5" style="color:var(--muted)">No inbound CID rules</td></tr>
             {{end}}
@@ -570,13 +578,20 @@
 
     <!-- New CID Rule -->
     <div class="modal" x-show="modal === 'new-cid-rule'">
-      <div class="modal-header"><h3>New Inbound CID Rule</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <div class="modal-header"><h3>New Inbound CID Redirection Rule</h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/cid/rules/create">
-        <div class="field"><label>Rule Name</label><input name="name" placeholder="VIP Routing" required /></div>
-        <div class="field"><label>CID Pattern</label><input name="cid_pattern" placeholder="+1555*" required /></div>
-        <div class="field"><label>DID Pattern</label><input name="did_pattern" value="*" /></div>
-        <div class="field"><label>Rewrite CID (optional)</label><input name="rewrite_number" /></div>
-        <div class="field"><label>Override Target Ext (optional)</label><input name="destination_id" /></div>
+        <div class="field"><label>Rule Name</label><input name="name" placeholder="Direct to Rep 2234" required /></div>
+        <div class="field"><label>Caller ID Pattern</label><input name="cid_pattern" placeholder="5553231234 or +1555*" required /></div>
+        <div class="field"><label>DID Pattern (* for any)</label><input name="did_pattern" value="*" /></div>
+        <div class="field"><label>Destination Type</label>
+          <select name="destination_type">
+            <option value="extension">Extension</option>
+            <option value="ring_group">Ring Group</option>
+            <option value="ivr">IVR</option>
+            <option value="queue">Call Queue</option>
+          </select>
+        </div>
+        <div class="field"><label>Target Number</label><input name="destination_id" placeholder="2234" required /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save CID Rule</button></div>
       </form>
     </div>

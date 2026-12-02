@@ -84,14 +84,13 @@ type CIDBlacklistEntry struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// InboundCIDRule matches an inbound caller ID (and optional DID) to rewrite CID or override routing.
+// InboundCIDRule redirects calls from a matching caller ID (and optional DID) directly
+// to a specific destination, bypassing normal DID/IVR/queue routing.
 type InboundCIDRule struct {
 	ID              int64  `json:"id"`
 	Name            string `json:"name"`
 	CIDPattern      string `json:"cid_pattern"`
 	DIDPattern      string `json:"did_pattern"`
-	RewriteName     string `json:"rewrite_name"`
-	RewriteNumber   string `json:"rewrite_number"`
 	DestinationType string `json:"destination_type"`
 	DestinationID   string `json:"destination_id"`
 	Priority        int    `json:"priority"`
