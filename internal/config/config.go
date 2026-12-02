@@ -44,6 +44,12 @@ type Config struct {
 	S3Region    string
 	S3AccessKey string
 	S3SecretKey string
+
+	SMTPHost string
+	SMTPPort int
+	SMTPUser string
+	SMTPPass string
+	SMTPFrom string
 }
 
 // Default returns a Config with sensible defaults for local dev and production.
@@ -65,6 +71,7 @@ func Default() Config {
 		DBPath:              "sideband.db",
 		ACMECacheDir:        "certs",
 		AuthRateLimitPerMin: 30,
+		SMTPPort:            587,
 	}
 }
 
@@ -133,6 +140,13 @@ s3_bucket = %q
 s3_region = %q
 s3_access_key = %q
 s3_secret_key = %q
+
+[smtp]
+host = %q
+port = %d
+user = %q
+pass = %q
+from = %q
 `,
 		cfg.HTTPAddr, cfg.DBPath,
 		cfg.SIPUDPAddr, cfg.SIPTCPAddr, cfg.SIPTLSAddr, cfg.SIPRealm, cfg.DefaultCountryCode, codecs, cfg.AuthRateLimitPerMin,
@@ -140,6 +154,7 @@ s3_secret_key = %q
 		cfg.TURNAddr, cfg.TURNRealm, cfg.TURNUser, cfg.TURNPass,
 		cfg.TLSCertFile, cfg.TLSKeyFile, cfg.ACMEDomain, cfg.ACMEEmail, cfg.ACMECacheDir,
 		cfg.RecordCalls, cfg.S3Endpoint, cfg.S3Bucket, cfg.S3Region, cfg.S3AccessKey, cfg.S3SecretKey,
+		cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPFrom,
 	)
 
 	tmp := path + ".tmp"
@@ -240,6 +255,18 @@ func parseTOML(src string, cfg *Config) {
 			cfg.S3AccessKey = v
 		case "storage.s3_secret_key":
 			cfg.S3SecretKey = v
+		case "smtp.host":
+			cfg.SMTPHost = v
+		case "smtp.port":
+			if n, err := strconv.Atoi(v); err == nil {
+				cfg.SMTPPort = n
+			}
+		case "smtp.user":
+			cfg.SMTPUser = v
+		case "smtp.pass":
+			cfg.SMTPPass = v
+		case "smtp.from":
+			cfg.SMTPFrom = v
 		}
 	}
 }

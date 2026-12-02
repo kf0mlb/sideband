@@ -620,6 +620,46 @@
         </div>
       </div>
 
+      <div class="card">
+        <div class="card-header">
+          <h2>Live Contact Center Wallboard</h2>
+          <button type="button" class="btn-secondary" onclick="refreshWallboard()">Refresh</button>
+        </div>
+        <div id="wallboardBox" style="font-size:0.88rem;color:var(--muted)">Loading live queue &amp; agent states...</div>
+        <script>
+          async function refreshWallboard() {
+            try {
+              const r = await fetch('/api/wallboard');
+              if (!r.ok) return;
+              const d = await r.json();
+              const agents = (d.agents || []).map(a => `<span class="badge" style="margin-right:0.35rem">${a.extension}: ${a.status}${a.pause_reason ? ' ('+a.pause_reason+')' : ''}</span>`).join('') || 'All agents available';
+              const wait = (d.waiting_calls || []).map(w => `<div>${w.from_number} in Q${w.queue_number} — ${w.wait_sec}s ${w.sla_alert ? '<strong style="color:#ef4444">[SLA ALERT]</strong>' : ''}</div>`).join('') || 'No callers waiting';
+              const cbs = (d.callbacks || []).length;
+              document.getElementById('wallboardBox').innerHTML =
+                `<div><strong>Agents:</strong> ${agents}</div><div style="margin-top:0.4rem"><strong>Waiting:</strong> ${wait}</div><div style="margin-top:0.4rem"><strong>Pending Callbacks:</strong> ${cbs}</div>`;
+            } catch {}
+          }
+          setInterval(refreshWallboard, 3000);
+        </script>
+      </div>
+
+      <div class="card">
+        <h2>Call Recordings</h2>
+        <table>
+          <thead><tr><th>Time</th><th>From</th><th>To</th><th>Duration</th><th>Playback</th></tr></thead>
+          <tbody>
+            {{range .Recordings}}
+            <tr>
+              <td>{{.CreatedAt.Format "01-02 15:04"}}</td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td><td>{{.DurationSec}}s</td>
+              <td><audio controls preload="none" src="/recordings/audio?id={{.ID}}" style="height:28px"></audio></td>
+            </tr>
+            {{else}}
+            <tr><td colspan="5" style="color:var(--muted)">No call recordings yet (enable Call Recording in Settings)</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
       <div class="grid">
         <div class="card">
           <h2>Audit Logs</h2>
@@ -710,6 +750,11 @@
           <div class="field"><label>S3 Region</label><input name="s3_region" value="{{.Config.S3Region}}" placeholder="nyc3" /></div>
           <div class="field"><label>S3 Access Key</label><input name="s3_access_key" value="{{.Config.S3AccessKey}}" /></div>
           <div class="field"><label>S3 Secret Key (leave blank to keep existing)</label><input name="s3_secret_key" type="password" /></div>
+          <div class="field"><label>SMTP Host (Voicemail-to-Email)</label><input name="smtp_host" value="{{.Config.SMTPHost}}" placeholder="smtp.sendgrid.net" /></div>
+          <div class="field"><label>SMTP Port</label><input name="smtp_port" type="number" value="{{.Config.SMTPPort}}" /></div>
+          <div class="field"><label>SMTP Username</label><input name="smtp_user" value="{{.Config.SMTPUser}}" /></div>
+          <div class="field"><label>SMTP Password (leave blank to keep)</label><input name="smtp_pass" type="password" /></div>
+          <div class="field"><label>SMTP From Address</label><input name="smtp_from" value="{{.Config.SMTPFrom}}" placeholder="pbx@example.com" /></div>
           <div><button class="btn" type="submit">Save Settings to {{.ConfigPath}}</button></div>
         </form>
       </div>

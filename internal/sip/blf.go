@@ -34,20 +34,22 @@ type blfSubscription struct {
 	Version    int
 }
 
-// BLFManager tracks SIP dialog-event subscriptions and sends NOTIFY updates.
+// BLFManager tracks SIP dialog-event and MWI (message-summary) subscriptions and sends NOTIFY updates.
 type BLFManager struct {
 	mu              sync.RWMutex
 	subs            map[string][]*blfSubscription // keyed by watched target (ext or locID:orbit)
+	mwiSubs         map[string][]*blfSubscription // keyed by extension number
 	states          map[string]BLFState
 	client          *sipgo.Client
 	realm           string
 	resolveLocation func(ext string) int64
 }
 
-// NewBLFManager creates a BLF subscription manager.
+// NewBLFManager creates a BLF and MWI subscription manager.
 func NewBLFManager(client *sipgo.Client, realm string, resolveLoc func(string) int64) *BLFManager {
 	return &BLFManager{
 		subs:            make(map[string][]*blfSubscription),
+		mwiSubs:         make(map[string][]*blfSubscription),
 		states:          make(map[string]BLFState),
 		client:          client,
 		realm:           realm,
@@ -55,10 +57,16 @@ func NewBLFManager(client *sipgo.Client, realm string, resolveLoc func(string) i
 	}
 }
 
-// HandleSubscribe processes SIP SUBSCRIBE (Event: dialog) requests from Yealink/SIP phones.
+// HandleSubscribe processes SIP SUBSCRIBE (Event: dialog or Event: message-summary) requests.
 func (b *BLFManager) HandleSubscribe(req *sip.Request, tx sip.ServerTransaction) {
 	ev := req.GetHeader("Event")
-	if ev == nil || !strings.Contains(strings.ToLower(ev.Value()), "dialog") {
+	evVal := ""
+	if ev != nil {
+		evVal = strings.ToLower(ev.Value())
+	}
+	isMWI := strings.Contains(evVal, "message-summary")
+	isDialog := strings.Contains(evVal, "dialog")
+	if !isMWI && !isDialog {
 		_ = tx.Respond(sip.NewResponseFromRequest(req, 489, "Bad Event", nil))
 		return
 	}
@@ -127,6 +135,18 @@ func (b *BLFManager) HandleSubscribe(req *sip.Request, tx sip.ServerTransaction)
 	}
 
 	b.mu.Lock()
+	if isMWI {
+		if expires == 0 {
+			delete(b.mwiSubs, target)
+		} else {
+			b.mwiSubs[target] = append(b.mwiSubs[target], sub)
+		}
+		b.mu.Unlock()
+		if expires > 0 {
+			go b.sendMWINotify(sub, 0, 0)
+		}
+		return
+	}
 	if expires == 0 {
 		b.removeSubLocked(target, callID)
 	} else {
@@ -141,6 +161,42 @@ func (b *BLFManager) HandleSubscribe(req *sip.Request, tx sip.ServerTransaction)
 	if expires > 0 {
 		go b.sendNotify(sub, state)
 	}
+}
+
+// PublishMWI sends SIP NOTIFY (Event: message-summary) to light/clear hardware phone voicemail lamps.
+func (b *BLFManager) PublishMWI(ext string, unheard, heard int) {
+	b.mu.RLock()
+	list := append([]*blfSubscription(nil), b.mwiSubs[ext]...)
+	b.mu.RUnlock()
+	for _, sub := range list {
+		go b.sendMWINotify(sub, unheard, heard)
+	}
+}
+
+func (b *BLFManager) sendMWINotify(sub *blfSubscription, unheard, heard int) {
+	if b.client == nil {
+		return
+	}
+	waiting := "no"
+	if unheard > 0 {
+		waiting = "yes"
+	}
+	body := fmt.Sprintf("Messages-Waiting: %s\r\nMessage-Account: sip:%s@%s\r\nVoice-Message: %d/%d (0/0)\r\n",
+		waiting, sub.Target, b.realm, unheard, heard)
+
+	req := sip.NewRequest(sip.NOTIFY, sub.WatcherURI)
+	req.AppendHeader(sip.NewHeader("Event", "message-summary"))
+	req.AppendHeader(sip.NewHeader("Subscription-State", "active"))
+	req.AppendHeader(sip.NewHeader("Content-Type", "application/simple-message-summary"))
+	if sub.CallID != "" {
+		cid := sip.CallIDHeader(sub.CallID)
+		req.AppendHeader(&cid)
+	}
+	req.SetBody([]byte(body))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = b.client.Do(ctx, req)
 }
 
 // PublishState updates a target's BLF state and notifies all active watchers.

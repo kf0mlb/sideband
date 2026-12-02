@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sideband/internal/media"
+	"sideband/internal/notify"
 	"sideband/internal/store"
 )
 
@@ -168,6 +169,21 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 		return err
 	}
 
+	s.tracker.enterQueue(call.ID, q.Number, fromNum)
+	defer s.tracker.leaveQueue(call.ID)
+
+	// Listen for DTMF '1' so callers can opt into an automated queue callback.
+	callbackCh := make(chan struct{}, 1)
+	call.Relay.SetLegAPacketHook(func(pkt []byte) {
+		if d, end, ok := media.ParseRFC2833DTMF(pkt); ok && end && d == "1" {
+			select {
+			case callbackCh <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer call.Relay.SetLegAPacketHook(nil)
+
 	moh := s.loadPromptOrTone(q.MOHPromptID, 392.0, 800)
 	mohCtx, mohCancel := context.WithCancel(ctx)
 	go call.Relay.PlayPCMU(mohCtx, moh, true)
@@ -182,9 +198,26 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 
 	idx := 0
 	for len(agents) > 0 && time.Now().Before(deadline) && ctx.Err() == nil {
+		select {
+		case <-callbackCh:
+			mohCancel()
+			s.tracker.addCallback(q.Number, fromNum)
+			beep := media.GenerateBeepPCMU(880, 300)
+			bCtx, bCancel := context.WithTimeout(ctx, 400*time.Millisecond)
+			call.Relay.PlayPCMU(bCtx, beep, false)
+			bCancel()
+			return nil
+		default:
+		}
+
 		agent := agents[idx%len(agents)]
 		idx++
+		if !s.tracker.IsAgentAvailable(agent) {
+			time.Sleep(1 * time.Second)
+			continue
+		}
 
+		s.tracker.SetAgentState(agent, AgentOnCall, "")
 		attemptCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		err := s.ringExtension(attemptCtx, call, fromNum, agent, legALocalPort)
 		cancel()
@@ -192,7 +225,12 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 			mohCancel()
 			return nil
 		}
+		s.tracker.SetAgentState(agent, AgentAvailable, "")
 		select {
+		case <-callbackCh:
+			mohCancel()
+			s.tracker.addCallback(q.Number, fromNum)
+			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(2 * time.Second):
@@ -261,6 +299,44 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 				DurationSec: dur,
 			})
 			log.Printf("voicemail: saved %ds message for box %d from %s", dur, boxID, fromNum)
+			if box, bErr := s.store.GetVoicemailBox(boxID); bErr == nil {
+				// Send SMTP email with WAV attachment if configured.
+				if box.EmailTo != "" {
+					smtpCfg := notify.SMTPConfig{
+						Host: s.cfg.SMTPHost,
+						Port: s.cfg.SMTPPort,
+						User: s.cfg.SMTPUser,
+						Pass: s.cfg.SMTPPass,
+						From: s.cfg.SMTPFrom,
+					}
+					subj := fmt.Sprintf("New Voicemail from %s", fromNum)
+					body := fmt.Sprintf("You received a %ds voicemail in %s from %s.", dur, box.Name, fromNum)
+					go func() {
+						if err := notify.SendVoicemailEmail(smtpCfg, box.EmailTo, subj, body, filePath); err != nil {
+							log.Printf("voicemail: smtp send failed: %v", err)
+						}
+					}()
+				}
+				// Update MWI lamps for any extensions using this voicemail box.
+				if s.blf != nil {
+					msgs, _ := s.store.ListVoicemailMessages(boxID)
+					unheard, heard := 0, 0
+					for _, m := range msgs {
+						if m.Heard {
+							heard++
+						} else {
+							unheard++
+						}
+					}
+					if exts, eErr := s.store.ListExtensions(); eErr == nil {
+						for _, e := range exts {
+							if e.VoicemailBoxID != nil && *e.VoicemailBoxID == boxID {
+								s.blf.PublishMWI(e.Number, unheard, heard)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	return nil

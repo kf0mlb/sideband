@@ -12,6 +12,7 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"sideband/internal/dialplan"
 	"sideband/internal/media"
 	"sideband/internal/security"
+	"sideband/internal/storage"
 	"sideband/internal/store"
 	"sideband/internal/webrtc"
 )
@@ -42,6 +44,7 @@ type ActiveCall struct {
 	AnsweredAt   *time.Time
 
 	Relay       *media.RelaySession
+	Recorder    *media.CallRecorder
 	LegAServer  *sipgo.DialogServerSession
 	LegBClient  *sipgo.DialogClientSession
 	LegAWebRTC  string // extension if Leg A is WebRTC
@@ -72,6 +75,8 @@ type Server struct {
 	pool      *media.PortPool
 	hub       *webrtc.Hub
 	blf       *BLFManager
+	tracker   *AgentTracker
+	s3        *storage.S3Client
 
 	ua       *sipgo.UserAgent
 	srv      *sipgo.Server
@@ -83,6 +88,7 @@ type Server struct {
 	dialogToCall map[string]*ActiveCall
 	conferences  map[string]*media.ConferenceRoom
 	parkedCalls  map[string]*ParkedCall
+	hotdesks     map[string]string // hostExt -> userExt
 	tlsOverride  *tls.Config
 }
 
@@ -123,6 +129,14 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 		},
 	}
 
+	s3 := storage.NewS3Client(storage.S3Config{
+		Endpoint:  cfg.S3Endpoint,
+		Bucket:    cfg.S3Bucket,
+		Region:    cfg.S3Region,
+		AccessKey: cfg.S3AccessKey,
+		SecretKey: cfg.S3SecretKey,
+	})
+
 	s := &Server{
 		cfg:          cfg,
 		store:        st,
@@ -130,6 +144,8 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 		limiter:      NewAuthRateLimiter(cfg.AuthRateLimitPerMin),
 		pool:         pool,
 		hub:          hub,
+		tracker:      NewAgentTracker(),
+		s3:           s3,
 		ua:           ua,
 		srv:          srv,
 		client:       client,
@@ -138,6 +154,7 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 		dialogToCall: make(map[string]*ActiveCall),
 		conferences:  make(map[string]*media.ConferenceRoom),
 		parkedCalls:  make(map[string]*ParkedCall),
+		hotdesks:     make(map[string]string),
 	}
 	s.blf = NewBLFManager(client, cfg.SIPRealm, func(extNum string) int64 {
 		if ext, err := st.GetExtensionByNumber(extNum); err == nil && ext.LocationID != nil {
@@ -153,6 +170,22 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 // Registrar returns the in-memory registration table.
 func (s *Server) Registrar() *Registrar {
 	return s.registrar
+}
+
+// Tracker returns the live agent state & wallboard tracker.
+func (s *Server) Tracker() *AgentTracker {
+	return s.tracker
+}
+
+// Wallboard returns a live snapshot of agent states, waiting calls, callbacks, and hotdesks.
+func (s *Server) Wallboard() WallboardSnapshot {
+	s.mu.RLock()
+	hd := make(map[string]string, len(s.hotdesks))
+	for k, v := range s.hotdesks {
+		hd[k] = v
+	}
+	s.mu.RUnlock()
+	return s.tracker.Snapshot(hd)
 }
 
 // ActiveCallsSnapshot returns currently active calls for the Admin UI.
@@ -175,6 +208,7 @@ func (s *Server) ActiveCallsSnapshot() []ActiveCallSummary {
 
 // ListenAndServe starts SIP listeners on UDP, TCP, and optional TLS.
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	go s.processQueueCallbacksLoop(ctx)
 	errCh := make(chan error, 3)
 
 	if s.cfg.SIPUDPAddr != "" {
@@ -534,7 +568,22 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 }
 
 func (s *Server) ringExtension(ctx context.Context, call *ActiveCall, fromNum, targetExt string, legALocalPort int) error {
-	bindings := s.registrar.Lookup(targetExt)
+	return s.ringExtensionWithHeaders(ctx, call, fromNum, targetExt, legALocalPort)
+}
+
+func (s *Server) ringExtensionWithHeaders(ctx context.Context, call *ActiveCall, fromNum, targetExt string, legALocalPort int, extraHeaders ...sip.Header) error {
+	// Resolve hot-desking: if targetExt is logged into a host desk phone, ring the host phone's contacts.
+	dialExt := targetExt
+	s.mu.RLock()
+	for hostExt, userExt := range s.hotdesks {
+		if userExt == targetExt {
+			dialExt = hostExt
+			break
+		}
+	}
+	s.mu.RUnlock()
+
+	bindings := s.registrar.Lookup(dialExt)
 	hasWebRTC := s.hub != nil && s.hub.IsConnected(targetExt)
 
 	if len(bindings) == 0 && !hasWebRTC {
@@ -584,7 +633,8 @@ func (s *Server) ringExtension(ctx context.Context, call *ActiveCall, fromNum, t
 				DisplayName: fromNum,
 				Address:     sip.Uri{User: fromNum, Host: s.advertiseIP()},
 			}
-			sess, err := s.dialogUA.Invite(forkCtx, recipient, sdp, &fromHdr)
+			hdrs := append([]sip.Header{&fromHdr}, extraHeaders...)
+			sess, err := s.dialogUA.Invite(forkCtx, recipient, sdp, hdrs...)
 			if err != nil {
 				resCh <- legResult{err: err}
 				return
@@ -886,6 +936,92 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 		if pcmu, err := media.LoadWAVAsPCMU(msgs[0].FilePath); err == nil {
 			call.Relay.PlayPCMU(ctx, pcmu, false)
 		}
+		_ = s.store.MarkVoicemailHeard(*ext.VoicemailBoxID)
+		if s.blf != nil {
+			s.blf.PublishMWI(fromNum, 0, len(msgs))
+		}
+		return true, nil
+
+	case strings.HasPrefix(code, "*77") && len(code) == 7:
+		// Hot Desk Login: *77<4-digit user ext>
+		targetUser := code[3:]
+		if _, err := s.store.GetExtensionByNumber(targetUser); err != nil {
+			return true, fmt.Errorf("unknown hot-desk extension %s", targetUser)
+		}
+		s.mu.Lock()
+		s.hotdesks[fromNum] = targetUser
+		s.mu.Unlock()
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+			return true, err
+		}
+		beep := media.GenerateBeepPCMU(880, 300)
+		call.Relay.PlayPCMU(ctx, beep, false)
+		return true, nil
+
+	case code == "*78":
+		// Hot Desk Logout
+		s.mu.Lock()
+		delete(s.hotdesks, fromNum)
+		s.mu.Unlock()
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+			return true, err
+		}
+		beep := media.GenerateBeepPCMU(440, 300)
+		call.Relay.PlayPCMU(ctx, beep, false)
+		return true, nil
+
+	case strings.HasPrefix(code, "*90") && len(code) == 7:
+		// Intercom (auto-answer on target Yealink/SIP phone)
+		targetExt := code[3:]
+		return true, s.ringExtensionWithHeaders(ctx, call, fromNum, targetExt, legALocalPort,
+			sip.NewHeader("Call-Info", fmt.Sprintf("<sip:%s>;answer-after=0", s.advertiseIP())),
+			sip.NewHeader("Alert-Info", "Auto Answer"),
+		)
+
+	case strings.HasPrefix(code, "*91") && len(code) > 3:
+		// Paging Group (auto-answer to all members of Ring Group)
+		rgNum := code[3:]
+		rg, err := s.store.GetRingGroupByNumber(rgNum)
+		if err != nil {
+			return true, err
+		}
+		for _, m := range splitCSV(rg.Members) {
+			if m == fromNum {
+				continue
+			}
+			go func(ext string) {
+				_ = s.ringExtensionWithHeaders(ctx, call, fromNum, ext, legALocalPort,
+					sip.NewHeader("Call-Info", fmt.Sprintf("<sip:%s>;answer-after=0", s.advertiseIP())),
+					sip.NewHeader("Alert-Info", "Auto Answer"),
+				)
+			}(m)
+		}
+		return true, nil
+
+	case code == "*45":
+		// Toggle Queue Agent Login/Logout
+		if s.tracker.IsAgentAvailable(fromNum) {
+			s.tracker.SetAgentState(fromNum, AgentLoggedOut, "")
+		} else {
+			s.tracker.SetAgentState(fromNum, AgentAvailable, "")
+		}
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+			return true, err
+		}
+		call.Relay.PlayPCMU(ctx, media.GenerateBeepPCMU(660, 250), false)
+		return true, nil
+
+	case code == "*46":
+		// Toggle Queue Agent Pause
+		if s.tracker.IsAgentAvailable(fromNum) {
+			s.tracker.SetAgentState(fromNum, AgentPaused, "break")
+		} else {
+			s.tracker.SetAgentState(fromNum, AgentAvailable, "")
+		}
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+			return true, err
+		}
+		call.Relay.PlayPCMU(ctx, media.GenerateBeepPCMU(520, 250), false)
 		return true, nil
 
 	case strings.HasPrefix(code, "*70") && len(code) == 4:
@@ -912,6 +1048,12 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 }
 
 func (s *Server) trackCall(call *ActiveCall, dialogID string) {
+	if s.cfg.RecordCalls && call.Relay != nil {
+		rec := media.NewCallRecorder()
+		call.Recorder = rec
+		call.Relay.SetLegAPacketHook(rec.PushLegA)
+		call.Relay.SetLegBPacketHook(rec.PushLegB)
+	}
 	s.mu.Lock()
 	s.activeCalls[call.ID] = call
 	if dialogID != "" {
@@ -948,6 +1090,30 @@ func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
 	}
 	if call.Relay != nil {
 		call.Relay.Close()
+	}
+	if call.Recorder != nil && call.AnsweredAt != nil {
+		recPath := filepath.Join("recordings", call.ID+".wav")
+		go func(r *media.CallRecorder, cID, from, to, path string) {
+			dur, err := r.SaveWAV(path)
+			if err != nil || dur == 0 {
+				return
+			}
+			s3Key := ""
+			if s.s3 != nil && s.cfg.S3Bucket != "" && s.cfg.S3Endpoint != "" {
+				key := "recordings/" + filepath.Base(path)
+				if upErr := s.s3.PutFile(context.Background(), key, path, "audio/wav"); upErr == nil {
+					s3Key = key
+				}
+			}
+			_ = s.store.InsertCallRecording(store.CallRecording{
+				CallID:      cID,
+				FromNumber:  from,
+				ToNumber:    to,
+				FilePath:    path,
+				S3Key:       s3Key,
+				DurationSec: dur,
+			})
+		}(call.Recorder, call.ID, call.FromNumber, call.ToNumber, recPath)
 	}
 	if s.blf != nil {
 		s.blf.PublishState(call.FromNumber, BLFIdle)

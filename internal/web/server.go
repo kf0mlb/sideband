@@ -122,6 +122,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/status", s.handleAPIStatus)
 	mux.HandleFunc("/api/parked", s.handleAPIParked)
 	mux.HandleFunc("/api/parked/pickup", s.handleAPIParkedPickup)
+	mux.HandleFunc("/api/wallboard", s.requirePerm(security.PermViewReports, s.handleAPIWallboard))
+	mux.HandleFunc("/api/agents/state", s.requirePerm(security.PermCallOps, s.handleAPISetAgentState))
+	mux.HandleFunc("/recordings/audio", s.requirePerm(security.PermViewReports, s.handleRecordingAudio))
 
 	return s.adminIPMiddleware(mux)
 }
@@ -701,6 +704,15 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if sec := strings.TrimSpace(r.FormValue("s3_secret_key")); sec != "" {
 		s.cfg.S3SecretKey = sec
 	}
+	s.cfg.SMTPHost = strings.TrimSpace(r.FormValue("smtp_host"))
+	if p, err := strconv.Atoi(r.FormValue("smtp_port")); err == nil && p > 0 {
+		s.cfg.SMTPPort = p
+	}
+	s.cfg.SMTPUser = strings.TrimSpace(r.FormValue("smtp_user"))
+	if sp := strings.TrimSpace(r.FormValue("smtp_pass")); sp != "" {
+		s.cfg.SMTPPass = sp
+	}
+	s.cfg.SMTPFrom = strings.TrimSpace(r.FormValue("smtp_from"))
 
 	if err := config.Save(s.cfgPath, s.cfg); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -715,6 +727,40 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	})
 	s.store.InsertAuditLog("admin", "save_settings", s.cfgPath, "updated sideband.toml")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleAPIWallboard(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.sip.Wallboard())
+}
+
+func (s *Server) handleAPISetAgentState(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ext := r.FormValue("extension")
+	status := sip.AgentStatus(r.FormValue("status"))
+	reason := r.FormValue("reason")
+	s.sip.Tracker().SetAgentState(ext, status, reason)
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) handleRecordingAudio(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+	recs, err := s.store.ListCallRecordings(100)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	for _, rec := range recs {
+		if rec.ID == id && rec.FilePath != "" {
+			w.Header().Set("Content-Type", "audio/wav")
+			http.ServeFile(w, r, rec.FilePath)
+			return
+		}
+	}
+	http.NotFound(w, r)
 }
 
 func (s *Server) handleRunRetention(w http.ResponseWriter, r *http.Request) {

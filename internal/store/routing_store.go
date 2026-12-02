@@ -277,6 +277,23 @@ func (s *Store) InsertVoicemailMessage(m VoicemailMessage) (int64, error) {
 	return res.LastInsertId()
 }
 
+// GetVoicemailBox fetches a standalone or personal voicemail box by ID.
+func (s *Store) GetVoicemailBox(id int64) (*VoicemailBox, error) {
+	var v VoicemailBox
+	err := s.db.QueryRow(`SELECT id, name, pin, email_to, greeting_path, created_at FROM voicemail_boxes WHERE id = ?`, id).
+		Scan(&v.ID, &v.Name, &v.PIN, &v.EmailTo, &v.GreetingPath, &v.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// MarkVoicemailHeard marks all messages in a box as heard.
+func (s *Store) MarkVoicemailHeard(boxID int64) error {
+	_, err := s.db.Exec(`UPDATE voicemail_messages SET heard = 1 WHERE box_id = ?`, boxID)
+	return err
+}
+
 // ListVoicemailMessages returns messages for a standalone voicemail box.
 func (s *Store) ListVoicemailMessages(boxID int64) ([]VoicemailMessage, error) {
 	rows, err := s.db.Query(`SELECT id, box_id, from_number, file_path, duration_sec, heard, created_at FROM voicemail_messages WHERE box_id = ? ORDER BY created_at DESC`, boxID)
