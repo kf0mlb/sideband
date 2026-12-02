@@ -67,7 +67,7 @@
 </head>
 <body x-data="{
   tab: '{{.DefaultTab}}',
-  callTab: 'ring_groups',
+  callTab: '{{if .Can.ManageTrunks}}trunks{{else}}ring_groups{{end}}',
   reportsTab: 'stats',
   settingsTab: 'network',
   modal: null,
@@ -161,13 +161,15 @@
     <div class="page-sidebar-title" x-text="tab==='routing' ? 'Call Handling' : (tab==='reports' ? 'Reports' : 'Settings')"></div>
 
     <nav class="page-nav" x-show="tab==='routing'">
-      <button :class="{active: callTab==='ring_groups'}" @click="callTab='ring_groups'">Ring Groups ({{len .RingGroups}})</button>
-      <button :class="{active: callTab==='ivr'}" @click="callTab='ivr'">Digital Receptionist / IVR ({{len .IVRs}})</button>
-      <button :class="{active: callTab==='queues'}" @click="callTab='queues'">Call Queues ({{len .CallQueues}})</button>
-      <button :class="{active: callTab==='conferences'}" @click="callTab='conferences'">Conference Rooms ({{len .ConferenceRooms}})</button>
       {{if .Can.ManageTrunks}}
       <button :class="{active: callTab==='trunks'}" @click="callTab='trunks'">SIP Trunks ({{len .Trunks}})</button>
       <button :class="{active: callTab==='outbound'}" @click="callTab='outbound'">Outbound Routes ({{len .OutboundRoutes}})</button>
+      {{end}}
+      <button :class="{active: callTab==='ring_groups'}" @click="callTab='ring_groups'">Ring Groups ({{len .RingGroups}})</button>
+      <button :class="{active: callTab==='ivr'}" @click="callTab='ivr'">Digital Receptionist ({{len .IVRs}})</button>
+      <button :class="{active: callTab==='queues'}" @click="callTab='queues'">Call Queues ({{len .CallQueues}})</button>
+      <button :class="{active: callTab==='conferences'}" @click="callTab='conferences'">Conference Rooms ({{len .ConferenceRooms}})</button>
+      {{if .Can.ManageTrunks}}
       <button :class="{active: callTab==='inbound_rules'}" @click="callTab='inbound_rules'">Inbound Rules &amp; Filtering</button>
       {{end}}
     </nav>
@@ -308,8 +310,8 @@
 
       <div class="card" x-show="callTab==='ivr'">
         <div class="card-header">
-          <h2>Digital Receptionist (IVR)</h2>
-          <button class="btn" @click="modal='new-ivr'">+ New IVR</button>
+          <h2>Digital Receptionist</h2>
+          <button class="btn" @click="modal='new-ivr'">+ New Digital Receptionist</button>
         </div>
         <table>
           <thead><tr><th>Number</th><th>Name</th><th>Timeout</th><th>Actions</th></tr></thead>
