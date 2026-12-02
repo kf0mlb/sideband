@@ -35,9 +35,9 @@
 * [x] **Company Phone Books** (Yealink XML/remote directory `/directory/yealink.xml` + `/api/phonebook`)
 
 ## Milestone 4: Hardening, Access Control & Certificates
-* [ ] Automated **ACME / Let's Encrypt** certificates for SIPS (TLS) & WSS (WebRTC)
-* [ ] **IP Blacklist / Whitelist** & **SIP anti-hacking protections** (scanner detection, auto-ban)
-* [ ] **Admin Console IP restriction**
+* [x] Automated **ACME / Let's Encrypt** certificates for SIPS (TLS) & WSS (WebRTC)
+* [x] **IP Blacklist / Whitelist** & **SIP anti-hacking protections** (scanner detection, auto-ban)
+* [x] **Admin Console IP restriction**
 
 ## Milestone 5: Recording, S3 Storage, Reporting & Operations
 * [ ] **S3-Compatible Storage (DigitalOcean Spaces / Cloudflare R2):**

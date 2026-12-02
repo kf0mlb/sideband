@@ -75,6 +75,9 @@
       <button :class="{active: tab==='provisioning'}" @click="tab='provisioning'">
         <span>Provisioning &amp; Directory</span>
       </button>
+      <button :class="{active: tab==='security'}" @click="tab='security'">
+        <span>Security &amp; TLS</span>
+      </button>
       <button :class="{active: tab==='org'}" @click="tab='org'">
         <span>Locations, Depts &amp; VM</span>
       </button>
@@ -474,6 +477,41 @@
       </div>
     </section>
 
+    <!-- SECURITY & TLS -->
+    <section x-show="tab==='security'" style="display:none">
+      <div class="card">
+        <div class="card-header">
+          <h2>IP Access Control (SIP Firewall &amp; Admin Console Restriction)</h2>
+          <button class="btn" @click="modal='new-ip-rule'">+ New IP Rule</button>
+        </div>
+        <table>
+          <thead><tr><th>IP / CIDR</th><th>Action</th><th>Description</th><th></th></tr></thead>
+          <tbody>
+            {{range .IPRules}}
+            <tr>
+              <td><code>{{.CIDR}}</code></td><td><code>{{.Action}}</code></td><td>{{.Description}}</td>
+              <td>
+                <form method="POST" action="/security/ip/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Del</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="4" style="color:var(--muted)">No IP rules configured (Admin Console open; SIP rate-limiter &amp; scanner blocker active)</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>ACME / Let's Encrypt &amp; SIP Anti-Hacking</h2>
+        <p style="color:var(--muted);font-size:0.9rem;margin:0">
+          Set <code>SIDEBAND_ACME_DOMAIN</code> and <code>SIDEBAND_ACME_EMAIL</code> to automatically provision Let's Encrypt TLS certificates for both HTTPS/WSS and SIP-TLS (:5061).
+          Built-in SIP scanner detection (<code>friendly-scanner</code>, <code>sipvicious</code>, etc.) and failed-auth IP rate limiting are always active.
+        </p>
+      </div>
+    </section>
+
     <!-- LOCATIONS, DEPTS & VOICEMAIL -->
     <section x-show="tab==='org'" style="display:none">
       <div class="grid">
@@ -777,6 +815,22 @@
         <div class="field"><label>Extension (optional)</label><input name="extension" /></div>
         <div class="field"><label>Email</label><input name="email" type="email" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Add Contact</button></div>
+      </form>
+    </div>
+    <!-- New IP Rule -->
+    <div class="modal" x-show="modal === 'new-ip-rule'">
+      <div class="modal-header"><h3>New IP / CIDR Security Rule</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/security/ip/create">
+        <div class="field"><label>IP or CIDR</label><input name="cidr" placeholder="203.0.113.0/24 or 192.168.1.50" required /></div>
+        <div class="field"><label>Action</label>
+          <select name="action">
+            <option value="block">block (Deny SIP)</option>
+            <option value="allow">allow (Whitelist SIP)</option>
+            <option value="admin_allow">admin_allow (Restrict Admin Console to this IP/CIDR)</option>
+          </select>
+        </div>
+        <div class="field"><label>Description</label><input name="description" placeholder="Office WAN / Scanner subnet" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save IP Rule</button></div>
       </form>
     </div>
   </div>

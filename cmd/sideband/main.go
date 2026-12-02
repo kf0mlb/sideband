@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/crypto/acme/autocert"
+
 	"sideband/internal/config"
 	"sideband/internal/media"
 	"sideband/internal/sip"
@@ -72,19 +74,44 @@ func main() {
 		log.Fatalf("init web server: %v", err)
 	}
 
+	var acmeMgr *autocert.Manager
+	if cfg.ACMEDomain != "" {
+		acmeMgr = &autocert.Manager{
+			Prompt:     autocert.AcceptTOS,
+			HostPolicy: autocert.HostWhitelist(cfg.ACMEDomain),
+			Cache:      autocert.DirCache(cfg.ACMECacheDir),
+			Email:      cfg.ACMEEmail,
+		}
+		sipSrv.SetTLSConfig(acmeMgr.TLSConfig())
+		go func() {
+			log.Printf("acme: listening HTTP-01 challenge on :80 for %s", cfg.ACMEDomain)
+			_ = http.ListenAndServe(":80", acmeMgr.HTTPHandler(nil))
+		}()
+	}
+
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           webSrv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+	}
+	if acmeMgr != nil {
+		httpServer.TLSConfig = acmeMgr.TLSConfig()
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	go func() {
-		log.Printf("web: Admin Console at http://localhost%s  |  Softphone at http://localhost%s/phone", cfg.HTTPAddr, cfg.HTTPAddr)
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("http server: %v", err)
+		if acmeMgr != nil {
+			log.Printf("web: HTTPS Admin Console at https://%s%s", cfg.ACMEDomain, cfg.HTTPAddr)
+			if err := httpServer.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("https server: %v", err)
+			}
+		} else {
+			log.Printf("web: Admin Console at http://localhost%s  |  Softphone at http://localhost%s/phone", cfg.HTTPAddr, cfg.HTTPAddr)
+			if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("http server: %v", err)
+			}
 		}
 	}()
 

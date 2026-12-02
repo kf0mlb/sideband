@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"sideband/internal/provisioning"
+	"sideband/internal/security"
 	"sideband/internal/sip"
 	"sideband/internal/store"
 	"sideband/internal/webrtc"
@@ -81,13 +82,35 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/templates/email/create", s.handleCreateEmailTemplate)
 	mux.HandleFunc("/phonebook/create", s.handleCreatePhoneBookEntry)
 	mux.HandleFunc("/phonebook/delete", s.handleDeletePhoneBookEntry)
+	mux.HandleFunc("/security/ip/create", s.handleCreateIPRule)
+	mux.HandleFunc("/security/ip/delete", s.handleDeleteIPRule)
 
 	// JSON status endpoints
 	mux.HandleFunc("/api/status", s.handleAPIStatus)
 	mux.HandleFunc("/api/parked", s.handleAPIParked)
 	mux.HandleFunc("/api/parked/pickup", s.handleAPIParkedPickup)
 
-	return mux
+	return s.adminIPMiddleware(mux)
+}
+
+func (s *Server) adminIPMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		// Softphone, WebRTC WS, provisioning, and phonebook endpoints remain reachable by remote endpoints.
+		if p == "/phone" || p == "/ws/phone" || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" || p == "/api/parked" || p == "/api/parked/pickup" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		clientIP := r.RemoteAddr
+		if h, _, err := net.SplitHostPort(clientIP); err == nil {
+			clientIP = h
+		}
+		if rules, err := s.store.ListIPRules(); err == nil && !security.IsAdminAllowed(clientIP, rules) {
+			http.Error(w, "Admin Console access restricted by IP", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +136,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	phoneTemplates, _ := s.store.ListPhoneTemplates()
 	emailTemplates, _ := s.store.ListEmailTemplates()
 	phoneBook, _ := s.store.ListPhoneBookEntries()
+	ipRules, _ := s.store.ListIPRules()
 	cdrs, _ := s.store.ListRecentCDRs(25)
 
 	data := map[string]any{
@@ -134,6 +158,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"PhoneTemplates":   phoneTemplates,
 		"EmailTemplates":   emailTemplates,
 		"PhoneBook":        phoneBook,
+		"IPRules":          ipRules,
 		"TrunkPresets":     provisioning.BuiltinTrunkPresets(),
 		"CDRs":             cdrs,
 		"Registrations":  s.sip.Registrar().AllBindings(),
@@ -469,6 +494,29 @@ func (s *Server) handleDeletePhoneBookEntry(w http.ResponseWriter, r *http.Reque
 	if r.Method == http.MethodPost {
 		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
 			_ = s.store.DeletePhoneBookEntry(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateIPRule(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if _, err := s.store.CreateIPRule(security.IPRule{
+			CIDR:        r.FormValue("cidr"),
+			Action:      r.FormValue("action"),
+			Description: r.FormValue("description"),
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteIPRule(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteIPRule(id)
 		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)

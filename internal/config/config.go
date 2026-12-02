@@ -13,8 +13,11 @@ type Config struct {
 	SIPTCPAddr string `json:"sip_tcp_addr"`
 	SIPTLSAddr string `json:"sip_tls_addr"`
 
-	TLSCertFile string `json:"tls_cert_file"`
-	TLSKeyFile  string `json:"tls_key_file"`
+	TLSCertFile  string `json:"tls_cert_file"`
+	TLSKeyFile   string `json:"tls_key_file"`
+	ACMEDomain   string `json:"acme_domain"`
+	ACMEEmail    string `json:"acme_email"`
+	ACMECacheDir string `json:"acme_cache_dir"`
 
 	// ExternalIP is advertised in SIP Contact/Via and SDP c= when behind NAT.
 	// Leave empty to use STUN discovery (if STUNServer is set) or the local interface IP.
@@ -55,6 +58,7 @@ func Default() Config {
 		TURNUser:            "sideband",
 		TURNPass:            "sideband-turn-dev",
 		DBPath:              "sideband.db",
+		ACMECacheDir:        "certs",
 		AuthRateLimitPerMin: 30,
 	}
 }
@@ -79,6 +83,9 @@ func Load(path string) (Config, error) {
 	applyEnv(&cfg.SIPTLSAddr, "SIDEBAND_SIP_TLS_ADDR")
 	applyEnv(&cfg.TLSCertFile, "SIDEBAND_TLS_CERT")
 	applyEnv(&cfg.TLSKeyFile, "SIDEBAND_TLS_KEY")
+	applyEnv(&cfg.ACMEDomain, "SIDEBAND_ACME_DOMAIN")
+	applyEnv(&cfg.ACMEEmail, "SIDEBAND_ACME_EMAIL")
+	applyEnv(&cfg.ACMECacheDir, "SIDEBAND_ACME_CACHE")
 	applyEnv(&cfg.ExternalIP, "SIDEBAND_EXTERNAL_IP")
 	applyEnv(&cfg.STUNServer, "SIDEBAND_STUN_SERVER")
 	applyEnv(&cfg.SIPRealm, "SIDEBAND_SIP_REALM")

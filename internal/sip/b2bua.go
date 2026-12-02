@@ -24,6 +24,7 @@ import (
 	"sideband/internal/config"
 	"sideband/internal/dialplan"
 	"sideband/internal/media"
+	"sideband/internal/security"
 	"sideband/internal/store"
 	"sideband/internal/webrtc"
 )
@@ -82,6 +83,12 @@ type Server struct {
 	dialogToCall map[string]*ActiveCall
 	conferences  map[string]*media.ConferenceRoom
 	parkedCalls  map[string]*ParkedCall
+	tlsOverride  *tls.Config
+}
+
+// SetTLSConfig overrides the SIP TLS certificate config (e.g., with ACME autocert).
+func (s *Server) SetTLSConfig(cfg *tls.Config) {
+	s.tlsOverride = cfg
 }
 
 // NewServer creates and wires the SIP Server and B2BUA.
@@ -225,10 +232,28 @@ func (s *Server) registerHandlers() {
 	s.srv.OnSubscribe(s.blf.HandleSubscribe)
 }
 
-func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
+func (s *Server) checkSIPSecurity(req *sip.Request, tx sip.ServerTransaction) (string, bool) {
 	srcIP := sourceIP(req.Source())
 	if s.limiter.IsBlocked(srcIP) {
 		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Rate Limited", nil))
+		return srcIP, false
+	}
+	if ua := req.GetHeader("User-Agent"); ua != nil && security.IsKnownScannerUA(ua.Value()) {
+		log.Printf("sip: blocked known scanner UA %q from %s", ua.Value(), srcIP)
+		s.limiter.RecordFailure(srcIP)
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Forbidden", nil))
+		return srcIP, false
+	}
+	if rules, err := s.store.ListIPRules(); err == nil && !security.IsSIPAllowed(srcIP, rules) {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "IP Blocked", nil))
+		return srcIP, false
+	}
+	return srcIP, true
+}
+
+func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
+	srcIP, ok := s.checkSIPSecurity(req, tx)
+	if !ok {
 		return
 	}
 
@@ -306,9 +331,8 @@ func (s *Server) sendChallenge(req *sip.Request, tx sip.ServerTransaction, code 
 }
 
 func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
-	srcIP := sourceIP(req.Source())
-	if s.limiter.IsBlocked(srcIP) {
-		_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Rate Limited", nil))
+	srcIP, ok := s.checkSIPSecurity(req, tx)
+	if !ok {
 		return
 	}
 
@@ -1034,6 +1058,9 @@ func (s *Server) advertiseIP() string {
 }
 
 func (s *Server) loadOrGenerateTLS() (*tls.Config, error) {
+	if s.tlsOverride != nil {
+		return s.tlsOverride, nil
+	}
 	if s.cfg.TLSCertFile != "" && s.cfg.TLSKeyFile != "" {
 		cert, err := tls.LoadX509KeyPair(s.cfg.TLSCertFile, s.cfg.TLSKeyFile)
 		if err != nil {
