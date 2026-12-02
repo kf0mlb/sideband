@@ -410,3 +410,100 @@ func (h *Hub) cleanupClient(c *clientConn) {
 
 // Ensure json import is used for future extensions.
 var _ = json.Marshal
+
+// HandleVoipTestWS runs an interactive WebSocket + WebRTC RTP echo diagnostic session
+// so users can verify signaling, mic permissions, STUN/TURN ICE, and two-way audio.
+func (h *Hub) HandleVoipTestWS(w http.ResponseWriter, r *http.Request) {
+	ws, err := h.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+
+	var wsMu sync.Mutex
+	sendJSON := func(v any) {
+		wsMu.Lock()
+		defer wsMu.Unlock()
+		_ = ws.WriteJSON(v)
+	}
+
+	var pc *webrtc.PeerConnection
+	defer func() {
+		if pc != nil {
+			_ = pc.Close()
+		}
+	}()
+
+	for {
+		var msg SignalMessage
+		if err := ws.ReadJSON(&msg); err != nil {
+			return
+		}
+		switch msg.Type {
+		case "ping":
+			sendJSON(SignalMessage{Type: "pong"})
+		case "ice_candidate":
+			if pc != nil && msg.Candidate != nil {
+				_ = pc.AddICECandidate(*msg.Candidate)
+			}
+		case "echo_offer":
+			if pc != nil {
+				_ = pc.Close()
+			}
+			m := &webrtc.MediaEngine{}
+			_ = m.RegisterCodec(webrtc.RTPCodecParameters{
+				RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000},
+				PayloadType:        0,
+			}, webrtc.RTPCodecTypeAudio)
+			api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
+			cfg := webrtc.Configuration{}
+			if len(h.iceURLs) > 0 {
+				cfg.ICEServers = []webrtc.ICEServer{{
+					URLs:           h.iceURLs,
+					Username:       h.turnUser,
+					Credential:     h.turnPass,
+					CredentialType: webrtc.ICECredentialTypePassword,
+				}}
+			}
+			var pcErr error
+			pc, pcErr = api.NewPeerConnection(cfg)
+			if pcErr != nil {
+				sendJSON(SignalMessage{Type: "error", Error: pcErr.Error()})
+				continue
+			}
+			echoTrack, _ := webrtc.NewTrackLocalStaticRTP(
+				webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000},
+				"audio", "sideband-echo",
+			)
+			_, _ = pc.AddTrack(echoTrack)
+			pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+				buf := make([]byte, 1500)
+				for {
+					n, _, readErr := remote.Read(buf)
+					if readErr != nil {
+						return
+					}
+					_, _ = echoTrack.Write(buf[:n])
+				}
+			})
+			pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+				if c == nil {
+					return
+				}
+				init := c.ToJSON()
+				sendJSON(SignalMessage{Type: "ice_candidate", Candidate: &init})
+			})
+			if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: msg.SDP}); err != nil {
+				sendJSON(SignalMessage{Type: "error", Error: err.Error()})
+				continue
+			}
+			ans, err := pc.CreateAnswer(nil)
+			if err != nil {
+				sendJSON(SignalMessage{Type: "error", Error: err.Error()})
+				continue
+			}
+			_ = pc.SetLocalDescription(ans)
+			sendJSON(SignalMessage{Type: "echo_answer", SDP: ans.SDP})
+		}
+	}
+}

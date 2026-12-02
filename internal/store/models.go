@@ -232,6 +232,50 @@ type PhoneBookEntry struct {
 	LocationID  *int64 `json:"location_id"`
 }
 
+// AuditLog records administrative configuration changes.
+type AuditLog struct {
+	ID        int64     `json:"id"`
+	Actor     string    `json:"actor"`
+	Action    string    `json:"action"`
+	Target    string    `json:"target"`
+	Details   string    `json:"details"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// EventLog records system and telephony events (alerts, blocks, backups).
+type EventLog struct {
+	ID        int64     `json:"id"`
+	Level     string    `json:"level"` // info, warn, error
+	Category  string    `json:"category"`
+	Message   string    `json:"message"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// CallRecording tracks a recorded call WAV file and its optional S3 object key.
+type CallRecording struct {
+	ID          int64     `json:"id"`
+	CallID      string    `json:"call_id"`
+	FromNumber  string    `json:"from_number"`
+	ToNumber    string    `json:"to_number"`
+	FilePath    string    `json:"file_path"`
+	S3Key       string    `json:"s3_key"`
+	DurationSec int       `json:"duration_sec"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// CallStats summarizes CDR reporting metrics.
+type CallStats struct {
+	TotalCalls      int `json:"total_calls"`
+	AnsweredCalls   int `json:"answered_calls"`
+	MissedCalls     int `json:"missed_calls"`
+	BlockedCalls    int `json:"blocked_calls"`
+	InboundCalls    int `json:"inbound_calls"`
+	OutboundCalls   int `json:"outbound_calls"`
+	InternalCalls   int `json:"internal_calls"`
+	TotalDuration   int `json:"total_duration_sec"`
+	AvgDurationSec  int `json:"avg_duration_sec"`
+}
+
 // InboundRoute maps an incoming DID pattern to a destination (extension, ring_group, queue, ivr, voicemail).
 type InboundRoute struct {
 	ID              int64  `json:"id"`

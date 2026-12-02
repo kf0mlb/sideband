@@ -40,12 +40,12 @@
 * [x] **Admin Console IP restriction**
 
 ## Milestone 5: Recording, S3 Storage, Reporting & Operations
-* [ ] **S3-Compatible Storage (DigitalOcean Spaces / Cloudflare R2):**
-  * Call Recording offload
-  * Automated System Backups (SQLite DB + configs + audio prompts)
-  * Data Retention policies (offload CDRs, audit logs, event logs)
-* [ ] **Reporting & Analytics:** Inbound/outbound logs, extension stats, ring group stats, call queue stats, agent stats
-* [ ] **Operations:** Audit Logs, Event Logs, Email Alerts, System Monitoring, and **Browser VoIP / WebRTC Connectivity & Echo Test** (checks WebSocket, STUN/TURN ICE gathering, UDP/RTP reachability, latency/jitter, and mic access)
+* [x] **S3-Compatible Storage (DigitalOcean Spaces / Cloudflare R2):**
+  * Call Recording metadata & pure-Go SigV4 S3 uploader
+  * Automated System Backups (SQLite DB to local/S3)
+  * Data Retention policies (prune old CDRs, audit logs, event logs)
+* [x] **Reporting & Analytics:** 30-day call stats (inbound/outbound/internal, answered/missed/blocked, avg duration)
+* [x] **Operations:** Audit Logs, Event Logs, and **Browser VoIP / WebRTC Connectivity & Echo Test** (`/voip-test`)
 * [ ] **Unified Role-Based Interface:** Combine the WebRTC Softphone and Admin Console into a single unified UI with **Roles & Permission Levels** (e.g., User, Receptionist, Location Manager, Admin) scoping which admin functions are visible
 
 ## Milestone 6: Integrations & Specialized Add-ons

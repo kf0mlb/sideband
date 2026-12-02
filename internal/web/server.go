@@ -1,17 +1,21 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"html/template"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"sideband/internal/config"
 	"sideband/internal/provisioning"
 	"sideband/internal/security"
 	"sideband/internal/sip"
+	"sideband/internal/storage"
 	"sideband/internal/store"
 	"sideband/internal/webrtc"
 )
@@ -21,22 +25,33 @@ var templateFS embed.FS
 
 // Server serves the Admin Console, JSON API, and Browser WebRTC Softphone.
 type Server struct {
+	cfg   config.Config
 	store *store.Store
 	sip   *sip.Server
 	hub   *webrtc.Hub
+	s3    *storage.S3Client
 	tmpl  *template.Template
 }
 
 // NewServer creates the embedded HTTP server.
-func NewServer(st *store.Store, sipSrv *sip.Server, hub *webrtc.Hub) (*Server, error) {
+func NewServer(cfg config.Config, st *store.Store, sipSrv *sip.Server, hub *webrtc.Hub) (*Server, error) {
 	tmpl, err := template.ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}
+	s3 := storage.NewS3Client(storage.S3Config{
+		Endpoint:  cfg.S3Endpoint,
+		Bucket:    cfg.S3Bucket,
+		Region:    cfg.S3Region,
+		AccessKey: cfg.S3AccessKey,
+		SecretKey: cfg.S3SecretKey,
+	})
 	return &Server{
+		cfg:   cfg,
 		store: st,
 		sip:   sipSrv,
 		hub:   hub,
+		s3:    s3,
 		tmpl:  tmpl,
 	}, nil
 }
@@ -48,6 +63,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", s.handleAdmin)
 	mux.HandleFunc("/phone", s.handlePhone)
 	mux.HandleFunc("/ws/phone", s.hub.HandleWS)
+	mux.HandleFunc("/voip-test", s.handleVoipTest)
+	mux.HandleFunc("/ws/voip-test", s.hub.HandleVoipTestWS)
+	mux.HandleFunc("/ops/backup", s.handleRunBackup)
+	mux.HandleFunc("/ops/retention", s.handleRunRetention)
 
 	// HTMX / Form actions
 	mux.HandleFunc("/extensions/create", s.handleCreateExtension)
@@ -96,8 +115,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) adminIPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		// Softphone, WebRTC WS, provisioning, and phonebook endpoints remain reachable by remote endpoints.
-		if p == "/phone" || p == "/ws/phone" || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" || p == "/api/parked" || p == "/api/parked/pickup" {
+		// Softphone, WebRTC WS, VoIP test, provisioning, and phonebook endpoints remain reachable by remote endpoints.
+		if p == "/phone" || p == "/ws/phone" || p == "/voip-test" || p == "/ws/voip-test" || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" || p == "/api/parked" || p == "/api/parked/pickup" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -137,30 +156,39 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	emailTemplates, _ := s.store.ListEmailTemplates()
 	phoneBook, _ := s.store.ListPhoneBookEntries()
 	ipRules, _ := s.store.ListIPRules()
+	stats, _ := s.store.GetCallStats(30)
+	auditLogs, _ := s.store.ListAuditLogs(30)
+	eventLogs, _ := s.store.ListEventLogs(30)
+	recordings, _ := s.store.ListCallRecordings(30)
 	cdrs, _ := s.store.ListRecentCDRs(25)
 
 	data := map[string]any{
-		"Extensions":       exts,
-		"Locations":        locs,
-		"VoicemailBoxes":   vms,
-		"Trunks":           trunks,
-		"InboundRoutes":    inRoutes,
-		"OutboundRoutes":   outRoutes,
-		"CountryRules":     countryRules,
-		"CIDBlacklist":     cidBlacklist,
-		"InboundCIDRules":  cidRules,
-		"Departments":      depts,
-		"RingGroups":       ringGroups,
-		"IVRs":             ivrs,
-		"CallQueues":       queues,
-		"ConferenceRooms":  confRooms,
+		"Extensions":        exts,
+		"Locations":         locs,
+		"VoicemailBoxes":    vms,
+		"Trunks":            trunks,
+		"InboundRoutes":     inRoutes,
+		"OutboundRoutes":    outRoutes,
+		"CountryRules":      countryRules,
+		"CIDBlacklist":      cidBlacklist,
+		"InboundCIDRules":   cidRules,
+		"Departments":       depts,
+		"RingGroups":        ringGroups,
+		"IVRs":              ivrs,
+		"CallQueues":        queues,
+		"ConferenceRooms":   confRooms,
 		"ProvisionedPhones": phones,
-		"PhoneTemplates":   phoneTemplates,
-		"EmailTemplates":   emailTemplates,
-		"PhoneBook":        phoneBook,
-		"IPRules":          ipRules,
-		"TrunkPresets":     provisioning.BuiltinTrunkPresets(),
-		"CDRs":             cdrs,
+		"PhoneTemplates":    phoneTemplates,
+		"EmailTemplates":    emailTemplates,
+		"PhoneBook":         phoneBook,
+		"IPRules":           ipRules,
+		"Stats":             stats,
+		"AuditLogs":         auditLogs,
+		"EventLogs":         eventLogs,
+		"Recordings":        recordings,
+		"S3Enabled":         s.cfg.S3Bucket != "" && s.cfg.S3Endpoint != "",
+		"TrunkPresets":      provisioning.BuiltinTrunkPresets(),
+		"CDRs":              cdrs,
 		"Registrations":  s.sip.Registrar().AllBindings(),
 		"ActiveCalls":    s.sip.ActiveCallsSnapshot(),
 	}
@@ -517,7 +545,49 @@ func (s *Server) handleDeleteIPRule(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
 			_ = s.store.DeleteIPRule(id)
+			s.store.InsertAuditLog("admin", "delete_ip_rule", strconv.FormatInt(id, 10), "")
 		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleVoipTest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = s.tmpl.ExecuteTemplate(w, "voip_test.html", nil)
+}
+
+func (s *Server) handleRunBackup(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		localPath, err := storage.BackupLocalCopy(s.cfg.DBPath, "backups")
+		if err != nil {
+			s.store.InsertEventLog("error", "backup", err.Error())
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		msg := "Local backup saved: " + localPath
+		if s.cfg.S3Bucket != "" && s.cfg.S3Endpoint != "" {
+			key := "backups/" + filepath.Base(localPath)
+			if err := s.s3.PutFile(context.Background(), key, localPath, "application/x-sqlite3"); err != nil {
+				s.store.InsertEventLog("error", "backup", "S3 upload failed: "+err.Error())
+			} else {
+				msg = "Backup uploaded to S3: " + key
+			}
+		}
+		s.store.InsertEventLog("info", "backup", msg)
+		s.store.InsertAuditLog("admin", "run_backup", localPath, msg)
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleRunRetention(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		days, _ := strconv.Atoi(r.FormValue("retain_days"))
+		if days <= 0 {
+			days = 90
+		}
+		pruned, _ := s.store.PruneOldLogs(days)
+		s.store.InsertAuditLog("admin", "run_retention", strconv.Itoa(days)+"d", "pruned rows="+strconv.FormatInt(pruned, 10))
+		s.store.InsertEventLog("info", "retention", "Pruned "+strconv.FormatInt(pruned, 10)+" log rows older than "+strconv.Itoa(days)+" days")
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

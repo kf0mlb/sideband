@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sideband — Browser VoIP Connectivity Test</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --danger:#ef4444; }
+    body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; padding:1rem; }
+    .panel { width:100%; max-width:560px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.5rem; box-shadow:0 20px 50px rgba(0,0,0,0.45); }
+    h1 { margin:0 0 0.5rem; font-size:1.2rem; color:var(--accent); }
+    p { margin:0 0 1rem; color:var(--muted); font-size:0.9rem; }
+    .checks { display:flex; flex-direction:column; gap:0.6rem; margin-bottom:1.25rem; }
+    .check { display:flex; justify-content:space-between; align-items:center; padding:0.65rem 0.85rem; background:#0f172a; border:1px solid var(--border); border-radius:8px; font-size:0.9rem; }
+    .pill { font-size:0.75rem; padding:0.2rem 0.55rem; border-radius:999px; background:#334155; color:var(--muted); font-weight:700; }
+    .pill.ok { background:#166534; color:#bbf7d0; }
+    .pill.fail { background:#7f1d1d; color:#fecaca; }
+    .row { display:flex; gap:0.5rem; }
+    button { flex:1; padding:0.65rem; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:var(--accent); color:#0f172a; }
+    button.danger { background:var(--danger); color:#fff; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>Sideband Browser VoIP &amp; WebRTC Diagnostic</h1>
+    <p>Tests signaling reachability, microphone access, STUN/TURN ICE gathering, and two-way RTP audio echo.</p>
+
+    <div class="checks">
+      <div class="check"><span>1. WebSocket Signaling Latency</span><span id="cWS" class="pill">Pending</span></div>
+      <div class="check"><span>2. Microphone Permission</span><span id="cMic" class="pill">Pending</span></div>
+      <div class="check"><span>3. ICE / STUN / TURN Candidates</span><span id="cICE" class="pill">Pending</span></div>
+      <div class="check"><span>4. Two-Way WebRTC Audio Echo</span><span id="cEcho" class="pill">Pending</span></div>
+    </div>
+
+    <div class="row">
+      <button id="startBtn" onclick="runTest()">Run Connectivity &amp; Echo Test</button>
+      <button id="stopBtn" class="danger" onclick="stopTest()" style="display:none">Stop Echo</button>
+    </div>
+    <audio id="echoAudio" autoplay></audio>
+  </div>
+
+  <script>
+    let ws, pc, stream;
+
+    function setPill(id, text, cls) {
+      const el = document.getElementById(id);
+      el.textContent = text;
+      el.className = 'pill' + (cls ? ' ' + cls : '');
+    }
+
+    async function runTest() {
+      stopTest();
+      setPill('cWS', 'Testing...', '');
+      setPill('cMic', 'Pending', '');
+      setPill('cICE', 'Pending', '');
+      setPill('cEcho', 'Pending', '');
+
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      ws = new WebSocket(`${proto}://${location.host}/ws/voip-test`);
+
+      ws.onerror = () => setPill('cWS', 'Failed', 'fail');
+      ws.onopen = async () => {
+        const t0 = performance.now();
+        ws.send(JSON.stringify({ type: 'ping' }));
+
+        ws.onmessage = async (ev) => {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'pong') {
+            const rtt = Math.round(performance.now() - t0);
+            setPill('cWS', `OK (${rtt} ms)`, 'ok');
+            await startMediaAndICE();
+          } else if (msg.type === 'echo_answer') {
+            await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+            setPill('cEcho', 'Connected (Speak to hear echo)', 'ok');
+          } else if (msg.type === 'ice_candidate' && pc && msg.candidate) {
+            await pc.addIceCandidate(msg.candidate);
+          } else if (msg.type === 'error') {
+            setPill('cEcho', msg.error, 'fail');
+          }
+        };
+      };
+    }
+
+    async function startMediaAndICE() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        setPill('cMic', 'Granted', 'ok');
+      } catch (e) {
+        setPill('cMic', 'Denied', 'fail');
+        return;
+      }
+
+      pc = new RTCPeerConnection();
+      stream.getTracks().forEach(t => pc.addTrack(t, stream));
+      pc.ontrack = (ev) => { document.getElementById('echoAudio').srcObject = ev.streams[0]; };
+
+      const types = new Set();
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          types.add(ev.candidate.type || 'host');
+          setPill('cICE', Array.from(types).join(', '), 'ok');
+          ws.send(JSON.stringify({ type: 'ice_candidate', candidate: ev.candidate }));
+        }
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      ws.send(JSON.stringify({ type: 'echo_offer', sdp: offer.sdp }));
+      document.getElementById('startBtn').style.display = 'none';
+      document.getElementById('stopBtn').style.display = 'block';
+    }
+
+    function stopTest() {
+      if (pc) { pc.close(); pc = null; }
+      if (ws) { ws.close(); ws = null; }
+      if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+      document.getElementById('startBtn').style.display = 'block';
+      document.getElementById('stopBtn').style.display = 'none';
+    }
+  </script>
+</body>
+</html>

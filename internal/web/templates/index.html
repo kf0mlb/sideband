@@ -78,12 +78,16 @@
       <button :class="{active: tab==='security'}" @click="tab='security'">
         <span>Security &amp; TLS</span>
       </button>
+      <button :class="{active: tab==='reports'}" @click="tab='reports'">
+        <span>Reports, Backups &amp; Logs</span>
+      </button>
       <button :class="{active: tab==='org'}" @click="tab='org'">
         <span>Locations, Depts &amp; VM</span>
       </button>
     </nav>
-    <div class="sidebar-footer">
+    <div class="sidebar-footer" style="display:flex;flex-direction:column;gap:0.4rem">
       <a href="/phone" target="_blank">WebRTC Softphone ↗</a>
+      <a href="/voip-test" target="_blank" style="background:#334155;color:#e2e8f0">Browser VoIP Test ↗</a>
     </div>
   </aside>
 
@@ -509,6 +513,65 @@
           Set <code>SIDEBAND_ACME_DOMAIN</code> and <code>SIDEBAND_ACME_EMAIL</code> to automatically provision Let's Encrypt TLS certificates for both HTTPS/WSS and SIP-TLS (:5061).
           Built-in SIP scanner detection (<code>friendly-scanner</code>, <code>sipvicious</code>, etc.) and failed-auth IP rate limiting are always active.
         </p>
+      </div>
+    </section>
+
+    <!-- REPORTS, BACKUPS & LOGS -->
+    <section x-show="tab==='reports'" style="display:none">
+      <div class="grid">
+        <div class="card">
+          <h2>30-Day Call Statistics</h2>
+          <table>
+            <tbody>
+              <tr><td>Total Calls</td><td><strong>{{.Stats.TotalCalls}}</strong></td></tr>
+              <tr><td>Answered / Missed / Blocked</td><td>{{.Stats.AnsweredCalls}} / {{.Stats.MissedCalls}} / {{.Stats.BlockedCalls}}</td></tr>
+              <tr><td>Inbound / Outbound / Internal</td><td>{{.Stats.InboundCalls}} / {{.Stats.OutboundCalls}} / {{.Stats.InternalCalls}}</td></tr>
+              <tr><td>Avg Answered Duration</td><td>{{.Stats.AvgDurationSec}}s</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>System Backups &amp; S3 Retention</h2>
+          <p style="color:var(--muted);font-size:0.85rem;margin-top:0">
+            S3 / Spaces Status: <strong>{{if .S3Enabled}}Configured{{else}}Local Only (set SIDEBAND_S3_* env vars){{end}}</strong>
+          </p>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+            <form method="POST" action="/ops/backup"><button class="btn" type="submit">Run Backup Now</button></form>
+            <form method="POST" action="/ops/retention" style="display:flex;gap:0.4rem">
+              <input name="retain_days" type="number" value="90" style="width:80px" />
+              <button class="btn-secondary" type="submit">Prune Old Logs</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Audit Logs</h2>
+          <table>
+            <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
+            <tbody>
+              {{range .AuditLogs}}
+              <tr><td>{{.CreatedAt.Format "01-02 15:04"}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td></tr>
+              {{else}}
+              <tr><td colspan="4" style="color:var(--muted)">No audit entries yet</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>Event Logs</h2>
+          <table>
+            <thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Message</th></tr></thead>
+            <tbody>
+              {{range .EventLogs}}
+              <tr><td>{{.CreatedAt.Format "01-02 15:04"}}</td><td><code>{{.Level}}</code></td><td>{{.Category}}</td><td>{{.Message}}</td></tr>
+              {{else}}
+              <tr><td colspan="4" style="color:var(--muted)">No system events yet</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 

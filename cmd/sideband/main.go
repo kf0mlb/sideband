@@ -69,7 +69,7 @@ func main() {
 	}
 	hub.SetRouter(sipSrv)
 
-	webSrv, err := web.NewServer(st, sipSrv, hub)
+	webSrv, err := web.NewServer(cfg, st, sipSrv, hub)
 	if err != nil {
 		log.Fatalf("init web server: %v", err)
 	}

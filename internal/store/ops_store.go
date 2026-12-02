@@ -1,0 +1,143 @@
+package store
+
+import (
+	"time"
+)
+
+// InsertAuditLog records an administrative action.
+func (s *Store) InsertAuditLog(actor, action, target, details string) {
+	if actor == "" {
+		actor = "admin"
+	}
+	_, _ = s.db.Exec(`INSERT INTO audit_logs (actor, action, target, details) VALUES (?, ?, ?, ?)`,
+		actor, action, target, details)
+}
+
+// ListAuditLogs returns the most recent audit log entries.
+func (s *Store) ListAuditLogs(limit int) ([]AuditLog, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT id, actor, action, target, details, created_at FROM audit_logs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditLog
+	for rows.Next() {
+		var a AuditLog
+		if err := rows.Scan(&a.ID, &a.Actor, &a.Action, &a.Target, &a.Details, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// InsertEventLog records a system or telephony event.
+func (s *Store) InsertEventLog(level, category, message string) {
+	if level == "" {
+		level = "info"
+	}
+	_, _ = s.db.Exec(`INSERT INTO event_logs (level, category, message) VALUES (?, ?, ?)`, level, category, message)
+}
+
+// ListEventLogs returns recent system/telephony events.
+func (s *Store) ListEventLogs(limit int) ([]EventLog, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT id, level, category, message, created_at FROM event_logs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EventLog
+	for rows.Next() {
+		var e EventLog
+		if err := rows.Scan(&e.ID, &e.Level, &e.Category, &e.Message, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// InsertCallRecording stores call recording metadata.
+func (s *Store) InsertCallRecording(r CallRecording) error {
+	_, err := s.db.Exec(`INSERT INTO call_recordings (call_id, from_number, to_number, file_path, s3_key, duration_sec) VALUES (?, ?, ?, ?, ?, ?)`,
+		r.CallID, r.FromNumber, r.ToNumber, r.FilePath, r.S3Key, r.DurationSec)
+	return err
+}
+
+// ListCallRecordings returns recent call recordings.
+func (s *Store) ListCallRecordings(limit int) ([]CallRecording, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT id, call_id, from_number, to_number, file_path, s3_key, duration_sec, created_at FROM call_recordings ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CallRecording
+	for rows.Next() {
+		var r CallRecording
+		if err := rows.Scan(&r.ID, &r.CallID, &r.FromNumber, &r.ToNumber, &r.FilePath, &r.S3Key, &r.DurationSec, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GetCallStats aggregates CDR statistics over the past N days.
+func (s *Store) GetCallStats(days int) (CallStats, error) {
+	if days <= 0 {
+		days = 30
+	}
+	since := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
+	var st CallStats
+	err := s.db.QueryRow(`
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN disposition = 'answered' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN disposition = 'missed' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN disposition = 'blocked' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN direction = 'internal' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(duration_sec), 0)
+		FROM cdrs WHERE started_at >= ?`, since).
+		Scan(&st.TotalCalls, &st.AnsweredCalls, &st.MissedCalls, &st.BlockedCalls,
+			&st.InboundCalls, &st.OutboundCalls, &st.InternalCalls, &st.TotalDuration)
+	if err != nil {
+		return st, err
+	}
+	if st.AnsweredCalls > 0 {
+		st.AvgDurationSec = st.TotalDuration / st.AnsweredCalls
+	}
+	return st, nil
+}
+
+// PruneOldLogs deletes CDRs, audit logs, and event logs older than retainDays.
+func (s *Store) PruneOldLogs(retainDays int) (int64, error) {
+	if retainDays <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().Add(-time.Duration(retainDays) * 24 * time.Hour)
+	var total int64
+	for _, q := range []string{
+		`DELETE FROM cdrs WHERE started_at < ?`,
+		`DELETE FROM audit_logs WHERE created_at < ?`,
+		`DELETE FROM event_logs WHERE created_at < ?`,
+	} {
+		res, err := s.db.Exec(q, cutoff)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	return total, nil
+}

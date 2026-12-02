@@ -39,6 +39,13 @@ type Config struct {
 
 	// AuthRateLimitPerMin caps failed SIP REGISTER/INVITE auth attempts per IP.
 	AuthRateLimitPerMin int `json:"auth_rate_limit_per_min"`
+
+	RecordCalls bool   `json:"record_calls"`
+	S3Endpoint  string `json:"s3_endpoint"`
+	S3Bucket    string `json:"s3_bucket"`
+	S3Region    string `json:"s3_region"`
+	S3AccessKey string `json:"s3_access_key"`
+	S3SecretKey string `json:"s3_secret_key"`
 }
 
 // Default returns a Config with sensible defaults for local dev and single-node Docker.
@@ -94,6 +101,11 @@ func Load(path string) (Config, error) {
 	applyEnv(&cfg.TURNUser, "SIDEBAND_TURN_USER")
 	applyEnv(&cfg.TURNPass, "SIDEBAND_TURN_PASS")
 	applyEnv(&cfg.DBPath, "SIDEBAND_DB_PATH")
+	applyEnv(&cfg.S3Endpoint, "SIDEBAND_S3_ENDPOINT")
+	applyEnv(&cfg.S3Bucket, "SIDEBAND_S3_BUCKET")
+	applyEnv(&cfg.S3Region, "SIDEBAND_S3_REGION")
+	applyEnv(&cfg.S3AccessKey, "SIDEBAND_S3_ACCESS_KEY")
+	applyEnv(&cfg.S3SecretKey, "SIDEBAND_S3_SECRET_KEY")
 	applyEnvInt(&cfg.RTPPortMin, "SIDEBAND_RTP_PORT_MIN")
 	applyEnvInt(&cfg.RTPPortMax, "SIDEBAND_RTP_PORT_MAX")
 	applyEnvInt(&cfg.AuthRateLimitPerMin, "SIDEBAND_AUTH_RATE_LIMIT")
