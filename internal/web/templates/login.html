@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sideband PBX — Sign In</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --danger:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; padding:1rem; }
+    .box { width:100%; max-width:360px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.5rem; box-shadow:0 20px 50px rgba(0,0,0,0.45); }
+    h1 { margin:0 0 0.25rem; font-size:1.25rem; color:var(--accent); }
+    p { margin:0 0 1.25rem; color:var(--muted); font-size:0.88rem; }
+    label { display:block; font-size:0.8rem; color:var(--muted); margin-bottom:0.25rem; font-weight:600; }
+    input { width:100%; background:#0f172a; color:var(--text); border:1px solid var(--border); padding:0.55rem 0.7rem; border-radius:6px; margin-bottom:0.85rem; font-size:0.95rem; }
+    button { width:100%; background:var(--accent); color:#0f172a; border:none; padding:0.65rem; border-radius:6px; font-weight:700; cursor:pointer; font-size:0.95rem; }
+    .err { background:#7f1d1d; color:#fecaca; padding:0.5rem 0.75rem; border-radius:6px; font-size:0.85rem; margin-bottom:0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Sideband PBX</h1>
+    <p>Sign in with your 4-digit extension and password.</p>
+    {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
+    <form method="POST" action="/login">
+      <label>Extension</label>
+      <input name="extension" placeholder="1001" pattern="\d{4}" maxlength="4" required autofocus />
+      <label>Password / SIP Secret</label>
+      <input name="password" type="password" placeholder="secret1001" required />
+      <button type="submit">Sign In</button>
+    </form>
+  </div>
+</body>
+</html>

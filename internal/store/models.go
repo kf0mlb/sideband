@@ -43,6 +43,7 @@ type Extension struct {
 	MobileNumber   string    `json:"mobile_number"`
 	AssignedDID    string    `json:"assigned_did"`
 	OutboundCID    string    `json:"outbound_cid"`
+	Role           string    `json:"role"` // system_owner, system_admin, location_admin, supervisor, receptionist, user
 	UserID         *int64    `json:"user_id"`
 	LocationID     *int64    `json:"location_id"`
 	SIPSecret      string    `json:"sip_secret"`

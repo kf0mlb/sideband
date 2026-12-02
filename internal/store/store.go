@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS extensions (
 	mobile_number TEXT NOT NULL DEFAULT '',
 	assigned_did TEXT NOT NULL DEFAULT '',
 	outbound_cid TEXT NOT NULL DEFAULT '',
+	role TEXT NOT NULL DEFAULT 'user',
 	user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
 	location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
 	sip_secret TEXT NOT NULL,
@@ -348,6 +349,12 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN mobile_number TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN assigned_did TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN outbound_cid TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`)
+	// Ensure at least one system_owner exists for initial login (1001).
+	var ownerCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM extensions WHERE role = 'system_owner'`).Scan(&ownerCount); err == nil && ownerCount == 0 {
+		_, _ = s.db.Exec(`UPDATE extensions SET role = 'system_owner' WHERE number = '1001'`)
+	}
 	return nil
 }
 
@@ -385,10 +392,10 @@ func (s *Store) seedDefaults() error {
 	u2ID, _ := u2.LastInsertId()
 
 	_, err = s.db.Exec(`
-		INSERT INTO extensions (number, first_name, last_name, email, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
+		INSERT INTO extensions (number, first_name, last_name, email, role, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
 		VALUES
-		('1001', 'Alice', 'Admin', 'alice@sideband.local', ?, ?, 'secret1001', 'Alice Admin', 5, ?, 1),
-		('1002', 'Bob', 'Test', 'bob@sideband.local', ?, ?, 'secret1002', 'Bob Test', 5, ?, 1)
+		('1001', 'Alice', 'Admin', 'alice@sideband.local', 'system_owner', ?, ?, 'secret1001', 'Alice Admin', 5, ?, 1),
+		('1002', 'Bob', 'Test', 'bob@sideband.local', 'user', ?, ?, 'secret1002', 'Bob Test', 5, ?, 1)
 	`, u1ID, locID, vmID, u2ID, locID, vmID)
 	return err
 }
@@ -396,7 +403,7 @@ func (s *Store) seedDefaults() error {
 // GetExtensionByNumber fetches an enabled extension by its dialable number.
 func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	row := s.db.QueryRow(`
-		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid,
+		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
 		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
@@ -407,7 +414,7 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	var ext Extension
 	var enabledInt int
 	err := row.Scan(
-		&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID,
+		&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
 		&ext.UserID, &ext.LocationID, &ext.SIPSecret,
 		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &enabledInt, &ext.CreatedAt,
 		&ext.UserName, &ext.LocationName,
@@ -422,7 +429,7 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 // ListExtensions returns all extensions ordered by number.
 func (s *Store) ListExtensions() ([]Extension, error) {
 	rows, err := s.db.Query(`
-		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid,
+		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
 		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
@@ -440,7 +447,7 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 		var ext Extension
 		var enabledInt int
 		if err := rows.Scan(
-			&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID,
+			&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
 			&ext.UserID, &ext.LocationID, &ext.SIPSecret,
 			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &enabledInt, &ext.CreatedAt,
 			&ext.UserName, &ext.LocationName,
@@ -458,6 +465,9 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 	if !IsValid4DigitExtension(ext.Number) {
 		return 0, fmt.Errorf("extension number %q must be exactly 4 digits (1000-9999)", ext.Number)
 	}
+	if ext.Role == "" {
+		ext.Role = "user"
+	}
 	if ext.CallerID == "" && (ext.FirstName != "" || ext.LastName != "") {
 		ext.CallerID = strings.TrimSpace(ext.FirstName + " " + ext.LastName)
 	}
@@ -469,9 +479,9 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 		enabled = 1
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO extensions (number, first_name, last_name, email, mobile_number, assigned_did, outbound_cid, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ext.Number, ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID,
+		INSERT INTO extensions (number, first_name, last_name, email, mobile_number, assigned_did, outbound_cid, role, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ext.Number, ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID, ext.Role,
 		ext.UserID, ext.LocationID, ext.SIPSecret, ext.CallerID, ext.MaxContacts, ext.VoicemailBoxID, enabled)
 	if err != nil {
 		return 0, err
@@ -512,10 +522,10 @@ func (s *Store) UpdateExtension(ext Extension) error {
 	}
 	_, err := s.db.Exec(`
 		UPDATE extensions
-		SET first_name = ?, last_name = ?, email = ?, mobile_number = ?, assigned_did = ?, outbound_cid = ?,
+		SET first_name = ?, last_name = ?, email = ?, mobile_number = ?, assigned_did = ?, outbound_cid = ?, role = ?,
 		    location_id = ?, sip_secret = ?, caller_id = ?, voicemail_box_id = ?
 		WHERE id = ?`,
-		ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID,
+		ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID, ext.Role,
 		ext.LocationID, ext.SIPSecret, ext.CallerID, ext.VoicemailBoxID, ext.ID)
 	return err
 }

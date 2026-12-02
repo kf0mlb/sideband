@@ -46,7 +46,7 @@
   * Data Retention policies (prune old CDRs, audit logs, event logs)
 * [x] **Reporting & Analytics:** 30-day call stats (inbound/outbound/internal, answered/missed/blocked, avg duration)
 * [x] **Operations:** Audit Logs, Event Logs, and **Browser VoIP / WebRTC Connectivity & Echo Test** (`/voip-test`)
-* [ ] **Unified Role-Based Interface:** Combine the WebRTC Softphone and Admin Console into a single unified UI with **Roles & Permission Levels** (e.g., User, Receptionist, Location Manager, Admin) scoping which admin functions are visible
+* [x] **Unified Role-Based Interface:** Combine the WebRTC Softphone and Admin Console into a single unified UI with **Roles & Permission Levels** (`system_owner`, `system_admin`, `location_admin`, `supervisor`, `receptionist`, `user`) scoping which admin functions are visible
 
 ## Milestone 6: Integrations & Specialized Add-ons
 * [ ] **Microsoft 365 (M365):**

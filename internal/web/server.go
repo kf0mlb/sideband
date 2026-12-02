@@ -23,15 +23,16 @@ import (
 //go:embed templates/*.html
 var templateFS embed.FS
 
-// Server serves the Admin Console, JSON API, and Browser WebRTC Softphone.
+// Server serves the unified Admin Console, WebRTC Softphone, and JSON API.
 type Server struct {
-	cfgPath string
-	cfg     config.Config
-	store   *store.Store
-	sip     *sip.Server
-	hub     *webrtc.Hub
-	s3      *storage.S3Client
-	tmpl    *template.Template
+	cfgPath       string
+	cfg           config.Config
+	store         *store.Store
+	sip           *sip.Server
+	hub           *webrtc.Hub
+	s3            *storage.S3Client
+	tmpl          *template.Template
+	sessionSecret []byte
 }
 
 // NewServer creates the embedded HTTP server.
@@ -48,13 +49,14 @@ func NewServer(cfgPath string, cfg config.Config, st *store.Store, sipSrv *sip.S
 		SecretKey: cfg.S3SecretKey,
 	})
 	return &Server{
-		cfgPath: cfgPath,
-		cfg:     cfg,
-		store:   st,
-		sip:     sipSrv,
-		hub:     hub,
-		s3:      s3,
-		tmpl:    tmpl,
+		cfgPath:       cfgPath,
+		cfg:           cfg,
+		store:         st,
+		sip:           sipSrv,
+		hub:           hub,
+		s3:            s3,
+		tmpl:          tmpl,
+		sessionSecret: newSessionSecret(),
 	}, nil
 }
 
@@ -62,44 +64,46 @@ func NewServer(cfgPath string, cfg config.Config, st *store.Store, sipSrv *sip.S
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/", s.handleAdmin)
+	mux.HandleFunc("/login", s.handleLogin)
+	mux.HandleFunc("/logout", s.handleLogout)
+	mux.HandleFunc("/", s.requireAuth(s.handleAdmin))
 	mux.HandleFunc("/phone", s.handlePhone)
 	mux.HandleFunc("/ws/phone", s.hub.HandleWS)
 	mux.HandleFunc("/voip-test", s.handleVoipTest)
 	mux.HandleFunc("/ws/voip-test", s.hub.HandleVoipTestWS)
-	mux.HandleFunc("/ops/backup", s.handleRunBackup)
-	mux.HandleFunc("/ops/retention", s.handleRunRetention)
-	mux.HandleFunc("/settings/save", s.handleSaveSettings)
+	mux.HandleFunc("/ops/backup", s.requirePerm(security.PermManageSettings, s.handleRunBackup))
+	mux.HandleFunc("/ops/retention", s.requirePerm(security.PermManageSettings, s.handleRunRetention))
+	mux.HandleFunc("/settings/save", s.requirePerm(security.PermManageSettings, s.handleSaveSettings))
 
-	// HTMX / Form actions
-	mux.HandleFunc("/extensions/create", s.handleCreateExtension)
-	mux.HandleFunc("/extensions/update", s.handleUpdateExtension)
-	mux.HandleFunc("/extensions/locations", s.handleSetExtensionLocations)
-	mux.HandleFunc("/extensions/delete", s.handleDeleteExtension)
-	mux.HandleFunc("/trunks/create", s.handleCreateTrunk)
-	mux.HandleFunc("/trunks/delete", s.handleDeleteTrunk)
-	mux.HandleFunc("/routes/inbound/create", s.handleCreateInboundRoute)
-	mux.HandleFunc("/routes/outbound/create", s.handleCreateOutboundRoute)
-	mux.HandleFunc("/routes/country/create", s.handleCreateCountryRule)
-	mux.HandleFunc("/routes/country/delete", s.handleDeleteCountryRule)
-	mux.HandleFunc("/cid/blacklist/create", s.handleCreateCIDBlacklist)
-	mux.HandleFunc("/cid/blacklist/delete", s.handleDeleteCIDBlacklist)
-	mux.HandleFunc("/cid/rules/create", s.handleCreateInboundCIDRule)
-	mux.HandleFunc("/cid/rules/delete", s.handleDeleteInboundCIDRule)
-	mux.HandleFunc("/voicemail/create", s.handleCreateVoicemail)
-	mux.HandleFunc("/voicemail/update", s.handleUpdateVoicemail)
-	mux.HandleFunc("/locations/create", s.handleCreateLocation)
-	mux.HandleFunc("/locations/update", s.handleUpdateLocation)
-	mux.HandleFunc("/departments/create", s.handleCreateDepartment)
-	mux.HandleFunc("/ringgroups/create", s.handleCreateRingGroup)
-	mux.HandleFunc("/ringgroups/update", s.handleUpdateRingGroup)
-	mux.HandleFunc("/ivrs/create", s.handleCreateIVR)
-	mux.HandleFunc("/ivrs/update", s.handleUpdateIVR)
-	mux.HandleFunc("/queues/create", s.handleCreateCallQueue)
-	mux.HandleFunc("/queues/update", s.handleUpdateCallQueue)
-	mux.HandleFunc("/conferences/create", s.handleCreateConferenceRoom)
-	mux.HandleFunc("/conferences/update", s.handleUpdateConferenceRoom)
-	mux.HandleFunc("/conferences/rotate", s.handleRotateConferencePIN)
+	// HTMX / Form actions (role-protected)
+	mux.HandleFunc("/extensions/create", s.requirePerm(security.PermManageUsers, s.handleCreateExtension))
+	mux.HandleFunc("/extensions/update", s.requirePerm(security.PermManageUsers, s.handleUpdateExtension))
+	mux.HandleFunc("/extensions/locations", s.requirePerm(security.PermManageUsers, s.handleSetExtensionLocations))
+	mux.HandleFunc("/extensions/delete", s.requirePerm(security.PermManageUsers, s.handleDeleteExtension))
+	mux.HandleFunc("/trunks/create", s.requirePerm(security.PermManageTrunks, s.handleCreateTrunk))
+	mux.HandleFunc("/trunks/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteTrunk))
+	mux.HandleFunc("/routes/inbound/create", s.requirePerm(security.PermManageTrunks, s.handleCreateInboundRoute))
+	mux.HandleFunc("/routes/outbound/create", s.requirePerm(security.PermManageTrunks, s.handleCreateOutboundRoute))
+	mux.HandleFunc("/routes/country/create", s.requirePerm(security.PermManageTrunks, s.handleCreateCountryRule))
+	mux.HandleFunc("/routes/country/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteCountryRule))
+	mux.HandleFunc("/cid/blacklist/create", s.requirePerm(security.PermManageTrunks, s.handleCreateCIDBlacklist))
+	mux.HandleFunc("/cid/blacklist/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteCIDBlacklist))
+	mux.HandleFunc("/cid/rules/create", s.requirePerm(security.PermManageTrunks, s.handleCreateInboundCIDRule))
+	mux.HandleFunc("/cid/rules/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteInboundCIDRule))
+	mux.HandleFunc("/voicemail/create", s.requirePerm(security.PermManageUsers, s.handleCreateVoicemail))
+	mux.HandleFunc("/voicemail/update", s.requirePerm(security.PermManageUsers, s.handleUpdateVoicemail))
+	mux.HandleFunc("/locations/create", s.requirePerm(security.PermManageUsers, s.handleCreateLocation))
+	mux.HandleFunc("/locations/update", s.requirePerm(security.PermManageUsers, s.handleUpdateLocation))
+	mux.HandleFunc("/departments/create", s.requirePerm(security.PermManageUsers, s.handleCreateDepartment))
+	mux.HandleFunc("/ringgroups/create", s.requirePerm(security.PermManageRouting, s.handleCreateRingGroup))
+	mux.HandleFunc("/ringgroups/update", s.requirePerm(security.PermManageRouting, s.handleUpdateRingGroup))
+	mux.HandleFunc("/ivrs/create", s.requirePerm(security.PermManageRouting, s.handleCreateIVR))
+	mux.HandleFunc("/ivrs/update", s.requirePerm(security.PermManageRouting, s.handleUpdateIVR))
+	mux.HandleFunc("/queues/create", s.requirePerm(security.PermManageRouting, s.handleCreateCallQueue))
+	mux.HandleFunc("/queues/update", s.requirePerm(security.PermManageRouting, s.handleUpdateCallQueue))
+	mux.HandleFunc("/conferences/create", s.requirePerm(security.PermManageRouting, s.handleCreateConferenceRoom))
+	mux.HandleFunc("/conferences/update", s.requirePerm(security.PermManageRouting, s.handleUpdateConferenceRoom))
+	mux.HandleFunc("/conferences/rotate", s.requirePerm(security.PermManageRouting, s.handleRotateConferencePIN))
 
 	// Provisioning & Directory endpoints
 	mux.HandleFunc("/prov/", s.handleProvisionConfig)
@@ -111,8 +115,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/templates/email/create", s.handleCreateEmailTemplate)
 	mux.HandleFunc("/phonebook/create", s.handleCreatePhoneBookEntry)
 	mux.HandleFunc("/phonebook/delete", s.handleDeletePhoneBookEntry)
-	mux.HandleFunc("/security/ip/create", s.handleCreateIPRule)
-	mux.HandleFunc("/security/ip/delete", s.handleDeleteIPRule)
+	mux.HandleFunc("/security/ip/create", s.requirePerm(security.PermManageSecurity, s.handleCreateIPRule))
+	mux.HandleFunc("/security/ip/delete", s.requirePerm(security.PermManageSecurity, s.handleDeleteIPRule))
 
 	// JSON status endpoints
 	mux.HandleFunc("/api/status", s.handleAPIStatus)
@@ -125,8 +129,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) adminIPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		// Softphone, WebRTC WS, VoIP test, provisioning, and phonebook endpoints remain reachable by remote endpoints.
-		if p == "/phone" || p == "/ws/phone" || p == "/voip-test" || p == "/ws/voip-test" || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" || p == "/api/parked" || p == "/api/parked/pickup" {
+		// Login, softphone, WebRTC WS, VoIP test, provisioning, and phonebook endpoints remain reachable by remote endpoints.
+		if p == "/login" || p == "/logout" || p == "/phone" || p == "/ws/phone" || p == "/voip-test" || p == "/ws/voip-test" || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" || p == "/api/parked" || p == "/api/parked/pickup" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -173,8 +177,31 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	cdrs, _ := s.store.ListRecentCDRs(25)
 
 	nextSiteCode, _ := s.store.NextAvailableSiteCode()
+	curUser, _ := s.currentExtension(r)
+	curRole := security.RoleUser
+	if curUser != nil && curUser.Role != "" {
+		curRole = security.Role(curUser.Role)
+	}
+	defaultTab := "softphone"
+	if security.HasPermission(curRole, security.PermViewReports) {
+		defaultTab = "dashboard"
+	}
 
 	data := map[string]any{
+		"CurrentUser": curUser,
+		"CurrentRole": string(curRole),
+		"DefaultTab":  defaultTab,
+		"AllRoles":    security.AllRoles(),
+		"Can": map[string]bool{
+			"CallOps":        security.HasPermission(curRole, security.PermCallOps),
+			"WhisperBarge":   security.HasPermission(curRole, security.PermWhisperBarge),
+			"ViewReports":    security.HasPermission(curRole, security.PermViewReports),
+			"ManageRouting":  security.HasPermission(curRole, security.PermManageRouting),
+			"ManageUsers":    security.HasPermission(curRole, security.PermManageUsers),
+			"ManageTrunks":   security.HasPermission(curRole, security.PermManageTrunks),
+			"ManageSecurity": security.HasPermission(curRole, security.PermManageSecurity),
+			"ManageSettings": security.HasPermission(curRole, security.PermManageSettings),
+		},
 		"Extensions":        exts,
 		"Locations":         locs,
 		"NextSiteCode":      nextSiteCode,
@@ -245,6 +272,7 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 		MobileNumber:   r.FormValue("mobile_number"),
 		AssignedDID:    r.FormValue("assigned_did"),
 		OutboundCID:    r.FormValue("outbound_cid"),
+		Role:           r.FormValue("role"),
 		SIPSecret:      r.FormValue("sip_secret"),
 		CallerID:       r.FormValue("caller_id"),
 		LocationID:     locID,
@@ -281,6 +309,7 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 		MobileNumber:   r.FormValue("mobile_number"),
 		AssignedDID:    r.FormValue("assigned_did"),
 		OutboundCID:    r.FormValue("outbound_cid"),
+		Role:           r.FormValue("role"),
 		SIPSecret:      r.FormValue("sip_secret"),
 		CallerID:       r.FormValue("caller_id"),
 		LocationID:     locID,
