@@ -73,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 
 	// HTMX / Form actions
 	mux.HandleFunc("/extensions/create", s.handleCreateExtension)
+	mux.HandleFunc("/extensions/update", s.handleUpdateExtension)
 	mux.HandleFunc("/extensions/locations", s.handleSetExtensionLocations)
 	mux.HandleFunc("/extensions/delete", s.handleDeleteExtension)
 	mux.HandleFunc("/trunks/create", s.handleCreateTrunk)
@@ -229,6 +230,12 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err := s.store.CreateExtension(store.Extension{
 		Number:         r.FormValue("number"),
+		FirstName:      r.FormValue("first_name"),
+		LastName:       r.FormValue("last_name"),
+		Email:          r.FormValue("email"),
+		MobileNumber:   r.FormValue("mobile_number"),
+		AssignedDID:    r.FormValue("assigned_did"),
+		OutboundCID:    r.FormValue("outbound_cid"),
 		SIPSecret:      r.FormValue("sip_secret"),
 		CallerID:       r.FormValue("caller_id"),
 		LocationID:     locID,
@@ -240,6 +247,40 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.store.InsertAuditLog("admin", "create_extension", r.FormValue("number"), "")
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+	var locID, vmID *int64
+	if v, err := strconv.ParseInt(r.FormValue("location_id"), 10, 64); err == nil && v > 0 {
+		locID = &v
+	}
+	if v, err := strconv.ParseInt(r.FormValue("voicemail_box_id"), 10, 64); err == nil && v > 0 {
+		vmID = &v
+	}
+	if err := s.store.UpdateExtension(store.Extension{
+		ID:             id,
+		FirstName:      r.FormValue("first_name"),
+		LastName:       r.FormValue("last_name"),
+		Email:          r.FormValue("email"),
+		MobileNumber:   r.FormValue("mobile_number"),
+		AssignedDID:    r.FormValue("assigned_did"),
+		OutboundCID:    r.FormValue("outbound_cid"),
+		SIPSecret:      r.FormValue("sip_secret"),
+		CallerID:       r.FormValue("caller_id"),
+		LocationID:     locID,
+		VoicemailBoxID: vmID,
+	}); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.store.InsertAuditLog("admin", "update_extension", strconv.FormatInt(id, 10), "")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 

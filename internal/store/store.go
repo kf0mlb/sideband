@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -87,6 +88,12 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS extensions (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	number TEXT NOT NULL UNIQUE,
+	first_name TEXT NOT NULL DEFAULT '',
+	last_name TEXT NOT NULL DEFAULT '',
+	email TEXT NOT NULL DEFAULT '',
+	mobile_number TEXT NOT NULL DEFAULT '',
+	assigned_did TEXT NOT NULL DEFAULT '',
+	outbound_cid TEXT NOT NULL DEFAULT '',
 	user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
 	location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
 	sip_secret TEXT NOT NULL,
@@ -332,6 +339,12 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN is_sbc_gateway INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN site_code TEXT NOT NULL DEFAULT '01'`)
 	_, _ = s.db.Exec(`ALTER TABLE inbound_routes ADD COLUMN location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN first_name TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN last_name TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN email TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN mobile_number TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN assigned_did TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN outbound_cid TEXT NOT NULL DEFAULT ''`)
 	return nil
 }
 
@@ -369,10 +382,10 @@ func (s *Store) seedDefaults() error {
 	u2ID, _ := u2.LastInsertId()
 
 	_, err = s.db.Exec(`
-		INSERT INTO extensions (number, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
+		INSERT INTO extensions (number, first_name, last_name, email, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
 		VALUES
-		('1001', ?, ?, 'secret1001', 'Alice Admin', 5, ?, 1),
-		('1002', ?, ?, 'secret1002', 'Bob Test', 5, ?, 1)
+		('1001', 'Alice', 'Admin', 'alice@sideband.local', ?, ?, 'secret1001', 'Alice Admin', 5, ?, 1),
+		('1002', 'Bob', 'Test', 'bob@sideband.local', ?, ?, 'secret1002', 'Bob Test', 5, ?, 1)
 	`, u1ID, locID, vmID, u2ID, locID, vmID)
 	return err
 }
@@ -380,7 +393,8 @@ func (s *Store) seedDefaults() error {
 // GetExtensionByNumber fetches an enabled extension by its dialable number.
 func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	row := s.db.QueryRow(`
-		SELECT e.id, e.number, e.user_id, e.location_id, e.sip_secret, e.caller_id,
+		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid,
+		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
 		FROM extensions e
@@ -390,7 +404,8 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	var ext Extension
 	var enabledInt int
 	err := row.Scan(
-		&ext.ID, &ext.Number, &ext.UserID, &ext.LocationID, &ext.SIPSecret,
+		&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID,
+		&ext.UserID, &ext.LocationID, &ext.SIPSecret,
 		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &enabledInt, &ext.CreatedAt,
 		&ext.UserName, &ext.LocationName,
 	)
@@ -404,7 +419,8 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 // ListExtensions returns all extensions ordered by number.
 func (s *Store) ListExtensions() ([]Extension, error) {
 	rows, err := s.db.Query(`
-		SELECT e.id, e.number, e.user_id, e.location_id, e.sip_secret, e.caller_id,
+		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid,
+		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
 		FROM extensions e
@@ -421,7 +437,8 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 		var ext Extension
 		var enabledInt int
 		if err := rows.Scan(
-			&ext.ID, &ext.Number, &ext.UserID, &ext.LocationID, &ext.SIPSecret,
+			&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID,
+			&ext.UserID, &ext.LocationID, &ext.SIPSecret,
 			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &enabledInt, &ext.CreatedAt,
 			&ext.UserName, &ext.LocationName,
 		); err != nil {
@@ -433,10 +450,13 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 	return out, rows.Err()
 }
 
-// CreateExtension inserts a new 4-digit extension.
+// CreateExtension inserts a new 4-digit extension and auto-creates an inbound DID route if AssignedDID is set.
 func (s *Store) CreateExtension(ext Extension) (int64, error) {
 	if !IsValid4DigitExtension(ext.Number) {
 		return 0, fmt.Errorf("extension number %q must be exactly 4 digits (1000-9999)", ext.Number)
+	}
+	if ext.CallerID == "" && (ext.FirstName != "" || ext.LastName != "") {
+		ext.CallerID = strings.TrimSpace(ext.FirstName + " " + ext.LastName)
 	}
 	if ext.MaxContacts <= 0 {
 		ext.MaxContacts = 5
@@ -446,13 +466,41 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 		enabled = 1
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO extensions (number, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		ext.Number, ext.UserID, ext.LocationID, ext.SIPSecret, ext.CallerID, ext.MaxContacts, ext.VoicemailBoxID, enabled)
+		INSERT INTO extensions (number, first_name, last_name, email, mobile_number, assigned_did, outbound_cid, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ext.Number, ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID,
+		ext.UserID, ext.LocationID, ext.SIPSecret, ext.CallerID, ext.MaxContacts, ext.VoicemailBoxID, enabled)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, _ := res.LastInsertId()
+	if ext.AssignedDID != "" {
+		_, _ = s.CreateInboundRoute(InboundRoute{
+			Name:            "DID -> Ext " + ext.Number,
+			DIDPattern:      ext.AssignedDID,
+			LocationID:      ext.LocationID,
+			DestinationType: "extension",
+			DestinationID:   ext.Number,
+			Priority:        50,
+			Enabled:         true,
+		})
+	}
+	return id, nil
+}
+
+// UpdateExtension updates an existing user extension's profile, DID, and CID settings.
+func (s *Store) UpdateExtension(ext Extension) error {
+	if ext.CallerID == "" && (ext.FirstName != "" || ext.LastName != "") {
+		ext.CallerID = strings.TrimSpace(ext.FirstName + " " + ext.LastName)
+	}
+	_, err := s.db.Exec(`
+		UPDATE extensions
+		SET first_name = ?, last_name = ?, email = ?, mobile_number = ?, assigned_did = ?, outbound_cid = ?,
+		    location_id = ?, sip_secret = ?, caller_id = ?, voicemail_box_id = ?
+		WHERE id = ?`,
+		ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID,
+		ext.LocationID, ext.SIPSecret, ext.CallerID, ext.VoicemailBoxID, ext.ID)
+	return err
 }
 
 

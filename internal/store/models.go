@@ -37,6 +37,12 @@ type User struct {
 type Extension struct {
 	ID             int64     `json:"id"`
 	Number         string    `json:"number"`
+	FirstName      string    `json:"first_name"`
+	LastName       string    `json:"last_name"`
+	Email          string    `json:"email"`
+	MobileNumber   string    `json:"mobile_number"`
+	AssignedDID    string    `json:"assigned_did"`
+	OutboundCID    string    `json:"outbound_cid"`
 	UserID         *int64    `json:"user_id"`
 	LocationID     *int64    `json:"location_id"`
 	SIPSecret      string    `json:"sip_secret"`

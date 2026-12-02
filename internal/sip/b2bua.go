@@ -666,9 +666,26 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 		recipient.UriParams.Add("transport", trunk.Transport)
 	}
 
+	cidUser := fromNum
+	cidName := fromNum
+	if ext, err := s.store.GetExtensionByNumber(fromNum); err == nil {
+		if ext.OutboundCID != "" {
+			cidUser = ext.OutboundCID
+		} else if ext.AssignedDID != "" {
+			cidUser = ext.AssignedDID
+		} else if ext.LocationID != nil {
+			if loc, lErr := s.store.GetLocationByID(*ext.LocationID); lErr == nil && loc.DefaultCallerID != "" {
+				cidUser = loc.DefaultCallerID
+			}
+		}
+		if ext.CallerID != "" {
+			cidName = ext.CallerID
+		}
+	}
+
 	fromHdr := sip.FromHeader{
-		DisplayName: fromNum,
-		Address:     sip.Uri{User: fromNum, Host: domain},
+		DisplayName: cidName,
+		Address:     sip.Uri{User: cidUser, Host: domain},
 	}
 	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, &fromHdr)
 	if err != nil {

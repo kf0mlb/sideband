@@ -52,7 +52,7 @@
     .modal-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:1rem; padding-top:0.75rem; border-top:1px solid var(--border); }
   </style>
 </head>
-<body x-data="{ tab: 'dashboard', modal: null }" @keydown.escape.window="modal = null">
+<body x-data="{ tab: 'dashboard', modal: null, editExt: {} }" @keydown.escape.window="modal = null">
   <aside class="sidebar">
     <div class="brand">
       <h1>Sideband PBX</h1>
@@ -156,12 +156,20 @@
           </div>
         </div>
         <table>
-          <thead><tr><th>Number</th><th>Caller ID</th><th>Location</th><th>SIP Secret</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Ext</th><th>Name</th><th>Email</th><th>Mobile</th><th>Assigned DID</th><th>Outbound CID</th><th>Location</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .Extensions}}
             <tr>
-              <td><strong>{{.Number}}</strong></td><td>{{.CallerID}}</td><td>{{.LocationName}}</td><td><code>{{.SIPSecret}}</code></td>
+              <td><strong>{{.Number}}</strong></td>
+              <td>{{.FirstName}} {{.LastName}}</td>
+              <td>{{.Email}}</td>
+              <td>{{.MobileNumber}}</td>
+              <td><code>{{.AssignedDID}}</code></td>
+              <td><code>{{.OutboundCID}}</code></td>
+              <td>{{.LocationName}}</td>
               <td>
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem"
+                  @click="editExt = {id:'{{.ID}}', number:'{{.Number}}', first:'{{.FirstName}}', last:'{{.LastName}}', email:'{{.Email}}', mobile:'{{.MobileNumber}}', did:'{{.AssignedDID}}', cid:'{{.OutboundCID}}', secret:'{{.SIPSecret}}', caller_id:'{{.CallerID}}'}; modal='edit-ext'">Edit</button>
                 <form method="POST" action="/extensions/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Delete</button>
@@ -645,7 +653,16 @@
       <div class="modal-header"><h3>New Extension (4-Digit)</h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/extensions/create">
         <div class="field"><label>Extension Number (4 digits)</label><input name="number" placeholder="1003" pattern="\d{4}" maxlength="4" required /></div>
-        <div class="field"><label>Caller ID Name</label><input name="caller_id" placeholder="Jane Doe" required /></div>
+        <div style="display:flex;gap:0.5rem">
+          <div class="field" style="flex:1"><label>First Name</label><input name="first_name" placeholder="Jane" required /></div>
+          <div class="field" style="flex:1"><label>Last Name</label><input name="last_name" placeholder="Doe" required /></div>
+        </div>
+        <div class="field"><label>Email Address</label><input name="email" type="email" placeholder="jane@example.com" /></div>
+        <div class="field"><label>Mobile Number</label><input name="mobile_number" placeholder="+15551234567" /></div>
+        <div style="display:flex;gap:0.5rem">
+          <div class="field" style="flex:1"><label>Assigned DID (auto-routes inbound)</label><input name="assigned_did" placeholder="+15552345678" /></div>
+          <div class="field" style="flex:1"><label>Outbound CID</label><input name="outbound_cid" placeholder="+15552345678" /></div>
+        </div>
         <div class="field"><label>SIP Secret</label><input name="sip_secret" placeholder="Strong secret" required /></div>
         <div class="field"><label>Primary Location</label>
           <select name="location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
@@ -654,6 +671,33 @@
           <select name="voicemail_box_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Extension</button></div>
+      </form>
+    </div>
+
+    <!-- Edit Extension -->
+    <div class="modal" x-show="modal === 'edit-ext'">
+      <div class="modal-header"><h3>Edit Extension <span x-text="editExt.number"></span></h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/extensions/update">
+        <input type="hidden" name="id" :value="editExt.id" />
+        <div style="display:flex;gap:0.5rem">
+          <div class="field" style="flex:1"><label>First Name</label><input name="first_name" x-model="editExt.first" required /></div>
+          <div class="field" style="flex:1"><label>Last Name</label><input name="last_name" x-model="editExt.last" required /></div>
+        </div>
+        <div class="field"><label>Email Address</label><input name="email" type="email" x-model="editExt.email" /></div>
+        <div class="field"><label>Mobile Number</label><input name="mobile_number" x-model="editExt.mobile" /></div>
+        <div style="display:flex;gap:0.5rem">
+          <div class="field" style="flex:1"><label>Assigned DID</label><input name="assigned_did" x-model="editExt.did" /></div>
+          <div class="field" style="flex:1"><label>Outbound CID</label><input name="outbound_cid" x-model="editExt.cid" /></div>
+        </div>
+        <div class="field"><label>Caller ID Display</label><input name="caller_id" x-model="editExt.caller_id" /></div>
+        <div class="field"><label>SIP Secret</label><input name="sip_secret" x-model="editExt.secret" required /></div>
+        <div class="field"><label>Primary Location</label>
+          <select name="location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="field"><label>Standalone Voicemail Box</label>
+          <select name="voicemail_box_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Changes</button></div>
       </form>
     </div>
 
