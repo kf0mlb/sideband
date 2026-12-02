@@ -6,16 +6,28 @@
   <title>Sideband PBX — Admin Console</title>
   <script defer src="https://unpkg.com/alpinejs@3.14.8/dist/cdn.min.js"></script>
   <style>
-    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --danger:#ef4444; --ok:#22c55e; }
+    :root { --bg:#0f172a; --sidebar:#0b1120; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --danger:#ef4444; --ok:#22c55e; }
     * { box-sizing: border-box; }
-    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
-    header { display:flex; justify-content:space-between; align-items:center; padding:1rem 2rem; background:#0b1120; border-bottom:1px solid var(--border); }
-    header h1 { margin:0; font-size:1.25rem; letter-spacing:0.03em; }
-    nav a { color:var(--accent); text-decoration:none; margin-left:1.25rem; font-weight:600; }
-    main { max-width:1280px; margin:1.5rem auto; padding:0 1.5rem; }
-    .tabs { display:flex; gap:0.5rem; margin-bottom:1.25rem; flex-wrap:wrap; }
-    .tabs button { background:var(--card); color:var(--text); border:1px solid var(--border); padding:0.5rem 1rem; border-radius:6px; cursor:pointer; }
-    .tabs button.active { background:var(--accent); color:#0f172a; font-weight:700; border-color:var(--accent); }
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); display:flex; min-height:100vh; }
+    aside.sidebar { width:245px; flex-shrink:0; background:var(--sidebar); border-right:1px solid var(--border); display:flex; flex-direction:column; padding:1.25rem 0.9rem; position:sticky; top:0; height:100vh; }
+    .brand { display:flex; align-items:center; justify-content:space-between; padding:0 0.5rem 1.25rem; border-bottom:1px solid var(--border); margin-bottom:1rem; }
+    .brand h1 { margin:0; font-size:1.1rem; letter-spacing:0.03em; }
+    .nav-list { display:flex; flex-direction:column; gap:0.35rem; flex:1; }
+    .nav-list button { width:100%; text-align:left; background:transparent; color:var(--muted); border:1px solid transparent; padding:0.6rem 0.75rem; border-radius:6px; cursor:pointer; font-size:0.9rem; font-weight:500; display:flex; justify-content:space-between; align-items:center; transition:all 0.12s ease; }
+    .nav-list button:hover { background:#1e293b88; color:var(--text); }
+    .nav-list button.active { background:#0ea5e922; color:var(--accent); border-color:#0ea5e955; font-weight:700; }
+    .nav-count { font-size:0.75rem; padding:0.1rem 0.45rem; border-radius:999px; background:#1e293b; color:var(--muted); }
+    .nav-list button.active .nav-count { background:#0ea5e933; color:var(--accent); }
+    .sidebar-footer { padding-top:1rem; border-top:1px solid var(--border); }
+    .sidebar-footer a { display:block; text-align:center; background:var(--accent); color:#0f172a; text-decoration:none; padding:0.55rem 0.75rem; border-radius:6px; font-weight:700; font-size:0.88rem; }
+    main { flex:1; min-width:0; max-width:1320px; padding:1.5rem 2rem; }
+    @media (max-width: 768px) {
+      body { flex-direction:column; }
+      aside.sidebar { width:100%; height:auto; position:static; border-right:none; border-bottom:1px solid var(--border); }
+      .nav-list { flex-direction:row; flex-wrap:wrap; }
+      .nav-list button { width:auto; }
+      main { padding:1rem; }
+    }
     .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:1rem; margin-bottom:1.5rem; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1rem 1.25rem; margin-bottom:1rem; }
     .card h2 { margin-top:0; font-size:1rem; color:var(--accent); }
@@ -30,22 +42,35 @@
   </style>
 </head>
 <body x-data="{ tab: 'dashboard' }">
-  <header>
-    <h1>Sideband PBX <span class="badge">MVP</span></h1>
-    <nav>
-      <a href="/">Admin Console</a>
-      <a href="/phone" target="_blank">Open WebRTC Softphone ↗</a>
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>Sideband PBX</h1>
+      <span class="badge">v0.2</span>
+    </div>
+    <nav class="nav-list">
+      <button :class="{active: tab==='dashboard'}" @click="tab='dashboard'">
+        <span>Dashboard</span>
+      </button>
+      <button :class="{active: tab==='extensions'}" @click="tab='extensions'">
+        <span>Extensions</span>
+        <span class="nav-count">{{len .Extensions}}</span>
+      </button>
+      <button :class="{active: tab==='routing'}" @click="tab='routing'">
+        <span>Ring Groups, IVR &amp; Queues</span>
+      </button>
+      <button :class="{active: tab==='trunks'}" @click="tab='trunks'">
+        <span>Trunks &amp; Routes</span>
+      </button>
+      <button :class="{active: tab==='org'}" @click="tab='org'">
+        <span>Locations, Depts &amp; VM</span>
+      </button>
     </nav>
-  </header>
+    <div class="sidebar-footer">
+      <a href="/phone" target="_blank">WebRTC Softphone ↗</a>
+    </div>
+  </aside>
 
   <main>
-    <div class="tabs">
-      <button :class="{active: tab==='dashboard'}" @click="tab='dashboard'">Dashboard</button>
-      <button :class="{active: tab==='extensions'}" @click="tab='extensions'">Extensions ({{len .Extensions}})</button>
-      <button :class="{active: tab==='routing'}" @click="tab='routing'">Ring Groups, IVR &amp; Queues</button>
-      <button :class="{active: tab==='trunks'}" @click="tab='trunks'">Trunks &amp; Routes</button>
-      <button :class="{active: tab==='org'}" @click="tab='org'">Locations, Depts &amp; VM</button>
-    </div>
 
     <!-- DASHBOARD -->
     <section x-show="tab==='dashboard'">
