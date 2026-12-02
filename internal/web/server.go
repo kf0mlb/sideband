@@ -52,6 +52,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/trunks/delete", s.handleDeleteTrunk)
 	mux.HandleFunc("/routes/inbound/create", s.handleCreateInboundRoute)
 	mux.HandleFunc("/routes/outbound/create", s.handleCreateOutboundRoute)
+	mux.HandleFunc("/routes/country/create", s.handleCreateCountryRule)
+	mux.HandleFunc("/routes/country/delete", s.handleDeleteCountryRule)
+	mux.HandleFunc("/cid/blacklist/create", s.handleCreateCIDBlacklist)
+	mux.HandleFunc("/cid/blacklist/delete", s.handleDeleteCIDBlacklist)
+	mux.HandleFunc("/cid/rules/create", s.handleCreateInboundCIDRule)
 	mux.HandleFunc("/voicemail/create", s.handleCreateVoicemail)
 	mux.HandleFunc("/locations/create", s.handleCreateLocation)
 
@@ -72,6 +77,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	trunks, _ := s.store.ListTrunks()
 	inRoutes, _ := s.store.ListInboundRoutes()
 	outRoutes, _ := s.store.ListOutboundRoutes()
+	countryRules, _ := s.store.ListCountryRules()
+	cidBlacklist, _ := s.store.ListCIDBlacklist()
+	cidRules, _ := s.store.ListInboundCIDRules()
 	cdrs, _ := s.store.ListRecentCDRs(25)
 
 	data := map[string]any{
@@ -81,6 +89,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"Trunks":         trunks,
 		"InboundRoutes":  inRoutes,
 		"OutboundRoutes": outRoutes,
+		"CountryRules":   countryRules,
+		"CIDBlacklist":   cidBlacklist,
+		"InboundCIDRules": cidRules,
 		"CDRs":           cdrs,
 		"Registrations":  s.sip.Registrar().AllBindings(),
 		"ActiveCalls":    s.sip.ActiveCallsSnapshot(),
@@ -148,14 +159,16 @@ func (s *Server) handleCreateTrunk(w http.ResponseWriter, r *http.Request) {
 	}
 	port, _ := strconv.Atoi(r.FormValue("port"))
 	_, err := s.store.CreateTrunk(store.Trunk{
-		Name:       r.FormValue("name"),
-		Host:       r.FormValue("host"),
-		Port:       port,
-		Transport:  r.FormValue("transport"),
-		Username:   r.FormValue("username"),
-		Password:   r.FormValue("password"),
-		FromDomain: r.FormValue("from_domain"),
-		Enabled:    true,
+		Name:         r.FormValue("name"),
+		Host:         r.FormValue("host"),
+		Port:         port,
+		Transport:    r.FormValue("transport"),
+		Username:     r.FormValue("username"),
+		Password:     r.FormValue("password"),
+		FromDomain:   r.FormValue("from_domain"),
+		Codecs:       r.FormValue("codecs"),
+		IsSBCGateway: r.FormValue("is_sbc_gateway") == "on",
+		Enabled:      true,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -245,6 +258,76 @@ func (s *Server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 		Timezone:        r.FormValue("timezone"),
 		DefaultCallerID: r.FormValue("default_caller_id"),
 		EmergencyCID:    r.FormValue("emergency_cid"),
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateCountryRule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, err := s.store.CreateCountryRule(store.CountryRuleRecord{
+		CountryCode: r.FormValue("country_code"),
+		Action:      r.FormValue("action"),
+		Description: r.FormValue("description"),
+		Enabled:     true,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteCountryRule(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteCountryRule(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateCIDBlacklist(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, err := s.store.CreateCIDBlacklist(r.FormValue("pattern"), r.FormValue("reason")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteCIDBlacklist(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteCIDBlacklist(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateInboundCIDRule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, err := s.store.CreateInboundCIDRule(store.InboundCIDRule{
+		Name:            r.FormValue("name"),
+		CIDPattern:      r.FormValue("cid_pattern"),
+		DIDPattern:      r.FormValue("did_pattern"),
+		RewriteNumber:   r.FormValue("rewrite_number"),
+		DestinationType: "extension",
+		DestinationID:   r.FormValue("destination_id"),
+		Priority:        100,
+		Enabled:         true,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

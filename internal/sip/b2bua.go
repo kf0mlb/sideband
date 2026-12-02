@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"sideband/internal/config"
+	"sideband/internal/dialplan"
 	"sideband/internal/media"
 	"sideband/internal/store"
 	"sideband/internal/webrtc"
@@ -319,6 +320,20 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 			isTrunkCall = true
 			direction = "inbound"
 			trunkName = trunk.Name
+			if reason, blocked := s.isCIDBlacklisted(fromNum); blocked {
+				log.Printf("sip: blocked inbound CID %s (%s)", fromNum, reason)
+				_ = tx.Respond(sip.NewResponseFromRequest(req, 603, "Decline", nil))
+				_ = s.store.InsertCDR(store.CDR{
+					CallID:      uuid.NewString(),
+					Direction:   "inbound",
+					FromNumber:  fromNum,
+					ToNumber:    toNum,
+					TrunkName:   trunkName,
+					StartedAt:   time.Now().UTC(),
+					Disposition: "blocked",
+				})
+				return
+			}
 		} else {
 			s.limiter.RecordFailure(srcIP)
 			_ = tx.Respond(sip.NewResponseFromRequest(req, 403, "Forbidden", nil))
@@ -385,7 +400,8 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 
 	go func() {
 		if isTrunkCall {
-			toNum = s.resolveInboundDID(toNum)
+			fromNum, toNum = s.applyInboundCIDAndDID(fromNum, toNum)
+			call.FromNumber = fromNum
 			call.ToNumber = toNum
 		}
 
@@ -425,9 +441,13 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 				dialNum = dialNum[r.StripDigits:]
 			}
 			dialNum = r.Prepend + dialNum
+			normalized := dialplan.NormalizeE164(dialNum, s.cfg.DefaultCountryCode, false)
+			if err := s.checkOutboundCountryAllowed(normalized); err != nil {
+				return err
+			}
 			call.Direction = "outbound"
 			call.TrunkName = trunk.Name
-			return s.dialSIPTrunk(ctx, call, fromNum, dialNum, trunk, legALocalPort)
+			return s.dialSIPTrunk(ctx, call, fromNum, normalized, trunk, legALocalPort)
 		}
 	}
 
@@ -470,7 +490,7 @@ func (s *Server) ringExtension(ctx context.Context, call *ActiveCall, fromNum, t
 				resCh <- legResult{err: err}
 				return
 			}
-			sdp := media.BuildSDPAudio(s.advertiseIP(), legBPort, time.Now().Unix())
+			sdp := media.BuildSDPAudioWithCodecs(s.advertiseIP(), legBPort, time.Now().Unix(), s.cfg.Codecs)
 			recipient, err := parseTargetURI(binding)
 			if err != nil {
 				resCh <- legResult{err: err}
@@ -539,7 +559,11 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	if err != nil {
 		return err
 	}
-	sdp := media.BuildSDPAudio(s.advertiseIP(), legBPort, time.Now().Unix())
+	codecs := s.cfg.Codecs
+	if trunk.Codecs != "" {
+		codecs = strings.Split(trunk.Codecs, ",")
+	}
+	sdp := media.BuildSDPAudioWithCodecs(s.advertiseIP(), legBPort, time.Now().Unix(), codecs)
 
 	domain := trunk.FromDomain
 	if domain == "" {
@@ -782,17 +806,71 @@ func (s *Server) matchTrunkBySource(srcIP string) *store.Trunk {
 	return nil
 }
 
-func (s *Server) resolveInboundDID(did string) string {
-	routes, err := s.store.ListInboundRoutes()
+func (s *Server) isCIDBlacklisted(cid string) (string, bool) {
+	entries, err := s.store.ListCIDBlacklist()
 	if err != nil {
-		return did
+		return "", false
 	}
-	for _, r := range routes {
-		if r.Enabled && matchPattern(r.DIDPattern, did) && r.DestinationType == "extension" {
-			return r.DestinationID
+	norm := dialplan.NormalizeE164(cid, s.cfg.DefaultCountryCode, false)
+	for _, e := range entries {
+		if matchPattern(e.Pattern, cid) || matchPattern(e.Pattern, norm) {
+			return e.Reason, true
 		}
 	}
-	return did
+	return "", false
+}
+
+func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string) {
+	normFrom := dialplan.NormalizeE164(fromNum, s.cfg.DefaultCountryCode, false)
+	normTo := dialplan.NormalizeE164(toNum, s.cfg.DefaultCountryCode, false)
+
+	// Check inbound CID rules first (can rewrite CID and/or override destination).
+	if cidRules, err := s.store.ListInboundCIDRules(); err == nil {
+		for _, r := range cidRules {
+			if !r.Enabled {
+				continue
+			}
+			if (matchPattern(r.CIDPattern, fromNum) || matchPattern(r.CIDPattern, normFrom)) &&
+				(matchPattern(r.DIDPattern, toNum) || matchPattern(r.DIDPattern, normTo)) {
+				if r.RewriteNumber != "" {
+					normFrom = r.RewriteNumber
+				}
+				if r.DestinationType == "extension" && r.DestinationID != "" {
+					return normFrom, r.DestinationID
+				}
+				break
+			}
+		}
+	}
+
+	routes, err := s.store.ListInboundRoutes()
+	if err != nil {
+		return normFrom, toNum
+	}
+	for _, r := range routes {
+		if r.Enabled && (matchPattern(r.DIDPattern, toNum) || matchPattern(r.DIDPattern, normTo)) && r.DestinationType == "extension" {
+			return normFrom, r.DestinationID
+		}
+	}
+	return normFrom, toNum
+}
+
+func (s *Server) checkOutboundCountryAllowed(e164 string) error {
+	records, err := s.store.ListCountryRules()
+	if err != nil || len(records) == 0 {
+		return nil
+	}
+	rules := make([]dialplan.CountryRule, 0, len(records))
+	for _, r := range records {
+		if r.Enabled {
+			rules = append(rules, dialplan.CountryRule{
+				CountryCode: r.CountryCode,
+				Action:      r.Action,
+				Description: r.Description,
+			})
+		}
+	}
+	return dialplan.CheckCountryAllowed(e164, rules)
 }
 
 func (s *Server) advertiseIP() string {

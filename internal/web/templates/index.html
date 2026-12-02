@@ -139,23 +139,28 @@
     <!-- TRUNKS & ROUTES -->
     <section x-show="tab==='trunks'" style="display:none">
       <div class="card">
-        <h2>Add SIP Trunk (e.g., Twilio)</h2>
+        <h2>Add SIP Trunk (Twilio / Yealink SBC Gateway)</h2>
         <form class="inline" method="POST" action="/trunks/create">
-          <input name="name" placeholder="Name (Twilio)" required />
+          <input name="name" placeholder="Name (Twilio / Branch SBC)" required />
           <input name="host" placeholder="Host (example.pstn.twilio.com)" required />
           <input name="port" type="number" value="5060" style="width:90px" />
           <select name="transport"><option value="udp">UDP</option><option value="tcp">TCP</option><option value="tls">TLS</option></select>
           <input name="username" placeholder="Username" />
           <input name="password" placeholder="Password" type="password" />
           <input name="from_domain" placeholder="From Domain" />
+          <input name="codecs" placeholder="Codecs (PCMU,PCMA,G722)" value="PCMU,PCMA" />
+          <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.85rem">
+            <input type="checkbox" name="is_sbc_gateway" /> SBC Gateway
+          </label>
           <button class="btn" type="submit">Add Trunk</button>
         </form>
         <table style="margin-top:1rem">
-          <thead><tr><th>Name</th><th>Host</th><th>Transport</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Name</th><th>Host</th><th>Transport</th><th>Codecs</th><th>Type</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .Trunks}}
             <tr>
-              <td>{{.Name}}</td><td>{{.Host}}:{{.Port}}</td><td>{{.Transport}}</td>
+              <td>{{.Name}}</td><td>{{.Host}}:{{.Port}}</td><td>{{.Transport}}</td><td>{{.Codecs}}</td>
+              <td>{{if .IsSBCGateway}}SBC Gateway{{else}}SIP Trunk{{end}}</td>
               <td>
                 <form method="POST" action="/trunks/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
@@ -164,7 +169,7 @@
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="4" style="color:var(--muted)">No SIP trunks configured</td></tr>
+            <tr><td colspan="6" style="color:var(--muted)">No SIP trunks configured</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -209,6 +214,79 @@
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Country Dialing Rules (E.164)</h2>
+          <form class="inline" method="POST" action="/routes/country/create">
+            <input name="country_code" placeholder="Code (e.g. 1, 44, 1900)" style="width:140px" required />
+            <select name="action"><option value="allow">Allow</option><option value="block">Block</option></select>
+            <input name="description" placeholder="Description" />
+            <button class="btn" type="submit">Add</button>
+          </form>
+          <table style="margin-top:0.75rem">
+            <thead><tr><th>Code</th><th>Action</th><th>Description</th><th></th></tr></thead>
+            <tbody>
+              {{range .CountryRules}}
+              <tr>
+                <td>+{{.CountryCode}}</td><td>{{.Action}}</td><td>{{.Description}}</td>
+                <td>
+                  <form method="POST" action="/routes/country/delete" style="display:inline">
+                    <input type="hidden" name="id" value="{{.ID}}" />
+                    <button class="btn-danger" type="submit">Del</button>
+                  </form>
+                </td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h2>Inbound CID Blacklist</h2>
+          <form class="inline" method="POST" action="/cid/blacklist/create">
+            <input name="pattern" placeholder="CID Pattern (e.g. +1800*)" required />
+            <input name="reason" placeholder="Reason (Spam)" />
+            <button class="btn" type="submit">Block</button>
+          </form>
+          <table style="margin-top:0.75rem">
+            <thead><tr><th>Pattern</th><th>Reason</th><th></th></tr></thead>
+            <tbody>
+              {{range .CIDBlacklist}}
+              <tr>
+                <td>{{.Pattern}}</td><td>{{.Reason}}</td>
+                <td>
+                  <form method="POST" action="/cid/blacklist/delete" style="display:inline">
+                    <input type="hidden" name="id" value="{{.ID}}" />
+                    <button class="btn-danger" type="submit">Del</button>
+                  </form>
+                </td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Inbound CID Rules (Rewrite &amp; VIP Routing)</h2>
+        <form class="inline" method="POST" action="/cid/rules/create">
+          <input name="name" placeholder="Rule Name" required />
+          <input name="cid_pattern" placeholder="CID Pattern (e.g. +1555*)" required />
+          <input name="did_pattern" placeholder="DID Pattern (*)" value="*" />
+          <input name="rewrite_number" placeholder="Rewrite CID (optional)" />
+          <input name="destination_id" placeholder="Override Ext (optional)" />
+          <button class="btn" type="submit">Add CID Rule</button>
+        </form>
+        <table style="margin-top:0.75rem">
+          <thead><tr><th>Name</th><th>CID</th><th>DID</th><th>Rewrite</th><th>Target Ext</th></tr></thead>
+          <tbody>
+            {{range .InboundCIDRules}}
+            <tr><td>{{.Name}}</td><td>{{.CIDPattern}}</td><td>{{.DIDPattern}}</td><td>{{.RewriteNumber}}</td><td>{{.DestinationID}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
       </div>
     </section>
 

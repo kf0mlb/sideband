@@ -12,12 +12,12 @@
 ---
 
 ## Milestone 1: Core Calling, Trunking & Numbering
-* [ ] User extensions & non-user/location destinations, each assignable to **Standalone Voicemail Boxes**
-* [ ] **Twilio Elastic SIP Trunking** + **Yealink SBC / Router-Mode** trunk support *(Note: Sideband's built-in STUN/TURN + TLS/SRTP + symmetric RTP also allows remote Yealink phones to register directly without a local SBC)*
-* [ ] Outbound routes & rules, **E.164 normalization**, and **allowed/blocked country codes**
-* [ ] **Inbound CID rules** & **inbound CID blacklist/rejection**
-* [ ] **Codec selection & ordering** (G.711 PCMU/PCMA, G.722, and Linux `cgo` `libopus` bridge)
-* [ ] Network configuration (static public IP vs. STUN discovery, interface binding)
+* [x] User extensions & non-user/location destinations, each assignable to **Standalone Voicemail Boxes**
+* [x] **Twilio Elastic SIP Trunking** + **Yealink SBC / Router-Mode** trunk support *(Note: Sideband's built-in STUN/TURN + TLS/SRTP + symmetric RTP also allows remote Yealink phones to register directly without a local SBC)*
+* [x] Outbound routes & rules, **E.164 normalization**, and **allowed/blocked country codes**
+* [x] **Inbound CID rules** & **inbound CID blacklist/rejection**
+* [x] **Codec selection & ordering** (G.711 PCMU/PCMA, G.722, and Linux `cgo` `libopus` bridge)
+* [x] Network configuration (static public IP vs. STUN discovery, interface binding)
 
 ## Milestone 2: Call Routing, Audio & Mid-Call Features
 * [ ] **Departments** & **Office Hours / Holidays** (location-aware schedules)

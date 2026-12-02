@@ -273,20 +273,54 @@ func ParseSDPAudio(sdp []byte) (ip string, port int, err error) {
 
 // BuildSDPAudio generates a clean G.711 (PCMU/PCMA) + RFC 2833 DTMF SDP body.
 func BuildSDPAudio(advertiseIP string, rtpPort int, sessionID int64) []byte {
+	return BuildSDPAudioWithCodecs(advertiseIP, rtpPort, sessionID, []string{"PCMU", "PCMA"})
+}
+
+// BuildSDPAudioWithCodecs generates an SDP body with the specified codec preference order.
+func BuildSDPAudioWithCodecs(advertiseIP string, rtpPort int, sessionID int64, codecs []string) []byte {
+	if len(codecs) == 0 {
+		codecs = []string{"PCMU", "PCMA"}
+	}
+	var pts []string
+	var rtpmaps strings.Builder
+	seen := make(map[string]bool)
+	for _, raw := range codecs {
+		c := strings.ToUpper(strings.TrimSpace(raw))
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		switch c {
+		case "PCMU":
+			pts = append(pts, "0")
+			rtpmaps.WriteString("a=rtpmap:0 PCMU/8000\r\n")
+		case "PCMA":
+			pts = append(pts, "8")
+			rtpmaps.WriteString("a=rtpmap:8 PCMA/8000\r\n")
+		case "G722":
+			pts = append(pts, "9")
+			rtpmaps.WriteString("a=rtpmap:9 G722/8000\r\n")
+		}
+	}
+	if len(pts) == 0 {
+		pts = []string{"0", "8"}
+		rtpmaps.WriteString("a=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\n")
+	}
+	pts = append(pts, "101")
+
 	sdp := fmt.Sprintf(
 		"v=0\r\n"+
 			"o=sideband %d %d IN IP4 %s\r\n"+
 			"s=Sideband PBX\r\n"+
 			"c=IN IP4 %s\r\n"+
 			"t=0 0\r\n"+
-			"m=audio %d RTP/AVP 0 8 101\r\n"+
-			"a=rtpmap:0 PCMU/8000\r\n"+
-			"a=rtpmap:8 PCMA/8000\r\n"+
+			"m=audio %d RTP/AVP %s\r\n"+
+			"%s"+
 			"a=rtpmap:101 telephone-event/8000\r\n"+
 			"a=fmtp:101 0-16\r\n"+
 			"a=ptime:20\r\n"+
 			"a=sendrecv\r\n",
-		sessionID, sessionID, advertiseIP, advertiseIP, rtpPort,
+		sessionID, sessionID, advertiseIP, advertiseIP, rtpPort, strings.Join(pts, " "), rtpmaps.String(),
 	)
 	return []byte(sdp)
 }

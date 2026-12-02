@@ -102,8 +102,37 @@ CREATE TABLE IF NOT EXISTS trunks (
 	password TEXT NOT NULL DEFAULT '',
 	from_domain TEXT NOT NULL DEFAULT '',
 	codecs TEXT NOT NULL DEFAULT 'PCMU,PCMA',
+	is_sbc_gateway INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS country_rules (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	country_code TEXT NOT NULL,
+	action TEXT NOT NULL DEFAULT 'allow',
+	description TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS cid_blacklist (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	pattern TEXT NOT NULL UNIQUE,
+	reason TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS inbound_cid_rules (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	cid_pattern TEXT NOT NULL,
+	did_pattern TEXT NOT NULL DEFAULT '*',
+	rewrite_name TEXT NOT NULL DEFAULT '',
+	rewrite_number TEXT NOT NULL DEFAULT '',
+	destination_type TEXT NOT NULL DEFAULT '',
+	destination_id TEXT NOT NULL DEFAULT '',
+	priority INTEGER NOT NULL DEFAULT 100,
+	enabled INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS inbound_routes (
@@ -143,7 +172,12 @@ CREATE TABLE IF NOT EXISTS cdrs (
 CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 `
 	_, err := s.db.Exec(schema)
-	return err
+	if err != nil {
+		return err
+	}
+	// Best-effort additive migration for existing dev DBs.
+	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN is_sbc_gateway INTEGER NOT NULL DEFAULT 0`)
+	return nil
 }
 
 func (s *Store) seedDefaults() error {
@@ -334,7 +368,7 @@ func (s *Store) CreateVoicemailBox(v VoicemailBox) (int64, error) {
 // ListTrunks returns all SIP trunks.
 func (s *Store) ListTrunks() ([]Trunk, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, host, port, transport, username, password, from_domain, codecs, enabled, created_at
+		SELECT id, name, host, port, transport, username, password, from_domain, codecs, is_sbc_gateway, enabled, created_at
 		FROM trunks ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
@@ -343,10 +377,11 @@ func (s *Store) ListTrunks() ([]Trunk, error) {
 	var out []Trunk
 	for rows.Next() {
 		var t Trunk
-		var enabledInt int
-		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.Codecs, &enabledInt, &t.CreatedAt); err != nil {
+		var sbcInt, enabledInt int
+		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.Codecs, &sbcInt, &enabledInt, &t.CreatedAt); err != nil {
 			return nil, err
 		}
+		t.IsSBCGateway = sbcInt == 1
 		t.Enabled = enabledInt == 1
 		out = append(out, t)
 	}
@@ -364,14 +399,18 @@ func (s *Store) CreateTrunk(t Trunk) (int64, error) {
 	if t.Codecs == "" {
 		t.Codecs = "PCMU,PCMA"
 	}
+	sbc := 0
+	if t.IsSBCGateway {
+		sbc = 1
+	}
 	enabled := 0
 	if t.Enabled {
 		enabled = 1
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, codecs, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.Codecs, enabled)
+		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, codecs, is_sbc_gateway, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.Codecs, sbc, enabled)
 	if err != nil {
 		return 0, err
 	}
@@ -485,4 +524,115 @@ func (s *Store) ListRecentCDRs(limit int) ([]CDR, error) {
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ListCountryRules returns all dialing country rules.
+func (s *Store) ListCountryRules() ([]CountryRuleRecord, error) {
+	rows, err := s.db.Query(`SELECT id, country_code, action, description, enabled FROM country_rules ORDER BY length(country_code) DESC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CountryRuleRecord
+	for rows.Next() {
+		var r CountryRuleRecord
+		var en int
+		if err := rows.Scan(&r.ID, &r.CountryCode, &r.Action, &r.Description, &en); err != nil {
+			return nil, err
+		}
+		r.Enabled = en == 1
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CreateCountryRule inserts a country allow/block rule.
+func (s *Store) CreateCountryRule(r CountryRuleRecord) (int64, error) {
+	en := 0
+	if r.Enabled {
+		en = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO country_rules (country_code, action, description, enabled) VALUES (?, ?, ?, ?)`,
+		r.CountryCode, r.Action, r.Description, en)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// DeleteCountryRule deletes a country rule by ID.
+func (s *Store) DeleteCountryRule(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM country_rules WHERE id = ?`, id)
+	return err
+}
+
+// ListCIDBlacklist returns all blocked inbound caller ID patterns.
+func (s *Store) ListCIDBlacklist() ([]CIDBlacklistEntry, error) {
+	rows, err := s.db.Query(`SELECT id, pattern, reason, created_at FROM cid_blacklist ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CIDBlacklistEntry
+	for rows.Next() {
+		var e CIDBlacklistEntry
+		if err := rows.Scan(&e.ID, &e.Pattern, &e.Reason, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// CreateCIDBlacklist adds a pattern to the inbound CID blacklist.
+func (s *Store) CreateCIDBlacklist(pattern, reason string) (int64, error) {
+	res, err := s.db.Exec(`INSERT INTO cid_blacklist (pattern, reason) VALUES (?, ?)`, pattern, reason)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// DeleteCIDBlacklist removes an entry from the CID blacklist.
+func (s *Store) DeleteCIDBlacklist(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM cid_blacklist WHERE id = ?`, id)
+	return err
+}
+
+// ListInboundCIDRules returns all inbound CID rewrite/routing rules ordered by priority.
+func (s *Store) ListInboundCIDRules() ([]InboundCIDRule, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, cid_pattern, did_pattern, rewrite_name, rewrite_number, destination_type, destination_id, priority, enabled
+		FROM inbound_cid_rules ORDER BY priority ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboundCIDRule
+	for rows.Next() {
+		var r InboundCIDRule
+		var en int
+		if err := rows.Scan(&r.ID, &r.Name, &r.CIDPattern, &r.DIDPattern, &r.RewriteName, &r.RewriteNumber, &r.DestinationType, &r.DestinationID, &r.Priority, &en); err != nil {
+			return nil, err
+		}
+		r.Enabled = en == 1
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CreateInboundCIDRule inserts an inbound CID rule.
+func (s *Store) CreateInboundCIDRule(r InboundCIDRule) (int64, error) {
+	en := 0
+	if r.Enabled {
+		en = 1
+	}
+	res, err := s.db.Exec(`
+		INSERT INTO inbound_cid_rules (name, cid_pattern, did_pattern, rewrite_name, rewrite_number, destination_type, destination_id, priority, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, r.CIDPattern, r.DIDPattern, r.RewriteName, r.RewriteNumber, r.DestinationType, r.DestinationID, r.Priority, en)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }

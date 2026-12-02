@@ -17,9 +17,12 @@ type Config struct {
 	TLSKeyFile  string `json:"tls_key_file"`
 
 	// ExternalIP is advertised in SIP Contact/Via and SDP c= when behind NAT.
-	// Leave empty to use the local interface IP.
-	ExternalIP string `json:"external_ip"`
-	SIPRealm   string `json:"sip_realm"`
+	// Leave empty to use STUN discovery (if STUNServer is set) or the local interface IP.
+	ExternalIP         string   `json:"external_ip"`
+	STUNServer         string   `json:"stun_server"`
+	SIPRealm           string   `json:"sip_realm"`
+	DefaultCountryCode string   `json:"default_country_code"`
+	Codecs             []string `json:"codecs"`
 
 	RTPPortMin int `json:"rtp_port_min"`
 	RTPPortMax int `json:"rtp_port_max"`
@@ -43,6 +46,8 @@ func Default() Config {
 		SIPTCPAddr:          ":5060",
 		SIPTLSAddr:          ":5061",
 		SIPRealm:            "sideband.local",
+		DefaultCountryCode:  "1",
+		Codecs:              []string{"PCMU", "PCMA", "G722"},
 		RTPPortMin:          10000,
 		RTPPortMax:          20000,
 		TURNAddr:            ":3478",
@@ -75,7 +80,9 @@ func Load(path string) (Config, error) {
 	applyEnv(&cfg.TLSCertFile, "SIDEBAND_TLS_CERT")
 	applyEnv(&cfg.TLSKeyFile, "SIDEBAND_TLS_KEY")
 	applyEnv(&cfg.ExternalIP, "SIDEBAND_EXTERNAL_IP")
+	applyEnv(&cfg.STUNServer, "SIDEBAND_STUN_SERVER")
 	applyEnv(&cfg.SIPRealm, "SIDEBAND_SIP_REALM")
+	applyEnv(&cfg.DefaultCountryCode, "SIDEBAND_DEFAULT_CC")
 	applyEnv(&cfg.TURNAddr, "SIDEBAND_TURN_ADDR")
 	applyEnv(&cfg.TURNUser, "SIDEBAND_TURN_USER")
 	applyEnv(&cfg.TURNPass, "SIDEBAND_TURN_PASS")

@@ -50,19 +50,51 @@ type Extension struct {
 	LocationName string `json:"location_name,omitempty"`
 }
 
-// Trunk represents an external SIP trunk (e.g., Twilio Elastic SIP Trunking).
+// Trunk represents an external SIP trunk (e.g., Twilio Elastic SIP Trunking or Yealink SBC).
 type Trunk struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	Host       string    `json:"host"`
-	Port       int       `json:"port"`
-	Transport  string    `json:"transport"` // udp, tcp, tls
-	Username   string    `json:"username"`
-	Password   string    `json:"password"`
-	FromDomain string    `json:"from_domain"`
-	Codecs     string    `json:"codecs"` // comma-separated, e.g. "PCMU,PCMA"
-	Enabled    bool      `json:"enabled"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID           int64     `json:"id"`
+	Name         string    `json:"name"`
+	Host         string    `json:"host"`
+	Port         int       `json:"port"`
+	Transport    string    `json:"transport"` // udp, tcp, tls
+	Username     string    `json:"username"`
+	Password     string    `json:"password"`
+	FromDomain   string    `json:"from_domain"`
+	Codecs       string    `json:"codecs"` // comma-separated, e.g. "PCMU,PCMA,G722"
+	IsSBCGateway bool      `json:"is_sbc_gateway"`
+	Enabled      bool      `json:"enabled"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// CountryRuleRecord persists allowed/blocked dialing country codes.
+type CountryRuleRecord struct {
+	ID          int64  `json:"id"`
+	CountryCode string `json:"country_code"`
+	Action      string `json:"action"` // allow, block
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+}
+
+// CIDBlacklistEntry blocks unwanted inbound caller IDs.
+type CIDBlacklistEntry struct {
+	ID        int64     `json:"id"`
+	Pattern   string    `json:"pattern"`
+	Reason    string    `json:"reason"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// InboundCIDRule matches an inbound caller ID (and optional DID) to rewrite CID or override routing.
+type InboundCIDRule struct {
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	CIDPattern      string `json:"cid_pattern"`
+	DIDPattern      string `json:"did_pattern"`
+	RewriteName     string `json:"rewrite_name"`
+	RewriteNumber   string `json:"rewrite_number"`
+	DestinationType string `json:"destination_type"`
+	DestinationID   string `json:"destination_id"`
+	Priority        int    `json:"priority"`
+	Enabled         bool   `json:"enabled"`
 }
 
 // InboundRoute maps an incoming DID pattern to a destination (extension, ring_group, queue, ivr, voicemail).

@@ -26,6 +26,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+	if cfg.ExternalIP == "" && cfg.STUNServer != "" {
+		if pubIP, stunErr := config.DiscoverPublicIP(cfg.STUNServer); stunErr != nil {
+			log.Printf("stun: discovery via %s failed (%v)", cfg.STUNServer, stunErr)
+		} else {
+			cfg.ExternalIP = pubIP
+			log.Printf("stun: discovered public IP %s", pubIP)
+		}
+	}
 
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
