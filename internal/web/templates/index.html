@@ -43,13 +43,15 @@
     button.btn-danger { background:var(--danger); color:#fff; border:none; padding:0.3rem 0.6rem; border-radius:4px; cursor:pointer; font-size:0.8rem; }
     .badge { display:inline-block; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.75rem; background:#0ea5e933; color:var(--accent); }
     .modal-backdrop { position:fixed; inset:0; background:rgba(2,6,23,0.75); display:flex; align-items:center; justify-content:center; padding:1rem; z-index:50; }
-    .modal { background:var(--card); border:1px solid var(--border); border-radius:10px; width:100%; max-width:480px; padding:1.25rem; box-shadow:0 24px 60px rgba(0,0,0,0.55); }
+    .modal { background:var(--card); border:1px solid var(--border); border-radius:10px; width:100%; max-width:760px; max-height:90vh; overflow-y:auto; padding:1.25rem 1.5rem; box-shadow:0 24px 60px rgba(0,0,0,0.55); }
     .modal-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; padding-bottom:0.6rem; border-bottom:1px solid var(--border); }
     .modal-header h3 { margin:0; font-size:1.05rem; color:var(--accent); }
     .modal-close { background:transparent; border:none; color:var(--muted); font-size:1.25rem; cursor:pointer; line-height:1; }
-    .form-grid { display:flex; flex-direction:column; gap:0.75rem; }
+    .form-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:0.75rem 1rem; align-items:start; }
+    .form-grid .span-2, .modal-actions { grid-column: 1 / -1; }
+    @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
     .field label { display:block; font-size:0.8rem; color:var(--muted); margin-bottom:0.25rem; font-weight:600; }
-    .modal-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:1rem; padding-top:0.75rem; border-top:1px solid var(--border); }
+    .modal-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.5rem; padding-top:0.75rem; border-top:1px solid var(--border); }
   </style>
 </head>
 <body x-data="{
@@ -721,17 +723,13 @@
       <div class="modal-header"><h3>New Extension (4-Digit)</h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/extensions/create">
         <div class="field"><label>Extension Number (4 digits)</label><input name="number" placeholder="1003" pattern="\d{4}" maxlength="4" required /></div>
-        <div style="display:flex;gap:0.5rem">
-          <div class="field" style="flex:1"><label>First Name</label><input name="first_name" placeholder="Jane" required /></div>
-          <div class="field" style="flex:1"><label>Last Name</label><input name="last_name" placeholder="Doe" required /></div>
-        </div>
+        <div class="field"><label>SIP Secret</label><input name="sip_secret" placeholder="Strong secret" required /></div>
+        <div class="field"><label>First Name</label><input name="first_name" placeholder="Jane" required /></div>
+        <div class="field"><label>Last Name</label><input name="last_name" placeholder="Doe" required /></div>
         <div class="field"><label>Email Address</label><input name="email" type="email" placeholder="jane@example.com" /></div>
         <div class="field"><label>Mobile Number</label><input name="mobile_number" placeholder="+15551234567" /></div>
-        <div style="display:flex;gap:0.5rem">
-          <div class="field" style="flex:1"><label>Assigned DID (auto-routes inbound)</label><input name="assigned_did" placeholder="+15552345678" /></div>
-          <div class="field" style="flex:1"><label>Outbound CID</label><input name="outbound_cid" placeholder="+15552345678" /></div>
-        </div>
-        <div class="field"><label>SIP Secret</label><input name="sip_secret" placeholder="Strong secret" required /></div>
+        <div class="field"><label>Assigned DID (auto-routes inbound)</label><input name="assigned_did" placeholder="+15552345678" /></div>
+        <div class="field"><label>Outbound CID</label><input name="outbound_cid" placeholder="+15552345678" /></div>
         <div class="field"><label>Access Role</label>
           <select name="role">
             {{range .AllRoles}}<option value="{{.}}" {{if eq (printf "%s" .) "user"}}selected{{end}}>{{.}}</option>{{end}}
@@ -740,7 +738,7 @@
         <div class="field"><label>Primary Location</label>
           <select name="location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
-        <div class="field"><label>Personal Voicemail Box</label>
+        <div class="field span-2"><label>Personal Voicemail Box</label>
           <select name="voicemail_box_id"><option value="">-- Auto-create personal VM (Recommended) --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Extension</button></div>
@@ -752,32 +750,23 @@
       <div class="modal-header"><h3>Edit Extension <span x-text="editExt.number"></span></h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/extensions/update">
         <input type="hidden" name="id" :value="editExt.id" />
-        <div style="display:flex;gap:0.5rem">
-          <div class="field" style="flex:1"><label>First Name</label><input name="first_name" x-model="editExt.first" required /></div>
-          <div class="field" style="flex:1"><label>Last Name</label><input name="last_name" x-model="editExt.last" required /></div>
-        </div>
+        <div class="field"><label>First Name</label><input name="first_name" x-model="editExt.first" required /></div>
+        <div class="field"><label>Last Name</label><input name="last_name" x-model="editExt.last" required /></div>
         <div class="field"><label>Email Address</label><input name="email" type="email" x-model="editExt.email" /></div>
         <div class="field"><label>Mobile Number</label><input name="mobile_number" x-model="editExt.mobile" /></div>
-        <div style="display:flex;gap:0.5rem">
-          <div class="field" style="flex:1"><label>Assigned DID</label><input name="assigned_did" x-model="editExt.did" /></div>
-          <div class="field" style="flex:1"><label>Outbound CID</label><input name="outbound_cid" x-model="editExt.cid" /></div>
-        </div>
+        <div class="field"><label>Assigned DID</label><input name="assigned_did" x-model="editExt.did" /></div>
+        <div class="field"><label>Outbound CID</label><input name="outbound_cid" x-model="editExt.cid" /></div>
         <div class="field"><label>Caller ID Display</label><input name="caller_id" x-model="editExt.caller_id" /></div>
+        <div class="field"><label>SIP Secret</label><input name="sip_secret" x-model="editExt.secret" required /></div>
         <div class="field"><label>Access Role</label>
           <select name="role" x-model="editExt.role">
             {{range .AllRoles}}<option value="{{.}}">{{.}}</option>{{end}}
           </select>
         </div>
-        <div class="field"><label>SIP Secret</label><input name="sip_secret" x-model="editExt.secret" required /></div>
-        <div class="field"><label>Access Role</label>
-          <select name="role">
-            {{range .AllRoles}}<option value="{{.}}" {{if eq (printf "%s" .) "user"}}selected{{end}}>{{.}}</option>{{end}}
-          </select>
-        </div>
         <div class="field"><label>Primary Location</label>
           <select name="location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
-        <div class="field"><label>Personal Voicemail Box</label>
+        <div class="field span-2"><label>Personal Voicemail Box</label>
           <select name="voicemail_box_id"><option value="">-- Auto-create personal VM (Recommended) --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Changes</button></div>
@@ -805,7 +794,7 @@
         <div class="field"><label>Ring Group Number</label><input name="number" placeholder="2000" required /></div>
         <div class="field"><label>Name</label><input name="name" placeholder="Sales" required /></div>
         <div class="field"><label>Strategy</label><select name="strategy"><option value="simultaneous">Simultaneous</option><option value="hunt">Hunt</option></select></div>
-        <div class="field">
+        <div class="field span-2">
           <label>Member Extensions</label>
           <input type="hidden" name="members" :value="selected.join(',')" />
           <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
@@ -839,7 +828,7 @@
         <div class="field"><label>Ring Group Number</label><input name="number" x-model="editRG.number" required /></div>
         <div class="field"><label>Name</label><input name="name" x-model="editRG.name" required /></div>
         <div class="field"><label>Strategy</label><select name="strategy" x-model="editRG.strategy"><option value="simultaneous">Simultaneous</option><option value="hunt">Hunt</option></select></div>
-        <div class="field">
+        <div class="field span-2">
           <label>Member Extensions</label>
           <input type="hidden" name="members" :value="editRG.members" />
           <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
@@ -872,9 +861,9 @@
         <div class="field"><label>IVR Number</label><input name="number" placeholder="3000" required /></div>
         <div class="field"><label>Name</label><input name="name" placeholder="Main Menu" required /></div>
         <div class="field"><label>Timeout (seconds)</label><input name="timeout_sec" type="number" value="10" /></div>
-        <div class="field">
+        <div class="field span-2">
           <label>DTMF Menu Options (0–9)</label>
-          <div style="display:flex;flex-direction:column;gap:0.35rem">
+          <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:0.4rem 0.75rem">
             <template x-for="d in [0,1,2,3,4,5,6,7,8,9]" :key="d">
               <div style="display:flex;gap:0.4rem;align-items:center">
                 <strong style="width:22px" x-text="d + ':'"></strong>
@@ -906,9 +895,9 @@
         <div class="field"><label>IVR Number</label><input name="number" x-model="editIVR.number" required /></div>
         <div class="field"><label>Name</label><input name="name" x-model="editIVR.name" required /></div>
         <div class="field"><label>Timeout (seconds)</label><input name="timeout_sec" type="number" x-model="editIVR.timeout_sec" /></div>
-        <div class="field">
+        <div class="field span-2">
           <label>DTMF Menu Options (0–9)</label>
-          <div style="display:flex;flex-direction:column;gap:0.35rem">
+          <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:0.4rem 0.75rem">
             <template x-for="d in [0,1,2,3,4,5,6,7,8,9]" :key="d">
               <div style="display:flex;gap:0.4rem;align-items:center">
                 <strong style="width:22px" x-text="d + ':'"></strong>
@@ -939,7 +928,7 @@
         <div class="field"><label>Queue Number</label><input name="number" placeholder="4000" required /></div>
         <div class="field"><label>Name</label><input name="name" placeholder="Support" required /></div>
         <div class="field"><label>Strategy</label><select name="strategy"><option value="ring_all">Ring All</option><option value="round_robin">Round Robin</option></select></div>
-        <div class="field">
+        <div class="field span-2">
           <label>Agent Extensions</label>
           <input type="hidden" name="agents" :value="selected.join(',')" />
           <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
@@ -973,7 +962,7 @@
         <div class="field"><label>Queue Number</label><input name="number" x-model="editQueue.number" required /></div>
         <div class="field"><label>Name</label><input name="name" x-model="editQueue.name" required /></div>
         <div class="field"><label>Strategy</label><select name="strategy" x-model="editQueue.strategy"><option value="ring_all">Ring All</option><option value="round_robin">Round Robin</option></select></div>
-        <div class="field">
+        <div class="field span-2">
           <label>Agent Extensions</label>
           <input type="hidden" name="agents" :value="editQueue.agents" />
           <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
@@ -1197,7 +1186,7 @@
         <div class="field"><label>Template Name</label><input name="name" placeholder="Yealink T46U" required /></div>
         <div class="field"><label>Vendor</label><input name="vendor" value="yealink" required /></div>
         <div class="field"><label>Model</label><input name="model" placeholder="T46U" required /></div>
-        <div class="field"><label>Config Body (Go text/template)</label><textarea name="config_body" rows="6" style="background:#0f172a;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%" required></textarea></div>
+        <div class="field span-2"><label>Config Body (Go text/template)</label><textarea name="config_body" rows="6" style="background:#0f172a;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%" required></textarea></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Template</button></div>
       </form>
     </div>
@@ -1209,7 +1198,7 @@
         <div class="field"><label>Name</label><input name="name" required /></div>
         <div class="field"><label>Event Type</label><select name="event_type"><option value="voicemail">voicemail</option><option value="missed_call">missed_call</option><option value="system_alert">system_alert</option></select></div>
         <div class="field"><label>Subject</label><input name="subject" required /></div>
-        <div class="field"><label>Body</label><textarea name="body" rows="4" style="background:#0f172a;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%" required></textarea></div>
+        <div class="field span-2"><label>Body</label><textarea name="body" rows="4" style="background:#0f172a;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%" required></textarea></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Template</button></div>
       </form>
     </div>
