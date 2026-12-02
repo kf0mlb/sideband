@@ -74,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ops/backup", s.requirePerm(security.PermManageSettings, s.handleRunBackup))
 	mux.HandleFunc("/ops/retention", s.requirePerm(security.PermManageSettings, s.handleRunRetention))
 	mux.HandleFunc("/settings/save", s.requirePerm(security.PermManageSettings, s.handleSaveSettings))
+	mux.HandleFunc("/settings/recording", s.requirePerm(security.PermManageSettings, s.handleToggleRecording))
 
 	// HTMX / Form actions (role-protected)
 	mux.HandleFunc("/extensions/create", s.requirePerm(security.PermManageUsers, s.handleCreateExtension))
@@ -759,6 +760,15 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		SecretKey: s.cfg.S3SecretKey,
 	})
 	s.store.InsertAuditLog("admin", "save_settings", s.cfgPath, "updated sideband.toml")
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleToggleRecording(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		s.cfg.RecordCalls = r.FormValue("record_calls") == "on"
+		_ = config.Save(s.cfgPath, s.cfg)
+		s.store.InsertAuditLog("admin", "toggle_recording", strconv.FormatBool(s.cfg.RecordCalls), "")
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 

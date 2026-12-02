@@ -68,6 +68,7 @@
 <body x-data="{
   tab: '{{.DefaultTab}}',
   callTab: 'ring_groups',
+  reportsTab: 'stats',
   settingsTab: 'network',
   modal: null,
   trunkModalTab: 'general',
@@ -120,17 +121,12 @@
       {{end}}
       {{if .Can.ManageUsers}}
       <button :class="{active: tab==='provisioning'}" @click="tab='provisioning'">
-        <span>Provisioning &amp; Directory</span>
-      </button>
-      {{end}}
-      {{if .Can.ManageSecurity}}
-      <button :class="{active: tab==='security'}" @click="tab='security'">
-        <span>Security &amp; TLS</span>
+        <span>Phones</span>
       </button>
       {{end}}
       {{if .Can.ViewReports}}
       <button :class="{active: tab==='reports'}" @click="tab='reports'">
-        <span>Reports, Backups &amp; Logs</span>
+        <span>Reports</span>
       </button>
       {{end}}
       {{if .Can.ManageUsers}}
@@ -156,8 +152,8 @@
   </aside>
 
   <!-- PAGE NAV (SECOND VERTICAL SIDEBAR) -->
-  <aside class="page-sidebar" x-show="tab==='routing' || tab==='settings'" style="display:none">
-    <div class="page-sidebar-title" x-text="tab==='routing' ? 'Call Handling' : 'Settings'"></div>
+  <aside class="page-sidebar" x-show="tab==='routing' || tab==='reports' || tab==='settings'" style="display:none">
+    <div class="page-sidebar-title" x-text="tab==='routing' ? 'Call Handling' : (tab==='reports' ? 'Reports' : 'Settings')"></div>
 
     <nav class="page-nav" x-show="tab==='routing'">
       <button :class="{active: callTab==='ring_groups'}" @click="callTab='ring_groups'">Ring Groups ({{len .RingGroups}})</button>
@@ -171,11 +167,23 @@
       {{end}}
     </nav>
 
+    <nav class="page-nav" x-show="tab==='reports'">
+      <button :class="{active: reportsTab==='stats'}" @click="reportsTab='stats'">Call Statistics</button>
+      <button :class="{active: reportsTab==='recordings'}" @click="reportsTab='recordings'">Call Recordings ({{len .Recordings}})</button>
+      <button :class="{active: reportsTab==='wallboard'}" @click="reportsTab='wallboard'">Live Wallboard</button>
+      <button :class="{active: reportsTab==='logs'}" @click="reportsTab='logs'">Audit &amp; Event Logs</button>
+    </nav>
+
     <nav class="page-nav" x-show="tab==='settings'">
       <button :class="{active: settingsTab==='network'}" @click="settingsTab='network'">Network &amp; SIP</button>
       <button :class="{active: settingsTab==='tls'}" @click="settingsTab='tls'">TLS &amp; Certificates</button>
-      <button :class="{active: settingsTab==='storage'}" @click="settingsTab='storage'">Storage &amp; Recording</button>
+      {{if .Can.ManageSecurity}}
+      <button :class="{active: settingsTab==='security'}" @click="settingsTab='security'">Security &amp; IP Rules</button>
+      {{end}}
+      <button :class="{active: settingsTab==='storage'}" @click="settingsTab='storage'">Storage &amp; Backups</button>
       <button :class="{active: settingsTab==='smtp'}" @click="settingsTab='smtp'">Email (SMTP)</button>
+      <button :class="{active: settingsTab==='templates'}" @click="settingsTab='templates'">Templates</button>
+      <button :class="{active: settingsTab==='phonebook'}" @click="settingsTab='phonebook'">Company Phone Book</button>
     </nav>
   </aside>
 
@@ -504,7 +512,7 @@
       {{end}}
     </section>
 
-    <!-- PROVISIONING & DIRECTORY -->
+    <!-- PHONES (AUTO-PROVISIONING) -->
     <section x-show="tab==='provisioning'" style="display:none">
       <div class="card">
         <div class="card-header">
@@ -531,130 +539,48 @@
           </tbody>
         </table>
       </div>
-
-      <div class="grid">
-        <div class="card">
-          <div class="card-header">
-            <h2>Phone Templates</h2>
-            <button class="btn" @click="modal='new-phone-tmpl'">+ New Template</button>
-          </div>
-          <table>
-            <thead><tr><th>Name</th><th>Vendor</th><th>Model</th></tr></thead>
-            <tbody>
-              {{range .PhoneTemplates}}
-              <tr><td>{{.Name}}</td><td>{{.Vendor}}</td><td>{{.Model}}</td></tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>Email Templates</h2>
-            <button class="btn" @click="modal='new-email-tmpl'">+ New Email Template</button>
-          </div>
-          <table>
-            <thead><tr><th>Name</th><th>Event</th><th>Subject</th></tr></thead>
-            <tbody>
-              {{range .EmailTemplates}}
-              <tr><td>{{.Name}}</td><td><code>{{.EventType}}</code></td><td>{{.Subject}}</td></tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h2>Company Phone Book (<a href="/directory/yealink.xml" target="_blank" style="color:var(--accent);font-size:0.85rem">Yealink XML ↗</a>)</h2>
-          <button class="btn" @click="modal='new-contact'">+ Add Contact</button>
-        </div>
-        <table>
-          <thead><tr><th>Name</th><th>Company</th><th>Phone</th><th>Ext</th><th>Email</th><th></th></tr></thead>
-          <tbody>
-            {{range .PhoneBook}}
-            <tr>
-              <td>{{.FirstName}} {{.LastName}}</td><td>{{.Company}}</td><td>{{.PhoneNumber}}</td><td>{{.Extension}}</td><td>{{.Email}}</td>
-              <td>
-                <form method="POST" action="/phonebook/delete" style="display:inline">
-                  <input type="hidden" name="id" value="{{.ID}}" />
-                  <button class="btn-danger" type="submit">Del</button>
-                </form>
-              </td>
-            </tr>
-            {{else}}
-            <tr><td colspan="6" style="color:var(--muted)">No external contacts added (internal extensions are included automatically in XML)</td></tr>
-            {{end}}
-          </tbody>
-        </table>
-      </div>
     </section>
 
-    <!-- SECURITY & TLS -->
-    <section x-show="tab==='security'" style="display:none">
-      <div class="card">
-        <div class="card-header">
-          <h2>IP Access Control (SIP Firewall &amp; Admin Console Restriction)</h2>
-          <button class="btn" @click="modal='new-ip-rule'">+ New IP Rule</button>
-        </div>
-        <table>
-          <thead><tr><th>IP / CIDR</th><th>Action</th><th>Description</th><th></th></tr></thead>
-          <tbody>
-            {{range .IPRules}}
-            <tr>
-              <td><code>{{.CIDR}}</code></td><td><code>{{.Action}}</code></td><td>{{.Description}}</td>
-              <td>
-                <form method="POST" action="/security/ip/delete" style="display:inline">
-                  <input type="hidden" name="id" value="{{.ID}}" />
-                  <button class="btn-danger" type="submit">Del</button>
-                </form>
-              </td>
-            </tr>
-            {{else}}
-            <tr><td colspan="4" style="color:var(--muted)">No IP rules configured (Admin Console open; SIP rate-limiter &amp; scanner blocker active)</td></tr>
-            {{end}}
-          </tbody>
-        </table>
-      </div>
-      <div class="card">
-        <h2>ACME / Let's Encrypt &amp; SIP Anti-Hacking</h2>
-        <p style="color:var(--muted);font-size:0.9rem;margin:0">
-          Set <code>SIDEBAND_ACME_DOMAIN</code> and <code>SIDEBAND_ACME_EMAIL</code> to automatically provision Let's Encrypt TLS certificates for both HTTPS/WSS and SIP-TLS (:5061).
-          Built-in SIP scanner detection (<code>friendly-scanner</code>, <code>sipvicious</code>, etc.) and failed-auth IP rate limiting are always active.
-        </p>
-      </div>
-    </section>
-
-    <!-- REPORTS, BACKUPS & LOGS -->
+    <!-- REPORTS (PAGE NAV IN SECOND SIDEBAR) -->
     <section x-show="tab==='reports'" style="display:none">
-      <div class="grid">
-        <div class="card">
-          <h2>30-Day Call Statistics</h2>
-          <table>
-            <tbody>
-              <tr><td>Total Calls</td><td><strong>{{.Stats.TotalCalls}}</strong></td></tr>
-              <tr><td>Answered / Missed / Blocked</td><td>{{.Stats.AnsweredCalls}} / {{.Stats.MissedCalls}} / {{.Stats.BlockedCalls}}</td></tr>
-              <tr><td>Inbound / Outbound / Internal</td><td>{{.Stats.InboundCalls}} / {{.Stats.OutboundCalls}} / {{.Stats.InternalCalls}}</td></tr>
-              <tr><td>Avg Answered Duration</td><td>{{.Stats.AvgDurationSec}}s</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="card">
-          <h2>System Backups &amp; S3 Retention</h2>
-          <p style="color:var(--muted);font-size:0.85rem;margin-top:0">
-            S3 / Spaces Status: <strong>{{if .S3Enabled}}Configured{{else}}Local Only (configure in Settings){{end}}</strong>
-          </p>
-          <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
-            <form method="POST" action="/ops/backup"><button class="btn" type="submit">Run Backup Now</button></form>
-            <form method="POST" action="/ops/retention" style="display:flex;gap:0.4rem">
-              <input name="retain_days" type="number" value="90" style="width:80px" />
-              <button class="btn-secondary" type="submit">Prune Old Logs</button>
-            </form>
-          </div>
-        </div>
+      <div class="card" x-show="reportsTab==='stats'">
+        <h2>30-Day Call Statistics</h2>
+        <table>
+          <tbody>
+            <tr><td>Total Calls</td><td><strong>{{.Stats.TotalCalls}}</strong></td></tr>
+            <tr><td>Answered / Missed / Blocked</td><td>{{.Stats.AnsweredCalls}} / {{.Stats.MissedCalls}} / {{.Stats.BlockedCalls}}</td></tr>
+            <tr><td>Inbound / Outbound / Internal</td><td>{{.Stats.InboundCalls}} / {{.OutboundCalls}} / {{.Stats.InternalCalls}}</td></tr>
+            <tr><td>Avg Answered Duration</td><td>{{.Stats.AvgDurationSec}}s</td></tr>
+          </tbody>
+        </table>
       </div>
 
-      <div class="card">
+      <div class="card" x-show="reportsTab==='recordings'">
+        <div class="card-header">
+          <h2>Call Recordings</h2>
+          <form method="POST" action="/settings/recording" style="display:flex;align-items:center;gap:0.6rem">
+            <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.88rem;cursor:pointer">
+              <input type="checkbox" name="record_calls" {{if .Config.RecordCalls}}checked{{end}} onchange="this.form.submit()" />
+              Enable Call Recording
+            </label>
+          </form>
+        </div>
+        <table>
+          <thead><tr><th>Time</th><th>From</th><th>To</th><th>Duration</th><th>Playback</th></tr></thead>
+          <tbody>
+            {{range .Recordings}}
+            <tr>
+              <td>{{.CreatedAt.Format "01-02 15:04"}}</td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td><td>{{.DurationSec}}s</td>
+              <td><audio controls preload="none" src="/recordings/audio?id={{.ID}}" style="height:28px"></audio></td>
+            </tr>
+            {{else}}
+            <tr><td colspan="5" style="color:var(--muted)">No call recordings yet</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card" x-show="reportsTab==='wallboard'">
         <div class="card-header">
           <h2>Live Contact Center Wallboard</h2>
           <button type="button" class="btn-secondary" onclick="refreshWallboard()">Refresh</button>
@@ -677,24 +603,7 @@
         </script>
       </div>
 
-      <div class="card">
-        <h2>Call Recordings</h2>
-        <table>
-          <thead><tr><th>Time</th><th>From</th><th>To</th><th>Duration</th><th>Playback</th></tr></thead>
-          <tbody>
-            {{range .Recordings}}
-            <tr>
-              <td>{{.CreatedAt.Format "01-02 15:04"}}</td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td><td>{{.DurationSec}}s</td>
-              <td><audio controls preload="none" src="/recordings/audio?id={{.ID}}" style="height:28px"></audio></td>
-            </tr>
-            {{else}}
-            <tr><td colspan="5" style="color:var(--muted)">No call recordings yet (enable Call Recording in Settings)</td></tr>
-            {{end}}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="grid">
+      <div class="grid" x-show="reportsTab==='logs'">
         <div class="card">
           <h2>Audit Logs</h2>
           <table>
@@ -765,9 +674,10 @@
     </section>
     <!-- SETTINGS (PAGE NAV IN SECOND SIDEBAR) -->
     <section x-show="tab==='settings'" style="display:none">
-      <div class="card">
+      <div class="card" x-show="settingsTab==='network' || settingsTab==='tls' || settingsTab==='storage' || settingsTab==='smtp'">
         <h2>System Settings (persisted to <code>{{.ConfigPath}}</code>)</h2>
         <form class="form-grid" method="POST" action="/settings/save">
+          {{if .Config.RecordCalls}}<input type="hidden" name="record_calls" value="on" />{{end}}
           <div class="field" x-show="settingsTab==='network'"><label>External Public IP (blank = auto/STUN)</label><input name="external_ip" value="{{.Config.ExternalIP}}" placeholder="203.0.113.10" /></div>
           <div class="field" x-show="settingsTab==='network'"><label>STUN Server (if External IP is blank)</label><input name="stun_server" value="{{.Config.STUNServer}}" placeholder="stun.l.google.com:19302" /></div>
           <div class="field" x-show="settingsTab==='network'"><label>SIP Realm</label><input name="sip_realm" value="{{.Config.SIPRealm}}" /></div>
@@ -778,11 +688,6 @@
           <div class="field" x-show="settingsTab==='tls'"><label>ACME / Let's Encrypt Domain</label><input name="acme_domain" value="{{.Config.ACMEDomain}}" placeholder="pbx.example.com" /></div>
           <div class="field" x-show="settingsTab==='tls'"><label>ACME Email</label><input name="acme_email" value="{{.Config.ACMEEmail}}" placeholder="admin@example.com" /></div>
 
-          <div class="field span-2" x-show="settingsTab==='storage'">
-            <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.9rem;color:var(--text)">
-              <input type="checkbox" name="record_calls" {{if .Config.RecordCalls}}checked{{end}} /> Enable Call Recording (writes mixed WAV + uploads to S3 if configured)
-            </label>
-          </div>
           <div class="field" x-show="settingsTab==='storage'"><label>S3 / DO Spaces Endpoint</label><input name="s3_endpoint" value="{{.Config.S3Endpoint}}" placeholder="nyc3.digitaloceanspaces.com" /></div>
           <div class="field" x-show="settingsTab==='storage'"><label>S3 Bucket</label><input name="s3_bucket" value="{{.Config.S3Bucket}}" /></div>
           <div class="field" x-show="settingsTab==='storage'"><label>S3 Region</label><input name="s3_region" value="{{.Config.S3Region}}" placeholder="nyc3" /></div>
@@ -797,6 +702,103 @@
 
           <div class="modal-actions"><button class="btn" type="submit">Save Settings to {{.ConfigPath}}</button></div>
         </form>
+      </div>
+
+      <div class="card" x-show="settingsTab==='storage'" style="margin-top:1rem">
+        <h2>System Backups &amp; Data Retention</h2>
+        <p style="color:var(--muted);font-size:0.85rem;margin-top:0">
+          S3 / Spaces Status: <strong>{{if .S3Enabled}}Configured{{else}}Local Only{{end}}</strong>
+        </p>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+          <form method="POST" action="/ops/backup"><button class="btn" type="submit">Run Backup Now</button></form>
+          <form method="POST" action="/ops/retention" style="display:flex;gap:0.4rem">
+            <input name="retain_days" type="number" value="90" style="width:80px" />
+            <button class="btn-secondary" type="submit">Prune Old Logs</button>
+          </form>
+        </div>
+      </div>
+
+      {{if .Can.ManageSecurity}}
+      <div class="card" x-show="settingsTab==='security'">
+        <div class="card-header">
+          <h2>IP Access Control (SIP Firewall &amp; Admin Console Restriction)</h2>
+          <button class="btn" @click="modal='new-ip-rule'">+ New IP Rule</button>
+        </div>
+        <table>
+          <thead><tr><th>IP / CIDR</th><th>Action</th><th>Description</th><th></th></tr></thead>
+          <tbody>
+            {{range .IPRules}}
+            <tr>
+              <td><code>{{.CIDR}}</code></td><td><code>{{.Action}}</code></td><td>{{.Description}}</td>
+              <td>
+                <form method="POST" action="/security/ip/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Del</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="4" style="color:var(--muted)">No IP rules configured (Admin Console open; SIP rate-limiter &amp; scanner blocker active)</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{end}}
+
+      <div class="grid" x-show="settingsTab==='templates'">
+        <div class="card">
+          <div class="card-header">
+            <h2>Phone Templates</h2>
+            <button class="btn" @click="modal='new-phone-tmpl'">+ New Template</button>
+          </div>
+          <table>
+            <thead><tr><th>Name</th><th>Vendor</th><th>Model</th></tr></thead>
+            <tbody>
+              {{range .PhoneTemplates}}
+              <tr><td>{{.Name}}</td><td>{{.Vendor}}</td><td>{{.Model}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h2>Email Templates</h2>
+            <button class="btn" @click="modal='new-email-tmpl'">+ New Email Template</button>
+          </div>
+          <table>
+            <thead><tr><th>Name</th><th>Event</th><th>Subject</th></tr></thead>
+            <tbody>
+              {{range .EmailTemplates}}
+              <tr><td>{{.Name}}</td><td><code>{{.EventType}}</code></td><td>{{.Subject}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" x-show="settingsTab==='phonebook'">
+        <div class="card-header">
+          <h2>Company Phone Book (<a href="/directory/yealink.xml" target="_blank" style="color:var(--accent);font-size:0.85rem">Yealink XML ↗</a>)</h2>
+          <button class="btn" @click="modal='new-contact'">+ Add Contact</button>
+        </div>
+        <table>
+          <thead><tr><th>Name</th><th>Company</th><th>Phone</th><th>Ext</th><th>Email</th><th></th></tr></thead>
+          <tbody>
+            {{range .PhoneBook}}
+            <tr>
+              <td>{{.FirstName}} {{.LastName}}</td><td>{{.Company}}</td><td>{{.PhoneNumber}}</td><td>{{.Extension}}</td><td>{{.Email}}</td>
+              <td>
+                <form method="POST" action="/phonebook/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Del</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="6" style="color:var(--muted)">No external contacts added (internal extensions are included automatically in XML)</td></tr>
+            {{end}}
+          </tbody>
+        </table>
       </div>
     </section>
   </main>
