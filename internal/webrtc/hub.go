@@ -435,13 +435,32 @@ func (h *Hub) HandleVoipTestWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		var msg SignalMessage
-		if err := ws.ReadJSON(&msg); err != nil {
+		msgType, data, err := ws.ReadMessage()
+		if err != nil {
 			return
+		}
+		// Binary frames are used for upload throughput measurement.
+		if msgType == 2 { // websocket.BinaryMessage
+			continue
+		}
+		var msg SignalMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
 		}
 		switch msg.Type {
 		case "ping":
 			sendJSON(SignalMessage{Type: "pong"})
+		case "speedtest_down":
+			// Send 1 MB of binary payload in 64 KB chunks for download speed measurement.
+			chunk := make([]byte, 64*1024)
+			wsMu.Lock()
+			for i := 0; i < 16; i++ {
+				_ = ws.WriteMessage(2, chunk)
+			}
+			_ = ws.WriteJSON(SignalMessage{Type: "speedtest_down_done"})
+			wsMu.Unlock()
+		case "speedtest_up_done":
+			sendJSON(SignalMessage{Type: "speedtest_up_ack"})
 		case "ice_candidate":
 			if pc != nil && msg.Candidate != nil {
 				_ = pc.AddICECandidate(*msg.Candidate)

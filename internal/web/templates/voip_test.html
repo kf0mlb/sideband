@@ -3,44 +3,62 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sideband — Browser VoIP Connectivity Test</title>
+  <title>Sideband — VoIP Quality &amp; Connectivity Diagnostic</title>
   <style>
-    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --danger:#ef4444; }
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#eab308; --danger:#ef4444; }
+    * { box-sizing:border-box; }
     body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; padding:1rem; }
-    .panel { width:100%; max-width:560px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.5rem; box-shadow:0 20px 50px rgba(0,0,0,0.45); }
-    h1 { margin:0 0 0.5rem; font-size:1.2rem; color:var(--accent); }
-    p { margin:0 0 1rem; color:var(--muted); font-size:0.9rem; }
-    .checks { display:flex; flex-direction:column; gap:0.6rem; margin-bottom:1.25rem; }
-    .check { display:flex; justify-content:space-between; align-items:center; padding:0.65rem 0.85rem; background:#0f172a; border:1px solid var(--border); border-radius:8px; font-size:0.9rem; }
+    .panel { width:100%; max-width:680px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.5rem; box-shadow:0 20px 50px rgba(0,0,0,0.45); }
+    h1 { margin:0 0 0.35rem; font-size:1.25rem; color:var(--accent); }
+    p { margin:0 0 1.25rem; color:var(--muted); font-size:0.9rem; }
+    .metrics { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:0.75rem; margin-bottom:1.25rem; }
+    .metric { background:#0f172a; border:1px solid var(--border); border-radius:8px; padding:0.75rem; }
+    .metric .label { font-size:0.75rem; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em; }
+    .metric .val { font-size:1.35rem; font-weight:700; margin-top:0.25rem; }
+    .checks { display:flex; flex-direction:column; gap:0.5rem; margin-bottom:1.25rem; }
+    .check { display:flex; justify-content:space-between; align-items:center; padding:0.55rem 0.85rem; background:#0f172a; border:1px solid var(--border); border-radius:8px; font-size:0.88rem; }
     .pill { font-size:0.75rem; padding:0.2rem 0.55rem; border-radius:999px; background:#334155; color:var(--muted); font-weight:700; }
     .pill.ok { background:#166534; color:#bbf7d0; }
+    .pill.warn { background:#854d0e; color:#fef08a; }
     .pill.fail { background:#7f1d1d; color:#fecaca; }
     .row { display:flex; gap:0.5rem; }
-    button { flex:1; padding:0.65rem; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:var(--accent); color:#0f172a; }
+    button { flex:1; padding:0.7rem; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:var(--accent); color:#0f172a; font-size:0.95rem; }
     button.danger { background:var(--danger); color:#fff; }
   </style>
 </head>
 <body>
   <div class="panel">
-    <h1>Sideband Browser VoIP &amp; WebRTC Diagnostic</h1>
-    <p>Tests signaling reachability, microphone access, STUN/TURN ICE gathering, and two-way RTP audio echo.</p>
+    <h1>Sideband VoIP Quality &amp; Network Diagnostic</h1>
+    <p>Measures WebSocket RTT, PBX speedtest (Up/Down Mbps), STUN/TURN ICE path, jitter, packet loss, audio bitrate, and estimated MOS.</p>
+
+    <div class="metrics">
+      <div class="metric"><div class="label">Est. MOS</div><div class="val" id="mMOS">--</div></div>
+      <div class="metric"><div class="label">RTP RTT</div><div class="val" id="mRTT">-- ms</div></div>
+      <div class="metric"><div class="label">Jitter</div><div class="val" id="mJitter">-- ms</div></div>
+      <div class="metric"><div class="label">Packet Loss</div><div class="val" id="mLoss">-- %</div></div>
+      <div class="metric"><div class="label">Bitrate (Up/Dn)</div><div class="val" id="mBitrate">-- kbps</div></div>
+      <div class="metric"><div class="label">Speedtest (Up/Dn)</div><div class="val" id="mSpeed">-- Mbps</div></div>
+    </div>
 
     <div class="checks">
-      <div class="check"><span>1. WebSocket Signaling Latency</span><span id="cWS" class="pill">Pending</span></div>
-      <div class="check"><span>2. Microphone Permission</span><span id="cMic" class="pill">Pending</span></div>
-      <div class="check"><span>3. ICE / STUN / TURN Candidates</span><span id="cICE" class="pill">Pending</span></div>
-      <div class="check"><span>4. Two-Way WebRTC Audio Echo</span><span id="cEcho" class="pill">Pending</span></div>
+      <div class="check"><span>WebSocket Signaling</span><span id="cWS" class="pill">Pending</span></div>
+      <div class="check"><span>Microphone Access</span><span id="cMic" class="pill">Pending</span></div>
+      <div class="check"><span>ICE / STUN / TURN Path</span><span id="cICE" class="pill">Pending</span></div>
+      <div class="check"><span>Two-Way RTP Echo</span><span id="cEcho" class="pill">Pending</span></div>
     </div>
 
     <div class="row">
-      <button id="startBtn" onclick="runTest()">Run Connectivity &amp; Echo Test</button>
-      <button id="stopBtn" class="danger" onclick="stopTest()" style="display:none">Stop Echo</button>
+      <button id="startBtn" onclick="runTest()">Run Full VoIP Diagnostic</button>
+      <button id="stopBtn" class="danger" onclick="stopTest()" style="display:none">Stop Test</button>
     </div>
     <audio id="echoAudio" autoplay></audio>
   </div>
 
   <script>
-    let ws, pc, stream;
+    let ws, pc, stream, statsTimer;
+    let prevBytesSent = 0, prevBytesRecv = 0, prevTs = 0;
+    let downStart = 0, downBytes = 0, upStart = 0;
+    let upMbps = '--', dnMbps = '--';
 
     function setPill(id, text, cls) {
       const el = document.getElementById(id);
@@ -48,30 +66,65 @@
       el.className = 'pill' + (cls ? ' ' + cls : '');
     }
 
+    function calcMOS(rttMs, jitterMs, lossPct) {
+      const effectiveLatency = rttMs / 2 + jitterMs * 2 + 10;
+      let r = 93.2 - (effectiveLatency > 160 ? (effectiveLatency - 120) / 10 : effectiveLatency / 40);
+      r = r - (lossPct * 2.5);
+      r = Math.max(0, Math.min(100, r));
+      const mos = 1 + 0.035 * r + r * (r - 60) * (100 - r) * 7e-6;
+      return Math.max(1.0, Math.min(4.5, mos));
+    }
+
     async function runTest() {
       stopTest();
+      prevBytesSent = 0; prevBytesRecv = 0; prevTs = 0;
+      upMbps = '--'; dnMbps = '--';
+      document.getElementById('mMOS').textContent = '--';
+      document.getElementById('mRTT').textContent = '-- ms';
+      document.getElementById('mJitter').textContent = '-- ms';
+      document.getElementById('mLoss').textContent = '-- %';
+      document.getElementById('mBitrate').textContent = '-- kbps';
+      document.getElementById('mSpeed').textContent = 'Running...';
       setPill('cWS', 'Testing...', '');
-      setPill('cMic', 'Pending', '');
-      setPill('cICE', 'Pending', '');
-      setPill('cEcho', 'Pending', '');
 
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       ws = new WebSocket(`${proto}://${location.host}/ws/voip-test`);
+      ws.binaryType = 'arraybuffer';
 
       ws.onerror = () => setPill('cWS', 'Failed', 'fail');
-      ws.onopen = async () => {
+      ws.onopen = () => {
         const t0 = performance.now();
         ws.send(JSON.stringify({ type: 'ping' }));
 
         ws.onmessage = async (ev) => {
+          if (ev.data instanceof ArrayBuffer) {
+            downBytes += ev.data.byteLength;
+            return;
+          }
           const msg = JSON.parse(ev.data);
           if (msg.type === 'pong') {
-            const rtt = Math.round(performance.now() - t0);
-            setPill('cWS', `OK (${rtt} ms)`, 'ok');
+            setPill('cWS', `OK (${Math.round(performance.now() - t0)} ms)`, 'ok');
+            downBytes = 0;
+            downStart = performance.now();
+            ws.send(JSON.stringify({ type: 'speedtest_down' }));
+          } else if (msg.type === 'speedtest_down_done') {
+            const sec = Math.max(0.001, (performance.now() - downStart) / 1000);
+            dnMbps = ((downBytes * 8) / sec / 1e6).toFixed(1);
+            document.getElementById('mSpeed').textContent = `-- / ${dnMbps} Mbps`;
+            // Run 1 MB upload burst
+            const chunk = new Uint8Array(64 * 1024);
+            upStart = performance.now();
+            for (let i = 0; i < 16; i++) ws.send(chunk);
+            ws.send(JSON.stringify({ type: 'speedtest_up_done' }));
+          } else if (msg.type === 'speedtest_up_ack') {
+            const sec = Math.max(0.001, (performance.now() - upStart) / 1000);
+            upMbps = (((1024 * 1024) * 8) / sec / 1e6).toFixed(1);
+            document.getElementById('mSpeed').textContent = `${upMbps} / ${dnMbps} Mbps`;
             await startMediaAndICE();
           } else if (msg.type === 'echo_answer') {
             await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
-            setPill('cEcho', 'Connected (Speak to hear echo)', 'ok');
+            setPill('cEcho', 'Active (Live Stats)', 'ok');
+            statsTimer = setInterval(pollStats, 1000);
           } else if (msg.type === 'ice_candidate' && pc && msg.candidate) {
             await pc.addIceCandidate(msg.candidate);
           } else if (msg.type === 'error') {
@@ -85,7 +138,7 @@
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         setPill('cMic', 'Granted', 'ok');
-      } catch (e) {
+      } catch {
         setPill('cMic', 'Denied', 'fail');
         return;
       }
@@ -110,7 +163,46 @@
       document.getElementById('stopBtn').style.display = 'block';
     }
 
+    async function pollStats() {
+      if (!pc) return;
+      const stats = await pc.getStats();
+      let rttMs = 0, jitterMs = 0, lossPct = 0, bytesSent = 0, bytesRecv = 0;
+
+      stats.forEach(rep => {
+        if (rep.type === 'candidate-pair' && rep.state === 'succeeded' && rep.currentRoundTripTime != null) {
+          rttMs = rep.currentRoundTripTime * 1000;
+        }
+        if (rep.type === 'inbound-rtp' && rep.kind === 'audio') {
+          if (rep.jitter != null) jitterMs = rep.jitter * 1000;
+          const total = (rep.packetsReceived || 0) + (rep.packetsLost || 0);
+          if (total > 0) lossPct = ((rep.packetsLost || 0) / total) * 100;
+          bytesRecv = rep.bytesReceived || 0;
+        }
+        if (rep.type === 'outbound-rtp' && rep.kind === 'audio') {
+          bytesSent = rep.bytesSent || 0;
+        }
+      });
+
+      const now = performance.now();
+      if (prevTs > 0) {
+        const dt = (now - prevTs) / 1000;
+        const upKbps = Math.round(((bytesSent - prevBytesSent) * 8) / dt / 1000);
+        const dnKbps = Math.round(((bytesRecv - prevBytesRecv) * 8) / dt / 1000);
+        document.getElementById('mBitrate').textContent = `${Math.max(0, upKbps)} / ${Math.max(0, dnKbps)} kbps`;
+      }
+      prevBytesSent = bytesSent;
+      prevBytesRecv = bytesRecv;
+      prevTs = now;
+
+      const mos = calcMOS(rttMs, jitterMs, lossPct);
+      document.getElementById('mMOS').textContent = mos.toFixed(2);
+      document.getElementById('mRTT').textContent = rttMs.toFixed(1) + ' ms';
+      document.getElementById('mJitter').textContent = jitterMs.toFixed(1) + ' ms';
+      document.getElementById('mLoss').textContent = lossPct.toFixed(2) + ' %';
+    }
+
     function stopTest() {
+      if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
       if (pc) { pc.close(); pc = null; }
       if (ws) { ws.close(); ws = null; }
       if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
