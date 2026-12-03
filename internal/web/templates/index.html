@@ -36,17 +36,15 @@
     .user-dropdown button, .user-dropdown a { display:flex; align-items:center; justify-content:space-between; width:100%; text-align:left; background:transparent; color:var(--text); border:none; padding:0.45rem 0.65rem; border-radius:5px; font-size:0.84rem; text-decoration:none; cursor:pointer; }
     .user-dropdown button:hover, .user-dropdown a:hover { background:var(--hover-bg); }
     .app-shell { display:flex; flex:1; min-height:calc(100vh - 52px); }
-    aside.sidebar { width:210px; flex-shrink:0; background:var(--sidebar); border-right:1px solid var(--border); display:flex; flex-direction:column; padding:1rem 0.75rem; position:sticky; top:52px; height:calc(100vh - 52px); }
-    .nav-list { display:flex; flex-direction:column; gap:0.3rem; flex:1; }
-    .nav-list button { width:100%; text-align:left; background:transparent; color:var(--muted); border:1px solid transparent; padding:0.58rem 0.75rem; border-radius:6px; cursor:pointer; font-size:0.9rem; font-weight:500; display:flex; justify-content:space-between; align-items:center; transition:all 0.12s ease; }
-    .nav-list button:hover { background:var(--hover-bg); color:var(--text); }
-    .nav-list button.active { background:var(--active-bg); color:var(--accent); border-color:var(--accent); font-weight:700; }
-    .nav-count { font-size:0.75rem; padding:0.1rem 0.45rem; border-radius:999px; background:var(--secondary-bg); color:var(--muted); }
-    .nav-list button.active .nav-count { background:var(--active-bg); color:var(--accent); }
-    .sidebar-footer { padding-top:0.85rem; border-top:1px solid var(--border); }
-    .sidebar-footer button { width:100%; text-align:left; background:transparent; color:var(--muted); border:1px solid transparent; padding:0.55rem 0.75rem; border-radius:6px; cursor:pointer; font-size:0.88rem; font-weight:600; display:flex; justify-content:space-between; align-items:center; }
-    .sidebar-footer button:hover { background:var(--hover-bg); color:var(--text); }
-    .sidebar-footer button.active { background:var(--active-bg); color:var(--accent); border-color:var(--accent); }
+    aside.sidebar { width:76px; flex-shrink:0; background:var(--sidebar); border-right:1px solid var(--border); display:flex; flex-direction:column; padding:0.75rem 0.35rem; position:sticky; top:52px; height:calc(100vh - 52px); }
+    .nav-list { display:flex; flex-direction:column; gap:0.35rem; flex:1; }
+    .nav-list button, .sidebar-footer button { position:relative; width:100%; text-align:center; background:transparent; color:var(--muted); border:1px solid transparent; padding:0.55rem 0.25rem; border-radius:8px; cursor:pointer; font-size:0.68rem; font-weight:600; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:0.25rem; line-height:1.1; transition:all 0.12s ease; }
+    .nav-list button svg, .sidebar-footer button svg { width:20px; height:20px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+    .nav-list button:hover, .sidebar-footer button:hover { background:var(--hover-bg); color:var(--text); }
+    .nav-list button.active, .sidebar-footer button.active { background:var(--active-bg); color:var(--accent); border-color:var(--accent); font-weight:700; }
+    .nav-count { position:absolute; top:3px; right:4px; font-size:0.62rem; padding:0.06rem 0.32rem; border-radius:999px; background:var(--secondary-bg); color:var(--muted); line-height:1.2; }
+    .nav-list button.active .nav-count { background:var(--accent-solid); color:var(--accent-text); }
+    .sidebar-footer { padding-top:0.65rem; border-top:1px solid var(--border); }
     main { flex:1; min-width:0; max-width:1360px; padding:1.5rem 2rem; }
     .softphone-drawer { position:fixed; top:52px; right:0; bottom:0; width:390px; max-width:100vw; background:var(--sidebar); border-left:1px solid var(--border); box-shadow:-12px 0 40px rgba(0,0,0,0.28); z-index:42; display:flex; flex-direction:column; transform:translateX(100%); visibility:hidden; pointer-events:none; transition:transform 0.22s ease, visibility 0.22s ease; }
     .softphone-drawer.open { transform:translateX(0); visibility:visible; pointer-events:auto; }
@@ -188,8 +186,9 @@
           <span style="color:var(--muted);font-size:0.75rem">▾</span>
         </button>
         <div class="user-dropdown" x-show="userMenuOpen" style="display:none">
-          <div style="padding:0.4rem 0.65rem;border-bottom:1px solid var(--border);margin-bottom:0.3rem">
-            <div style="font-size:0.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Set Status</div>
+          <div style="padding:0.4rem 0.65rem;border-bottom:1px solid var(--border);margin-bottom:0.3rem;display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:0.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Set Status</span>
+            <span class="badge">{{.CurrentRole}}</span>
           </div>
           <button @click="setQuickPresence('available')"><span>● Available</span><span style="color:var(--ok)" x-show="myPresence==='available'">✓</span></button>
           <button @click="setQuickPresence('away')"><span>◐ Away</span><span style="color:var(--warn)" x-show="myPresence==='away'">✓</span></button>
@@ -209,33 +208,39 @@
   <!-- LEFT APP RAIL -->
   <aside class="sidebar">
     <nav class="nav-list">
-      <button :class="{active: tab==='team'}" @click="tab='team'; refreshTeam()">
+      <button :class="{active: tab==='team'}" @click="tab='team'; refreshTeam()" title="Team">
+        <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span>Team</span>
       </button>
-      <button :class="{active: tab==='calls'}" @click="tab='calls'">
+      <button :class="{active: tab==='calls'}" @click="tab='calls'" title="Calls">
+        <svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
         <span>Calls</span>
-        <span class="nav-count">{{len .MyCalls}}</span>
+        {{if gt (len .MyCalls) 0}}<span class="nav-count">{{len .MyCalls}}</span>{{end}}
       </button>
-      <button :class="{active: tab==='panel'}" @click="tab='panel'; if(window.refreshPanel) refreshPanel()">
+      <button :class="{active: tab==='panel'}" @click="tab='panel'; if(window.refreshPanel) refreshPanel()" title="Panel">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
         <span>Panel</span>
       </button>
-      <button :class="{active: tab==='contacts'}" @click="tab='contacts'">
+      <button :class="{active: tab==='contacts'}" @click="tab='contacts'" title="Contacts">
+        <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span>Contacts</span>
-        <span class="nav-count">{{len .PhoneBook}}</span>
+        {{if gt (len .PhoneBook) 0}}<span class="nav-count">{{len .PhoneBook}}</span>{{end}}
       </button>
-      <button :class="{active: tab==='voicemail'}" @click="tab='voicemail'">
+      <button :class="{active: tab==='voicemail'}" @click="tab='voicemail'" title="Voicemail">
+        <svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="4"/><circle cx="18" cy="12" r="4"/><line x1="6" y1="16" x2="18" y2="16"/></svg>
         <span>Voicemail</span>
-        <span class="nav-count">{{len .MyVoicemails}}</span>
+        {{if gt (len .MyVoicemails) 0}}<span class="nav-count">{{len .MyVoicemails}}</span>{{end}}
       </button>
-      <button :class="{active: tab==='my_settings'}" @click="tab='my_settings'">
-        <span>My Settings</span>
+      <button :class="{active: tab==='my_settings'}" @click="tab='my_settings'" title="My Settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 1 0-16 0"/></svg>
+        <span>Settings</span>
       </button>
     </nav>
     {{if or .Can.ViewReports .Can.ManageUsers .Can.ManageRouting .Can.ManageSettings}}
     <div class="sidebar-footer">
-      <button :class="{active: tab==='admin'}" @click="tab='admin'">
+      <button :class="{active: tab==='admin'}" @click="tab='admin'" title="Admin Console">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Admin</span>
-        <span class="badge">{{.CurrentRole}}</span>
       </button>
     </div>
     {{end}}
