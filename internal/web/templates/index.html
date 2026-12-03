@@ -1562,8 +1562,10 @@
         <div class="field"><label>Origination IPs / CIDRs</label><input name="origination_cidrs" x-model="editTrunk.origination_cidrs" /></div>
         <div class="field"><label>Codecs</label><input name="codecs" x-model="editTrunk.codecs" /></div>
         <div style="display:flex;gap:1rem;padding-top:1.25rem">
-          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" name="is_sbc_gateway" value="on" x-model="editTrunk.sbc" :checked="editTrunk.sbc" /> SBC Gateway</label>
-          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" name="secure_rtp" value="on" x-model="editTrunk.srtp" :checked="editTrunk.srtp" /> Secure SRTP</label>
+          <input type="hidden" name="is_sbc_gateway" :value="editTrunk.sbc ? 'on' : ''" />
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" :checked="editTrunk.sbc" @change="editTrunk.sbc = $event.target.checked" /> SBC Gateway</label>
+          <input type="hidden" name="secure_rtp" :value="editTrunk.srtp ? 'on' : ''" />
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" :checked="editTrunk.srtp" @change="editTrunk.srtp = $event.target.checked" /> Secure SRTP</label>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Trunk</button></div>
       </form>
