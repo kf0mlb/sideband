@@ -165,8 +165,25 @@
 
     document.addEventListener('pointerdown', ensureAudio, { once: false });
 
+    const DTMF_FREQS = {
+      '1':[697,1209], '2':[697,1336], '3':[697,1477],
+      '4':[770,1209], '5':[770,1336], '6':[770,1477],
+      '7':[852,1209], '8':[852,1336], '9':[852,1477],
+      '*':[941,1209], '0':[941,1336], '#':[941,1477]
+    };
+
+    function playDTMF(d) {
+      const pair = DTMF_FREQS[String(d)];
+      if (!pair) return;
+      playNote(pair[0], 0, 0.11, 0.04, 'sine');
+      playNote(pair[1], 0, 0.11, 0.04, 'sine');
+    }
+
     function setLog(msg) { document.getElementById('log').textContent = msg; }
-    function press(d) { document.getElementById('target').value += d; }
+    function press(d) {
+      document.getElementById('target').value += d;
+      playDTMF(d);
+    }
 
     function registerPhone() {
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
@@ -234,6 +251,17 @@
     }
 
     document.addEventListener('DOMContentLoaded', () => {
+      const targetEl = document.getElementById('target');
+      if (targetEl) {
+        targetEl.addEventListener('keydown', ev => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            startCall();
+          } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && DTMF_FREQS[ev.key]) {
+            playDTMF(ev.key);
+          }
+        });
+      }
       const extVal = document.getElementById('ext').value.trim();
       const secVal = document.getElementById('secret').value.trim();
       if (extVal && secVal) {
