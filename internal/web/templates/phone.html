@@ -4,21 +4,23 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sideband WebRTC Softphone</title>
+  <script>document.documentElement.dataset.theme = localStorage.getItem('sideband_theme') || 'dark';</script>
   <style>
-    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --accent:#38bdf8; --ok:#22c55e; --danger:#ef4444; }
+    :root, [data-theme="dark"] { --bg:#04232e; --card:#073b4c; --input-bg:#04232e; --border:#0e5268; --text:#f1f5f9; --muted:#94b8c4; --accent:#118ab2; --ok:#06d6a0; --ok-text:#04232e; --danger:#ef476f; }
+    [data-theme="light"] { --bg:#f4f8fa; --card:#ffffff; --input-bg:#f8fbfc; --border:#c8dce3; --text:#073b4c; --muted:#4a6b78; --accent:#118ab2; --ok:#059e76; --ok-text:#ffffff; --danger:#d62851; }
     body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; }
-    .phone { width:340px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.25rem; box-shadow:0 20px 50px rgba(0,0,0,0.4); }
+    .phone { width:340px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.25rem; box-shadow:0 20px 50px rgba(0,0,0,0.22); }
     h2 { margin:0 0 1rem; font-size:1.1rem; color:var(--accent); display:flex; justify-content:space-between; align-items:center; }
-    .status { font-size:0.75rem; padding:0.2rem 0.5rem; border-radius:999px; background:#334155; }
-    .status.ok { background:#166534; color:#bbf7d0; }
-    input { width:100%; box-sizing:border-box; margin-bottom:0.6rem; padding:0.6rem; border-radius:6px; border:1px solid var(--border); background:#0f172a; color:var(--text); font-size:1rem; }
+    .status { font-size:0.75rem; padding:0.2rem 0.5rem; border-radius:999px; background:var(--border); color:var(--text); }
+    .status.ok { background:var(--ok); color:var(--ok-text); font-weight:700; }
+    input { width:100%; box-sizing:border-box; margin-bottom:0.6rem; padding:0.6rem; border-radius:6px; border:1px solid var(--border); background:var(--input-bg); color:var(--text); font-size:1rem; }
     .row { display:flex; gap:0.5rem; }
-    button { flex:1; padding:0.65rem; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:var(--accent); color:#0f172a; }
-    button.ok { background:var(--ok); color:#052e16; }
+    button { flex:1; padding:0.65rem; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:var(--accent); color:#ffffff; }
+    button.ok { background:var(--ok); color:var(--ok-text); }
     button.danger { background:var(--danger); color:#fff; }
     .dialpad { display:grid; grid-template-columns:repeat(3, 1fr); gap:0.4rem; margin:0.75rem 0; }
-    .dialpad button { background:#0f172a; color:var(--text); border:1px solid var(--border); font-size:1.1rem; }
-    .log { margin-top:0.75rem; font-size:0.8rem; color:#94a3b8; min-height:1.2rem; }
+    .dialpad button { background:var(--input-bg); color:var(--text); border:1px solid var(--border); font-size:1.1rem; }
+    .log { margin-top:0.75rem; font-size:0.8rem; color:var(--muted); min-height:1.2rem; }
   </style>
 </head>
 <body>
@@ -187,7 +189,12 @@
     }
 
     window.addEventListener('message', ev => {
-      if (ev.data && ev.data.type === 'dial' && ev.data.target) {
+      if (!ev.data) return;
+      if (ev.data.type === 'theme' && (ev.data.theme === 'dark' || ev.data.theme === 'light')) {
+        document.documentElement.dataset.theme = ev.data.theme;
+        return;
+      }
+      if (ev.data.type === 'dial' && ev.data.target) {
         const input = document.getElementById('target');
         if (input) {
           input.value = ev.data.target;
