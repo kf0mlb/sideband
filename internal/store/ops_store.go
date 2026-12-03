@@ -141,3 +141,49 @@ func (s *Store) PruneOldLogs(retainDays int) (int64, error) {
 	}
 	return total, nil
 }
+
+// ListCDRsForExtension returns recent calls involving the specified extension.
+func (s *Store) ListCDRsForExtension(ext string, limit int) ([]CDR, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`
+		SELECT id, call_id, direction, from_number, to_number, trunk_name, started_at, answered_at, ended_at, duration_sec, disposition
+		FROM cdrs WHERE from_number = ? OR to_number = ? ORDER BY started_at DESC LIMIT ?`, ext, ext, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CDR
+	for rows.Next() {
+		var c CDR
+		if err := rows.Scan(&c.ID, &c.CallID, &c.Direction, &c.FromNumber, &c.ToNumber, &c.TrunkName, &c.StartedAt, &c.AnsweredAt, &c.EndedAt, &c.DurationSec, &c.Disposition); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// DeleteVoicemailMessage removes a voicemail message belonging to boxID.
+func (s *Store) DeleteVoicemailMessage(id, boxID int64) error {
+	_, err := s.db.Exec(`DELETE FROM voicemail_messages WHERE id = ? AND box_id = ?`, id, boxID)
+	return err
+}
+
+// UpdatePersonalSettings updates a user's mobile number, presence, forwarding, and optional VM PIN.
+func (s *Store) UpdatePersonalSettings(extNum, mobile, presence, fwdNoAns, fwdBusy, vmPIN string) error {
+	if presence == "" {
+		presence = "available"
+	}
+	if _, err := s.db.Exec(`UPDATE extensions SET mobile_number = ?, presence_status = ?, forward_no_answer = ?, forward_busy = ? WHERE number = ?`,
+		mobile, presence, fwdNoAns, fwdBusy, extNum); err != nil {
+		return err
+	}
+	if vmPIN != "" {
+		if ext, err := s.GetExtensionByNumber(extNum); err == nil && ext.VoicemailBoxID != nil {
+			_, _ = s.db.Exec(`UPDATE voicemail_boxes SET pin = ? WHERE id = ?`, vmPIN, *ext.VoicemailBoxID)
+		}
+	}
+	return nil
+}

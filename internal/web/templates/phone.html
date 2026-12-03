@@ -185,6 +185,20 @@
       await fetch('/api/parked/pickup', { method: 'POST', body });
       setLog('Picking up ' + key + '...');
     }
+
+    window.addEventListener('message', ev => {
+      if (ev.data && ev.data.type === 'dial' && ev.data.target) {
+        const input = document.getElementById('target');
+        if (input) {
+          input.value = ev.data.target;
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            startCall();
+          } else {
+            setLog('Target ' + ev.data.target + ' ready (register first)');
+          }
+        }
+      }
+    });
   </script>
 </body>
 </html>

@@ -8,21 +8,34 @@
   <style>
     :root { --bg:#0f172a; --sidebar:#0b1120; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --danger:#ef4444; --ok:#22c55e; }
     * { box-sizing: border-box; }
-    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); display:flex; min-height:100vh; }
-    aside.sidebar { width:245px; flex-shrink:0; background:var(--sidebar); border-right:1px solid var(--border); display:flex; flex-direction:column; padding:1.25rem 0.9rem; position:sticky; top:0; height:100vh; }
-    .brand { display:flex; align-items:center; justify-content:space-between; padding:0 0.5rem 1.25rem; border-bottom:1px solid var(--border); margin-bottom:1rem; }
-    .brand h1 { margin:0; font-size:1.1rem; letter-spacing:0.03em; }
-    .nav-list { display:flex; flex-direction:column; gap:0.35rem; flex:1; }
-    .nav-list button { width:100%; text-align:left; background:transparent; color:var(--muted); border:1px solid transparent; padding:0.6rem 0.75rem; border-radius:6px; cursor:pointer; font-size:0.9rem; font-weight:500; display:flex; justify-content:space-between; align-items:center; transition:all 0.12s ease; }
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; min-height:100vh; }
+    header.topbar { height:52px; flex-shrink:0; background:#0b1120; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; padding:0 1.25rem; position:sticky; top:0; z-index:45; }
+    .topbar-left { display:flex; align-items:center; gap:0.75rem; }
+    .topbar-left h1 { margin:0; font-size:1.05rem; letter-spacing:0.03em; }
+    .topbar-right { display:flex; align-items:center; gap:0.75rem; position:relative; }
+    .softphone-toggle { background:#0ea5e9; color:#0f172a; border:none; padding:0.42rem 0.9rem; border-radius:6px; font-weight:700; font-size:0.85rem; cursor:pointer; display:flex; align-items:center; gap:0.4rem; }
+    .softphone-toggle.open { background:#38bdf8; box-shadow:0 0 0 2px #0ea5e955; }
+    .user-menu-btn { background:#1e293b; color:var(--text); border:1px solid var(--border); padding:0.32rem 0.7rem; border-radius:999px; cursor:pointer; display:flex; align-items:center; gap:0.5rem; font-size:0.84rem; font-weight:600; }
+    .user-dropdown { position:absolute; top:calc(100% + 8px); right:0; width:240px; background:var(--card); border:1px solid var(--border); border-radius:8px; box-shadow:0 16px 40px rgba(0,0,0,0.5); padding:0.5rem; z-index:60; }
+    .user-dropdown button, .user-dropdown a { display:flex; align-items:center; justify-content:space-between; width:100%; text-align:left; background:transparent; color:var(--text); border:none; padding:0.45rem 0.65rem; border-radius:5px; font-size:0.84rem; text-decoration:none; cursor:pointer; }
+    .user-dropdown button:hover, .user-dropdown a:hover { background:#334155; }
+    .app-shell { display:flex; flex:1; min-height:calc(100vh - 52px); }
+    aside.sidebar { width:210px; flex-shrink:0; background:var(--sidebar); border-right:1px solid var(--border); display:flex; flex-direction:column; padding:1rem 0.75rem; position:sticky; top:52px; height:calc(100vh - 52px); }
+    .nav-list { display:flex; flex-direction:column; gap:0.3rem; flex:1; }
+    .nav-list button { width:100%; text-align:left; background:transparent; color:var(--muted); border:1px solid transparent; padding:0.58rem 0.75rem; border-radius:6px; cursor:pointer; font-size:0.9rem; font-weight:500; display:flex; justify-content:space-between; align-items:center; transition:all 0.12s ease; }
     .nav-list button:hover { background:#1e293b88; color:var(--text); }
     .nav-list button.active { background:#0ea5e922; color:var(--accent); border-color:#0ea5e955; font-weight:700; }
     .nav-count { font-size:0.75rem; padding:0.1rem 0.45rem; border-radius:999px; background:#1e293b; color:var(--muted); }
     .nav-list button.active .nav-count { background:#0ea5e933; color:var(--accent); }
-    .sidebar-footer { padding-top:1rem; border-top:1px solid var(--border); }
-    .sidebar-footer a { display:block; text-align:center; background:var(--accent); color:#0f172a; text-decoration:none; padding:0.55rem 0.75rem; border-radius:6px; font-weight:700; font-size:0.88rem; }
-    main { flex:1; min-width:0; max-width:1320px; padding:1.5rem 2rem; }
+    .sidebar-footer { padding-top:0.85rem; border-top:1px solid var(--border); }
+    .sidebar-footer button { width:100%; text-align:left; background:transparent; color:var(--muted); border:1px solid transparent; padding:0.55rem 0.75rem; border-radius:6px; cursor:pointer; font-size:0.88rem; font-weight:600; display:flex; justify-content:space-between; align-items:center; }
+    .sidebar-footer button:hover { background:#1e293b88; color:var(--text); }
+    .sidebar-footer button.active { background:#0ea5e922; color:var(--accent); border-color:#0ea5e955; }
+    main { flex:1; min-width:0; max-width:1360px; padding:1.5rem 2rem; }
+    .softphone-drawer { position:fixed; top:52px; right:0; bottom:0; width:390px; max-width:100vw; background:#0b1120; border-left:1px solid var(--border); box-shadow:-12px 0 40px rgba(0,0,0,0.55); z-index:42; display:flex; flex-direction:column; }
+    .softphone-drawer-header { display:flex; align-items:center; justify-content:space-between; padding:0.65rem 1rem; border-bottom:1px solid var(--border); font-weight:700; font-size:0.9rem; color:var(--accent); }
     @media (max-width: 768px) {
-      body { flex-direction:column; }
+      .app-shell { flex-direction:column; }
       aside.sidebar { width:100%; height:auto; position:static; border-right:none; border-bottom:1px solid var(--border); }
       .nav-list { flex-direction:row; flex-wrap:wrap; }
       .nav-list button { width:auto; }
@@ -42,7 +55,9 @@
     button.btn-secondary { background:#334155; color:var(--text); border:none; padding:0.45rem 0.85rem; border-radius:5px; font-weight:600; cursor:pointer; font-size:0.85rem; }
     button.btn-danger { background:var(--danger); color:#fff; border:none; padding:0.3rem 0.6rem; border-radius:4px; cursor:pointer; font-size:0.8rem; }
     .badge { display:inline-block; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.75rem; background:#0ea5e933; color:var(--accent); }
-    aside.page-sidebar { width:215px; flex-shrink:0; background:#111a2e; border-right:1px solid var(--border); display:flex; flex-direction:column; padding:1.25rem 0.75rem; position:sticky; top:0; height:100vh; }
+    aside.page-sidebar { width:220px; flex-shrink:0; background:#111a2e; border-right:1px solid var(--border); display:flex; flex-direction:column; padding:1rem 0.75rem; position:sticky; top:52px; height:calc(100vh - 52px); overflow-y:auto; }
+    .page-nav-sub { padding-left:0.85rem; display:flex; flex-direction:column; gap:0.2rem; margin:0.15rem 0 0.4rem; border-left:1px solid var(--border); }
+    .page-nav-sub button { font-size:0.8rem; padding:0.38rem 0.6rem; }
     .page-sidebar-title { font-size:0.75rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); font-weight:700; padding:0 0.5rem 0.75rem; margin-bottom:0.65rem; border-bottom:1px solid var(--border); }
     .page-nav { display:flex; flex-direction:column; gap:0.3rem; }
     .page-nav button { width:100%; text-align:left; background:transparent; color:var(--muted); border:1px solid transparent; padding:0.5rem 0.7rem; border-radius:6px; cursor:pointer; font-size:0.86rem; font-weight:500; }
@@ -67,9 +82,14 @@
 </head>
 <body x-data="{
   tab: '{{.DefaultTab}}',
+  adminTab: '{{if .Can.ViewReports}}dashboard{{else if .Can.ManageUsers}}extensions{{else if .Can.ManageRouting}}routing{{else}}settings{{end}}',
+  mySettingsTab: 'general',
   callTab: '{{if .Can.ManageTrunks}}trunks{{else}}ring_groups{{end}}',
   reportsTab: 'stats',
   settingsTab: 'network',
+  softphoneOpen: false,
+  userMenuOpen: false,
+  myPresence: '{{if .CurrentUser}}{{.CurrentUser.PresenceStatus}}{{else}}available{{end}}',
   modal: null,
   trunkModalTab: 'general',
   editExt: {},
@@ -82,6 +102,22 @@
   editTrunk: {},
   allInboundDIDs: [{{range .InboundRoutes}}{ id:'{{.ID}}', name:'{{.Name}}', did:'{{.DIDPattern}}', trunk_id:'{{if .TrunkID}}{{.TrunkID}}{{end}}', dest:'{{.DestinationID}}' },{{end}}],
   allExts: [{{range .Extensions}}{ number: '{{.Number}}', name: '{{.FirstName}} {{.LastName}}' },{{end}}],
+  dialNumber(target) {
+    if (!target) return;
+    this.softphoneOpen = true;
+    const frame = document.getElementById('softphoneFrame');
+    if (frame && frame.contentWindow) {
+      frame.contentWindow.postMessage({ type: 'dial', target: String(target) }, '*');
+    }
+  },
+  async setQuickPresence(status) {
+    this.myPresence = status;
+    this.userMenuOpen = false;
+    try {
+      await fetch('/api/me/presence', { method: 'POST', body: new URLSearchParams({ presence_status: status }) });
+      if (window.refreshTeam) window.refreshTeam();
+    } catch {}
+  },
   openEditIVR(id, number, name, timeoutSec, optJson) {
     let parsed = {};
     try { parsed = JSON.parse(optJson || '{}'); } catch {}
@@ -93,129 +129,161 @@
     this.editIVR = { id, number, name, timeout_sec: timeoutSec, opts };
     this.modal = 'edit-ivr';
   }
-}" @keydown.escape.window="modal = null">
-  <aside class="sidebar">
-    <div class="brand">
+}" @keydown.escape.window="modal = null; userMenuOpen = false">
+
+  <!-- TOP BAR -->
+  <header class="topbar">
+    <div class="topbar-left">
       <h1>Sideband PBX</h1>
-      <span class="badge">v0.2</span>
+      <span class="badge" x-text="tab==='admin' ? 'Admin Console' : 'Workspace'"></span>
     </div>
-    <nav class="nav-list">
-      <button :class="{active: tab==='softphone'}" @click="tab='softphone'">
+    <div class="topbar-right">
+      <button class="softphone-toggle" :class="{open: softphoneOpen}" @click="softphoneOpen = !softphoneOpen">
         <span>Softphone</span>
       </button>
+      <div style="position:relative" @click.outside="userMenuOpen = false">
+        <button class="user-menu-btn" @click="userMenuOpen = !userMenuOpen">
+          <span :style="'width:9px;height:9px;border-radius:50%;display:inline-block;background:' + (myPresence==='dnd' ? '#ef4444' : (myPresence==='available' ? '#22c55e' : '#eab308'))"></span>
+          <span>{{if .CurrentUser}}{{.CurrentUser.FirstName}} {{.CurrentUser.LastName}} ({{.CurrentUser.Number}}){{else}}User{{end}}</span>
+          <span style="color:var(--muted);font-size:0.75rem">▾</span>
+        </button>
+        <div class="user-dropdown" x-show="userMenuOpen" style="display:none">
+          <div style="padding:0.4rem 0.65rem;border-bottom:1px solid var(--border);margin-bottom:0.3rem">
+            <div style="font-size:0.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Set Status</div>
+          </div>
+          <button @click="setQuickPresence('available')"><span>Available</span><span style="color:#22c55e" x-show="myPresence==='available'">●</span></button>
+          <button @click="setQuickPresence('away')"><span>Away</span><span style="color:#eab308" x-show="myPresence==='away'">●</span></button>
+          <button @click="setQuickPresence('dnd')"><span>Do Not Disturb</span><span style="color:#ef4444" x-show="myPresence==='dnd'">●</span></button>
+          <button @click="setQuickPresence('lunch')"><span>Lunch</span><span style="color:#eab308" x-show="myPresence==='lunch'">●</span></button>
+          <button @click="setQuickPresence('business_trip')"><span>Business Trip</span><span style="color:#eab308" x-show="myPresence==='business_trip'">●</span></button>
+          <div style="border-top:1px solid var(--border);margin:0.35rem 0"></div>
+          <button @click="tab='my_settings'; userMenuOpen=false">My Settings</button>
+          <a href="/voip-test" target="_blank">Browser VoIP Test ↗</a>
+          <a href="/logout" style="color:#fca5a5">Sign Out</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="app-shell">
+  <!-- LEFT APP RAIL -->
+  <aside class="sidebar">
+    <nav class="nav-list">
       <button :class="{active: tab==='team'}" @click="tab='team'; refreshTeam()">
         <span>Team</span>
       </button>
-      <button :class="{active: tab==='my_status'}" @click="tab='my_status'">
-        <span>My Status &amp; Forwarding</span>
+      <button :class="{active: tab==='calls'}" @click="tab='calls'">
+        <span>Calls</span>
+        <span class="nav-count">{{len .MyCalls}}</span>
       </button>
-      {{if .Can.ViewReports}}
-      <button :class="{active: tab==='dashboard'}" @click="tab='dashboard'">
-        <span>Dashboard</span>
+      <button :class="{active: tab==='panel'}" @click="tab='panel'; if(window.refreshPanel) refreshPanel()">
+        <span>Panel</span>
       </button>
-      {{end}}
-      {{if .Can.ManageUsers}}
-      <button :class="{active: tab==='extensions'}" @click="tab='extensions'">
-        <span>Extensions</span>
-        <span class="nav-count">{{len .Extensions}}</span>
-      </button>
-      {{end}}
-      {{if .Can.ManageRouting}}
-      <button :class="{active: tab==='routing'}" @click="tab='routing'">
-        <span>Call Handling</span>
-      </button>
-      {{end}}
-      {{if .Can.ManageUsers}}
-      <button :class="{active: tab==='provisioning'}" @click="tab='provisioning'">
-        <span>Phones</span>
-      </button>
-      {{end}}
-      {{if .Can.ViewReports}}
-      <button :class="{active: tab==='reports'}" @click="tab='reports'">
-        <span>Reports</span>
-      </button>
-      {{end}}
-      {{if .Can.ManageUsers}}
-      <button :class="{active: tab==='locations'}" @click="tab='locations'">
-        <span>Locations</span>
-        <span class="nav-count">{{len .Locations}}</span>
+      <button :class="{active: tab==='contacts'}" @click="tab='contacts'">
+        <span>Contacts</span>
+        <span class="nav-count">{{len .PhoneBook}}</span>
       </button>
       <button :class="{active: tab==='voicemail'}" @click="tab='voicemail'">
-        <span>Voicemail Boxes</span>
-        <span class="nav-count">{{len .VoicemailBoxes}}</span>
+        <span>Voicemail</span>
+        <span class="nav-count">{{len .MyVoicemails}}</span>
       </button>
-      {{end}}
-      {{if .Can.ManageSettings}}
-      <button :class="{active: tab==='settings'}" @click="tab='settings'">
-        <span>Settings</span>
+      <button :class="{active: tab==='my_settings'}" @click="tab='my_settings'">
+        <span>My Settings</span>
       </button>
-      {{end}}
     </nav>
-    <div class="sidebar-footer" style="display:flex;flex-direction:column;gap:0.45rem">
-      {{if .CurrentUser}}
-      <div style="font-size:0.78rem;color:var(--muted);padding:0 0.25rem">
-        <strong>{{.CurrentUser.Number}}</strong> · <code>{{.CurrentRole}}</code>
-      </div>
-      {{end}}
-      <a href="/voip-test" target="_blank" style="background:#334155;color:#e2e8f0">Browser VoIP Test ↗</a>
-      <a href="/logout" style="background:transparent;border:1px solid var(--border);color:var(--muted)">Sign Out</a>
+    {{if or .Can.ViewReports .Can.ManageUsers .Can.ManageRouting .Can.ManageSettings}}
+    <div class="sidebar-footer">
+      <button :class="{active: tab==='admin'}" @click="tab='admin'">
+        <span>Admin</span>
+        <span class="badge">{{.CurrentRole}}</span>
+      </button>
     </div>
+    {{end}}
   </aside>
 
-  <!-- PAGE NAV (SECOND VERTICAL SIDEBAR) -->
-  <aside class="page-sidebar" x-show="tab==='routing' || tab==='reports' || tab==='settings'" style="display:none">
-    <div class="page-sidebar-title" x-text="tab==='routing' ? 'Call Handling' : (tab==='reports' ? 'Reports' : 'Settings')"></div>
+  <!-- PAGE NAV (CONTEXTUAL SECOND VERTICAL SIDEBAR) -->
+  <aside class="page-sidebar" x-show="tab==='my_settings' || tab==='admin'" style="display:none">
+    <div class="page-sidebar-title" x-text="tab==='my_settings' ? 'My Settings' : 'Admin Console'"></div>
 
-    <nav class="page-nav" x-show="tab==='routing'">
-      {{if .Can.ManageTrunks}}
-      <button :class="{active: callTab==='trunks'}" @click="callTab='trunks'">SIP Trunks ({{len .Trunks}})</button>
-      <button :class="{active: callTab==='outbound'}" @click="callTab='outbound'">Outbound Routes ({{len .OutboundRoutes}})</button>
-      {{end}}
-      <button :class="{active: callTab==='ring_groups'}" @click="callTab='ring_groups'">Ring Groups ({{len .RingGroups}})</button>
-      <button :class="{active: callTab==='ivr'}" @click="callTab='ivr'">Digital Receptionist ({{len .IVRs}})</button>
-      <button :class="{active: callTab==='queues'}" @click="callTab='queues'">Call Queues ({{len .CallQueues}})</button>
-      <button :class="{active: callTab==='conferences'}" @click="callTab='conferences'">Conference Rooms ({{len .ConferenceRooms}})</button>
-      {{if .Can.ManageTrunks}}
-      <button :class="{active: callTab==='inbound_rules'}" @click="callTab='inbound_rules'">Inbound Rules &amp; Filtering</button>
-      {{end}}
+    <nav class="page-nav" x-show="tab==='my_settings'">
+      <button :class="{active: mySettingsTab==='general'}" @click="mySettingsTab='general'">General &amp; Profile</button>
+      <button :class="{active: mySettingsTab==='forwarding'}" @click="mySettingsTab='forwarding'">Call Forwarding</button>
+      <button :class="{active: mySettingsTab==='audio'}" @click="mySettingsTab='audio'">Audio &amp; Diagnostics</button>
     </nav>
 
-    <nav class="page-nav" x-show="tab==='reports'">
-      <button :class="{active: reportsTab==='stats'}" @click="reportsTab='stats'">Call Statistics</button>
-      <button :class="{active: reportsTab==='recordings'}" @click="reportsTab='recordings'">Call Recordings ({{len .Recordings}})</button>
-      <button :class="{active: reportsTab==='wallboard'}" @click="reportsTab='wallboard'">Live Wallboard</button>
-      <button :class="{active: reportsTab==='logs'}" @click="reportsTab='logs'">Audit &amp; Event Logs</button>
-    </nav>
-
-    <nav class="page-nav" x-show="tab==='settings'">
-      <button :class="{active: settingsTab==='network'}" @click="settingsTab='network'">Network &amp; SIP</button>
-      <button :class="{active: settingsTab==='tls'}" @click="settingsTab='tls'">TLS &amp; Certificates</button>
-      {{if .Can.ManageSecurity}}
-      <button :class="{active: settingsTab==='security'}" @click="settingsTab='security'">Security &amp; IP Rules</button>
+    <nav class="page-nav" x-show="tab==='admin'">
+      {{if .Can.ViewReports}}
+      <button :class="{active: adminTab==='dashboard'}" @click="adminTab='dashboard'">Dashboard</button>
       {{end}}
-      <button :class="{active: settingsTab==='storage'}" @click="settingsTab='storage'">Storage &amp; Backups</button>
-      <button :class="{active: settingsTab==='smtp'}" @click="settingsTab='smtp'">Email (SMTP)</button>
-      <button :class="{active: settingsTab==='templates'}" @click="settingsTab='templates'">Templates</button>
-      <button :class="{active: settingsTab==='phonebook'}" @click="settingsTab='phonebook'">Company Phone Book</button>
+      {{if .Can.ManageUsers}}
+      <button :class="{active: adminTab==='extensions'}" @click="adminTab='extensions'">Extensions ({{len .Extensions}})</button>
+      {{end}}
+      {{if .Can.ManageRouting}}
+      <button :class="{active: adminTab==='routing'}" @click="adminTab='routing'">Call Handling</button>
+      <div class="page-nav-sub" x-show="adminTab==='routing'">
+        {{if .Can.ManageTrunks}}
+        <button :class="{active: callTab==='trunks'}" @click="callTab='trunks'">SIP Trunks ({{len .Trunks}})</button>
+        <button :class="{active: callTab==='outbound'}" @click="callTab='outbound'">Outbound Routes ({{len .OutboundRoutes}})</button>
+        {{end}}
+        <button :class="{active: callTab==='ring_groups'}" @click="callTab='ring_groups'">Ring Groups ({{len .RingGroups}})</button>
+        <button :class="{active: callTab==='ivr'}" @click="callTab='ivr'">Digital Receptionist ({{len .IVRs}})</button>
+        <button :class="{active: callTab==='queues'}" @click="callTab='queues'">Call Queues ({{len .CallQueues}})</button>
+        <button :class="{active: callTab==='conferences'}" @click="callTab='conferences'">Conference Rooms ({{len .ConferenceRooms}})</button>
+        {{if .Can.ManageTrunks}}
+        <button :class="{active: callTab==='inbound_rules'}" @click="callTab='inbound_rules'">Inbound Rules &amp; Filtering</button>
+        {{end}}
+      </div>
+      {{end}}
+      {{if .Can.ManageUsers}}
+      <button :class="{active: adminTab==='provisioning'}" @click="adminTab='provisioning'">Phones ({{len .ProvisionedPhones}})</button>
+      <button :class="{active: adminTab==='locations'}" @click="adminTab='locations'">Locations ({{len .Locations}})</button>
+      <button :class="{active: adminTab==='voicemail'}" @click="adminTab='voicemail'">Voicemail Boxes ({{len .VoicemailBoxes}})</button>
+      {{end}}
+      {{if .Can.ViewReports}}
+      <button :class="{active: adminTab==='reports'}" @click="adminTab='reports'">Reports</button>
+      <div class="page-nav-sub" x-show="adminTab==='reports'">
+        <button :class="{active: reportsTab==='stats'}" @click="reportsTab='stats'">Call Statistics</button>
+        <button :class="{active: reportsTab==='recordings'}" @click="reportsTab='recordings'">Call Recordings ({{len .Recordings}})</button>
+        <button :class="{active: reportsTab==='wallboard'}" @click="reportsTab='wallboard'">Live Wallboard</button>
+        <button :class="{active: reportsTab==='logs'}" @click="reportsTab='logs'">Audit &amp; Event Logs</button>
+      </div>
+      {{end}}
+      {{if .Can.ManageSettings}}
+      <button :class="{active: adminTab==='settings'}" @click="adminTab='settings'">Settings</button>
+      <div class="page-nav-sub" x-show="adminTab==='settings'">
+        <button :class="{active: settingsTab==='network'}" @click="settingsTab='network'">Network &amp; SIP</button>
+        <button :class="{active: settingsTab==='tls'}" @click="settingsTab='tls'">TLS &amp; Certificates</button>
+        {{if .Can.ManageSecurity}}
+        <button :class="{active: settingsTab==='security'}" @click="settingsTab='security'">Security &amp; IP Rules</button>
+        {{end}}
+        <button :class="{active: settingsTab==='storage'}" @click="settingsTab='storage'">Storage &amp; Backups</button>
+        <button :class="{active: settingsTab==='smtp'}" @click="settingsTab='smtp'">Email (SMTP)</button>
+        <button :class="{active: settingsTab==='templates'}" @click="settingsTab='templates'">Templates</button>
+        <button :class="{active: settingsTab==='phonebook'}" @click="settingsTab='phonebook'">Company Phone Book</button>
+      </div>
+      {{end}}
     </nav>
   </aside>
 
   <main>
-    <!-- UNIFIED SOFTPHONE -->
-    <section x-show="tab==='softphone'" style="height:calc(100vh - 3rem)">
-      <iframe src="/phone" style="width:100%;height:100%;min-height:640px;border:1px solid var(--border);border-radius:10px;background:#0f172a"></iframe>
-    </section>
-
     <!-- TEAM DIRECTORY GRID -->
-    <section x-show="tab==='team'" style="display:none" x-data="{ team: [], teamQ: '', async refreshTeam() { try { const r = await fetch('/api/team'); if (r.ok) this.team = await r.json(); } catch {} } }" x-init="window.refreshTeam = () => refreshTeam(); refreshTeam()">
+    <section x-show="tab==='team'" style="display:none" x-data="{ team: [], teamQ: '', teamLoc: 'all', async refreshTeam() { try { const r = await fetch('/api/team'); if (r.ok) this.team = await r.json(); } catch {} } }" x-init="window.refreshTeam = () => refreshTeam(); refreshTeam()">
       <div class="card">
-        <div class="card-header">
+        <div class="card-header" style="flex-wrap:wrap">
           <h2>Team Directory</h2>
-          <input x-model="teamQ" placeholder="Search name, extension, or location..." style="max-width:280px" />
+          <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+            <select x-model="teamLoc" style="width:auto;min-width:160px">
+              <option value="all">All Locations</option>
+              {{range .Locations}}
+              <option value="{{.Name}}">{{.Name}}</option>
+              {{end}}
+            </select>
+            <input x-model="teamQ" placeholder="Search name or extension..." style="width:240px" />
+          </div>
         </div>
-        <div class="grid" style="grid-template-columns:repeat(auto-fill, minmax(220px, 1fr))">
-          <template x-for="m in team.filter(x => x.number.includes(teamQ) || x.name.toLowerCase().includes(teamQ.toLowerCase()) || (x.location||'').toLowerCase().includes(teamQ.toLowerCase()))" :key="m.number">
-            <div style="background:#0f172a;border:1px solid var(--border);border-radius:8px;padding:0.75rem;display:flex;justify-content:space-between;align-items:center">
+        <div class="grid" style="grid-template-columns:repeat(auto-fill, minmax(230px, 1fr))">
+          <template x-for="m in team.filter(x => (teamLoc==='all' || (x.location||'')===teamLoc) && (x.number.includes(teamQ) || x.name.toLowerCase().includes(teamQ.toLowerCase())))" :key="m.number">
+            <div @click="dialNumber(m.number)" style="background:#0f172a;border:1px solid var(--border);border-radius:8px;padding:0.75rem;display:flex;justify-content:space-between;align-items:center;cursor:pointer;transition:border-color 0.15s" onmouseover="this.style.borderColor='#38bdf8'" onmouseout="this.style.borderColor='#334155'">
               <div>
                 <div style="font-weight:700;font-size:0.92rem">
                   <span :style="'display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:' + (m.presence==='dnd' ? '#ef4444' : (m.registered ? '#22c55e' : '#64748b'))"></span>
@@ -223,17 +291,186 @@
                 </div>
                 <div style="font-size:0.8rem;color:var(--muted)" x-text="m.number + (m.location ? ' · ' + m.location : '') + ' · ' + m.presence"></div>
               </div>
+              <span class="badge" style="font-size:0.72rem">Call</span>
             </div>
           </template>
         </div>
       </div>
     </section>
 
-    <!-- MY STATUS & CALL FORWARDING -->
-    <section x-show="tab==='my_status'" style="display:none">
-      <div class="card" style="max-width:560px">
-        <h2>My Status &amp; Call Forwarding</h2>
-        {{if .CurrentUser}}
+    <!-- CALL HISTORY (PERSONAL) -->
+    <section x-show="tab==='calls'" style="display:none" x-data="{ callQ: '' }">
+      <div class="card">
+        <div class="card-header">
+          <h2>My Call History</h2>
+          <input x-model="callQ" placeholder="Search number..." style="max-width:240px" />
+        </div>
+        <table>
+          <thead><tr><th>Time</th><th>Direction</th><th>From</th><th>To</th><th>Duration</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>
+            {{range .MyCalls}}
+            <tr x-show="!callQ || '{{.FromNumber}}'.includes(callQ) || '{{.ToNumber}}'.includes(callQ)">
+              <td>{{.StartedAt.Format "2006-01-02 15:04"}}</td>
+              <td><span class="badge">{{.Direction}}</span></td>
+              <td>{{.FromNumber}}</td>
+              <td>{{.ToNumber}}</td>
+              <td>{{.DurationSec}}s</td>
+              <td>{{.Status}}</td>
+              <td>
+                {{if eq .Direction "inbound"}}
+                <button class="btn" style="padding:0.25rem 0.6rem;font-size:0.78rem" @click="dialNumber('{{.FromNumber}}')">Call Back</button>
+                {{else}}
+                <button class="btn" style="padding:0.25rem 0.6rem;font-size:0.78rem" @click="dialNumber('{{.ToNumber}}')">Call Again</button>
+                {{end}}
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="7" style="color:var(--muted)">No recent calls for your extension</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- LIVE PANEL (QUEUE / SUPERVISOR) -->
+    <section x-show="tab==='panel'" style="display:none" x-data="{ panelCalls: [], panelAgents: [], async refreshPanel() { try { const r = await fetch('{{if .Can.ViewReports}}/api/wallboard{{else}}/api/status{{end}}'); if (r.ok) { const d = await r.json(); this.panelCalls = d.active_calls || []; } const rt = await fetch('/api/team'); if (rt.ok) this.panelAgents = await rt.json(); } catch {} } }" x-init="window.refreshPanel = () => refreshPanel(); setInterval(() => { if (tab==='panel') refreshPanel(); }, 3000)">
+      <div class="grid">
+        <div class="card">
+          <div class="card-header">
+            <h2>Active Calls (<span x-text="panelCalls.length"></span>)</h2>
+            <button class="btn-secondary" @click="refreshPanel()">Refresh</button>
+          </div>
+          <table>
+            <thead><tr><th>Dir</th><th>From</th><th>To</th><th>Status</th>{{if or .Can.CallOps .Can.WhisperBarge}}<th>Ops</th>{{end}}</tr></thead>
+            <tbody>
+              <template x-for="c in panelCalls" :key="c.call_id">
+                <tr>
+                  <td x-text="c.direction"></td>
+                  <td x-text="c.from_number"></td>
+                  <td x-text="c.to_number"></td>
+                  <td x-text="c.answered ? 'Answered' : 'Ringing'"></td>
+                  {{if or .Can.CallOps .Can.WhisperBarge}}
+                  <td style="display:flex;gap:0.35rem">
+                    {{if .Can.WhisperBarge}}
+                    <button class="btn-secondary" style="padding:0.2rem 0.45rem;font-size:0.75rem" @click="dialNumber('*55' + c.to_number)" title="Whisper (*55)">Whisper</button>
+                    <button class="btn-secondary" style="padding:0.2rem 0.45rem;font-size:0.75rem" @click="dialNumber('*56' + c.to_number)" title="Barge (*56)">Barge</button>
+                    {{end}}
+                  </td>
+                  {{end}}
+                </tr>
+              </template>
+              <tr x-show="panelCalls.length === 0"><td colspan="5" style="color:var(--muted)">No active calls</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>Agent &amp; Extension Status</h2>
+          <table>
+            <thead><tr><th>Ext</th><th>Name</th><th>Status</th><th>Location</th></tr></thead>
+            <tbody>
+              <template x-for="a in panelAgents" :key="a.number">
+                <tr>
+                  <td x-text="a.number"></td>
+                  <td x-text="a.name"></td>
+                  <td>
+                    <span :style="'display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:' + (a.presence==='dnd' ? '#ef4444' : (a.registered ? '#22c55e' : '#64748b'))"></span>
+                    <span x-text="a.presence"></span>
+                  </td>
+                  <td x-text="a.location || '-'"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONTACTS (PERSONAL + COMPANY) -->
+    <section x-show="tab==='contacts'" style="display:none" x-data="{ contactQ: '' }">
+      <div class="card">
+        <div class="card-header">
+          <h2>Contacts ({{len .PhoneBook}})</h2>
+          <div style="display:flex;gap:0.5rem;align-items:center">
+            <input x-model="contactQ" placeholder="Search contacts..." style="width:220px" />
+            <button class="btn" @click="modal='new-contact'">+ Add Contact</button>
+          </div>
+        </div>
+        <table>
+          <thead><tr><th>Scope</th><th>Name</th><th>Company / Title</th><th>Phone</th><th>Mobile</th><th>Fax</th><th>Email</th><th>Actions</th></tr></thead>
+          <tbody>
+            {{range .PhoneBook}}
+            <tr x-show="!contactQ || ('{{.FirstName}} {{.LastName}} {{.Company}} {{.PhoneNumber}} {{.MobileNumber}}').toLowerCase().includes(contactQ.toLowerCase())">
+              <td>{{if .OwnerExt}}<span class="badge">Personal</span>{{else}}<span class="badge" style="background:#334155;color:#e2e8f0">Company</span>{{end}}</td>
+              <td><strong>{{.FirstName}} {{.LastName}}</strong>{{if .Extension}} <span style="color:var(--muted)">(x{{.Extension}})</span>{{end}}</td>
+              <td>{{.Company}}{{if .Title}} · {{.Title}}{{end}}{{if .Department}} ({{.Department}}){{end}}</td>
+              <td>{{if .PhoneNumber}}<button class="btn-secondary" style="padding:0.2rem 0.5rem;font-size:0.78rem" @click="dialNumber('{{.PhoneNumber}}')">{{.PhoneNumber}}</button>{{end}}</td>
+              <td>{{if .MobileNumber}}<button class="btn-secondary" style="padding:0.2rem 0.5rem;font-size:0.78rem" @click="dialNumber('{{.MobileNumber}}')">{{.MobileNumber}}</button>{{else}}-{{end}}</td>
+              <td>{{if .FaxNumber}}{{.FaxNumber}}{{else}}-{{end}}</td>
+              <td>{{.Email}}</td>
+              <td>
+                <form method="POST" action="/phonebook/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="8" style="color:var(--muted)">No contacts found. Click "+ Add Contact" to create one.</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VOICEMAIL BOX (PERSONAL) -->
+    <section x-show="tab==='voicemail'" style="display:none">
+      <div class="card">
+        <div class="card-header">
+          <h2>My Voicemail ({{len .MyVoicemails}})</h2>
+        </div>
+        <table>
+          <thead><tr><th>Received</th><th>Caller</th><th>Duration</th><th>Playback</th><th>Actions</th></tr></thead>
+          <tbody>
+            {{range .MyVoicemails}}
+            <tr>
+              <td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+              <td><strong>{{.FromNumber}}</strong></td>
+              <td>{{.DurationSec}}s</td>
+              <td><audio controls preload="none" src="/voicemail/audio?id={{.ID}}" style="height:32px"></audio></td>
+              <td style="display:flex;gap:0.4rem;align-items:center">
+                <button class="btn" style="padding:0.25rem 0.55rem;font-size:0.78rem" @click="dialNumber('{{.FromNumber}}')">Call Back</button>
+                <form method="POST" action="/voicemail/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="5" style="color:var(--muted)">Your voicemail box is empty.</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- MY SETTINGS -->
+    <section x-show="tab==='my_settings'" style="display:none">
+      {{if .CurrentUser}}
+      <div class="card" x-show="mySettingsTab==='general'" style="max-width:640px">
+        <h2>General &amp; Profile</h2>
+        <form class="form-grid" method="POST" action="/api/me/settings">
+          <input type="hidden" name="presence_status" value="{{.CurrentUser.PresenceStatus}}" />
+          <input type="hidden" name="forward_no_answer" value="{{.CurrentUser.ForwardNoAnswer}}" />
+          <input type="hidden" name="forward_busy" value="{{.CurrentUser.ForwardBusy}}" />
+          <div class="field"><label>Extension (Read-Only)</label><input value="{{.CurrentUser.Number}}" disabled /></div>
+          <div class="field"><label>Assigned DID (Read-Only)</label><input value="{{if .CurrentUser.AssignedDID}}{{.CurrentUser.AssignedDID}}{{else}}None assigned{{end}}" disabled /></div>
+          <div class="field"><label>Mobile Number</label><input name="mobile_number" value="{{.CurrentUser.MobileNumber}}" placeholder="+15551234567" /></div>
+          <div class="field"><label>Voicemail PIN</label><input name="vm_pin" value="{{.MyVMPIN}}" placeholder="e.g. 1234" /></div>
+          <div class="modal-actions"><button class="btn" type="submit">Save Profile &amp; PIN</button></div>
+        </form>
+      </div>
+      <div class="card" x-show="mySettingsTab==='forwarding'" style="max-width:640px">
+        <h2>Status &amp; Call Forwarding</h2>
         <form class="form-grid" method="POST" action="/api/me/presence">
           <div class="field span-2"><label>Availability Status</label>
             <select name="presence_status">
@@ -244,15 +481,20 @@
               <option value="business_trip" {{if eq .CurrentUser.PresenceStatus "business_trip"}}selected{{end}}>Business Trip</option>
             </select>
           </div>
-          <div class="field"><label>Forward Unanswered Calls To (Ext or #)</label><input name="forward_no_answer" value="{{.CurrentUser.ForwardNoAnswer}}" placeholder="Leave blank for Voicemail" /></div>
-          <div class="field"><label>Forward Busy / DND Calls To (Ext or #)</label><input name="forward_busy" value="{{.CurrentUser.ForwardBusy}}" placeholder="Leave blank for Voicemail" /></div>
-          <div class="modal-actions"><button class="btn" type="submit">Save My Status</button></div>
+          <div class="field"><label>Forward Unanswered Calls To</label><input name="forward_no_answer" value="{{.CurrentUser.ForwardNoAnswer}}" placeholder="Leave blank for Voicemail" /></div>
+          <div class="field"><label>Forward Busy / DND Calls To</label><input name="forward_busy" value="{{.CurrentUser.ForwardBusy}}" placeholder="Leave blank for Voicemail" /></div>
+          <div class="modal-actions"><button class="btn" type="submit">Save Forwarding</button></div>
         </form>
-        {{end}}
       </div>
+      <div class="card" x-show="mySettingsTab==='audio'" style="max-width:640px">
+        <h2>Audio &amp; WebRTC Diagnostics</h2>
+        <p style="color:var(--muted);font-size:0.9rem">Test your microphone, speaker, and WebRTC ICE/DTLS connectivity before making calls.</p>
+        <a href="/voip-test" target="_blank" class="btn" style="display:inline-block;text-decoration:none">Open Browser VoIP Test ↗</a>
+      </div>
+      {{end}}
     </section>
     <!-- DASHBOARD -->
-    <section x-show="tab==='dashboard'">
+    <section x-show="tab==='admin' && adminTab==='dashboard'">
       <div class="grid">
         <div class="card">
           <h2>Active Calls ({{len .ActiveCalls}})</h2>
@@ -302,7 +544,7 @@
     </section>
 
     <!-- EXTENSIONS -->
-    <section x-show="tab==='extensions'" style="display:none">
+    <section x-show="tab==='admin' && adminTab==='extensions'" style="display:none">
       <div class="card">
         <div class="card-header">
           <h2>Extensions (4-Digit Standard)</h2>
@@ -339,7 +581,7 @@
     </section>
 
     <!-- CALL HANDLING (PAGE NAV IN SECOND SIDEBAR) -->
-    <section x-show="tab==='routing'" style="display:none">
+    <section x-show="tab==='admin' && adminTab==='routing'" style="display:none">
       <div class="card" x-show="callTab==='ring_groups'">
         <div class="card-header">
           <h2>Ring Groups</h2>
@@ -572,7 +814,7 @@
     </section>
 
     <!-- PHONES (AUTO-PROVISIONING) -->
-    <section x-show="tab==='provisioning'" style="display:none">
+    <section x-show="tab==='admin' && adminTab==='provisioning'" style="display:none">
       <div class="card">
         <div class="card-header">
           <h2>Provisioned Hardware Phones (Yealink Auto-Provisioning)</h2>
@@ -601,7 +843,7 @@
     </section>
 
     <!-- REPORTS (PAGE NAV IN SECOND SIDEBAR) -->
-    <section x-show="tab==='reports'" style="display:none">
+    <section x-show="tab==='admin' && adminTab==='reports'" style="display:none">
       <div class="card" x-show="reportsTab==='stats'">
         <h2>30-Day Call Statistics</h2>
         <table>
@@ -693,7 +935,7 @@
     </section>
 
     <!-- LOCATIONS -->
-    <section x-show="tab==='locations'" style="display:none">
+    <section x-show="tab==='admin' && adminTab==='locations'" style="display:none">
       <div class="card">
         <div class="card-header">
           <h2>Locations</h2>
@@ -714,7 +956,7 @@
     </section>
 
     <!-- VOICEMAIL BOXES -->
-    <section x-show="tab==='voicemail'" style="display:none">
+    <section x-show="tab==='admin' && adminTab==='voicemail'" style="display:none">
       <div class="card">
         <div class="card-header">
           <h2>Voicemail Boxes (Personal &amp; Standalone)</h2>
@@ -734,7 +976,7 @@
       </div>
     </section>
     <!-- SETTINGS (PAGE NAV IN SECOND SIDEBAR) -->
-    <section x-show="tab==='settings'" style="display:none">
+    <section x-show="tab==='admin' && adminTab==='settings'" style="display:none">
       <div class="card" x-show="settingsTab==='network' || settingsTab==='tls' || settingsTab==='storage' || settingsTab==='smtp'">
         <h2>System Settings (persisted to <code>{{.ConfigPath}}</code>)</h2>
         <form class="form-grid" method="POST" action="/settings/save">
@@ -863,6 +1105,16 @@
       </div>
     </section>
   </main>
+  </div><!-- .app-shell -->
+
+  <!-- SOFTPHONE FLYOUT DRAWER -->
+  <div class="softphone-drawer" x-show="softphoneOpen" style="display:none">
+    <div class="softphone-drawer-header">
+      <span>WebRTC Softphone</span>
+      <button class="modal-close" @click="softphoneOpen=false">&times;</button>
+    </div>
+    <iframe id="softphoneFrame" src="/phone" style="width:100%;flex:1;border:none;background:#0f172a"></iframe>
+  </div>
 
   <!-- MODALS -->
   <div class="modal-backdrop" x-show="modal !== null" style="display:none" @click.self="modal = null">
@@ -1402,12 +1654,22 @@
 
     <!-- New Phone Book Contact -->
     <div class="modal" x-show="modal === 'new-contact'">
-      <div class="modal-header"><h3>Add Company Phone Book Contact</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <div class="modal-header"><h3>Add Phone Book Contact</h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/phonebook/create">
+        <div class="field span-2"><label>Visibility Scope</label>
+          <select name="scope">
+            <option value="personal">Personal (Only visible to me)</option>
+            {{if .Can.ManageSettings}}<option value="company">Company-Wide (Visible to all users &amp; desk phones)</option>{{end}}
+          </select>
+        </div>
         <div class="field"><label>First Name</label><input name="first_name" required /></div>
         <div class="field"><label>Last Name</label><input name="last_name" /></div>
         <div class="field"><label>Company</label><input name="company" /></div>
+        <div class="field"><label>Title</label><input name="title" /></div>
+        <div class="field"><label>Department</label><input name="department" /></div>
         <div class="field"><label>Phone Number</label><input name="phone_number" placeholder="+15551234567" required /></div>
+        <div class="field"><label>Mobile Number</label><input name="mobile_number" placeholder="+15559876543" /></div>
+        <div class="field"><label>Fax Number</label><input name="fax_number" /></div>
         <div class="field"><label>Extension (optional)</label><input name="extension" /></div>
         <div class="field"><label>Email</label><input name="email" type="email" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Add Contact</button></div>

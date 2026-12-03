@@ -265,10 +265,15 @@ CREATE TABLE IF NOT EXISTS email_templates (
 
 CREATE TABLE IF NOT EXISTS phonebook_entries (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	owner_ext TEXT NOT NULL DEFAULT '',
 	first_name TEXT NOT NULL,
 	last_name TEXT NOT NULL DEFAULT '',
 	company TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	department TEXT NOT NULL DEFAULT '',
 	phone_number TEXT NOT NULL,
+	mobile_number TEXT NOT NULL DEFAULT '',
+	fax_number TEXT NOT NULL DEFAULT '',
 	extension TEXT NOT NULL DEFAULT '',
 	email TEXT NOT NULL DEFAULT '',
 	location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL
@@ -360,6 +365,11 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN assigned_did TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN outbound_cid TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`)
+	_, _ = s.db.Exec(`ALTER TABLE phonebook_entries ADD COLUMN owner_ext TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE phonebook_entries ADD COLUMN title TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE phonebook_entries ADD COLUMN department TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE phonebook_entries ADD COLUMN mobile_number TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE phonebook_entries ADD COLUMN fax_number TEXT NOT NULL DEFAULT ''`)
 	// Ensure at least one system_owner exists for initial login (1001).
 	var ownerCount int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM extensions WHERE role = 'system_owner'`).Scan(&ownerCount); err == nil && ownerCount == 0 {

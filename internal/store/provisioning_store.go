@@ -203,9 +203,17 @@ func (s *Store) CreateEmailTemplate(t EmailTemplate) (int64, error) {
 	return res.LastInsertId()
 }
 
-// ListPhoneBookEntries returns all Company Phone Book contacts.
+// ListPhoneBookEntries returns all Company Phone Book contacts (owner_ext = '').
 func (s *Store) ListPhoneBookEntries() ([]PhoneBookEntry, error) {
-	rows, err := s.db.Query(`SELECT id, first_name, last_name, company, phone_number, extension, email, location_id FROM phonebook_entries ORDER BY first_name ASC, last_name ASC`)
+	return s.ListPhoneBookForUser("")
+}
+
+// ListPhoneBookForUser returns company contacts plus personal contacts owned by ownerExt.
+func (s *Store) ListPhoneBookForUser(ownerExt string) ([]PhoneBookEntry, error) {
+	rows, err := s.db.Query(`
+		SELECT id, owner_ext, first_name, last_name, company, title, department, phone_number, mobile_number, fax_number, extension, email, location_id
+		FROM phonebook_entries WHERE owner_ext = '' OR owner_ext = ?
+		ORDER BY first_name ASC, last_name ASC`, ownerExt)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +221,7 @@ func (s *Store) ListPhoneBookEntries() ([]PhoneBookEntry, error) {
 	var out []PhoneBookEntry
 	for rows.Next() {
 		var c PhoneBookEntry
-		if err := rows.Scan(&c.ID, &c.FirstName, &c.LastName, &c.Company, &c.PhoneNumber, &c.Extension, &c.Email, &c.LocationID); err != nil {
+		if err := rows.Scan(&c.ID, &c.OwnerExt, &c.FirstName, &c.LastName, &c.Company, &c.Title, &c.Department, &c.PhoneNumber, &c.MobileNumber, &c.FaxNumber, &c.Extension, &c.Email, &c.LocationID); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -221,10 +229,12 @@ func (s *Store) ListPhoneBookEntries() ([]PhoneBookEntry, error) {
 	return out, rows.Err()
 }
 
-// CreatePhoneBookEntry inserts a Company Phone Book entry.
+// CreatePhoneBookEntry inserts a Company or Personal Phone Book entry.
 func (s *Store) CreatePhoneBookEntry(c PhoneBookEntry) (int64, error) {
-	res, err := s.db.Exec(`INSERT INTO phonebook_entries (first_name, last_name, company, phone_number, extension, email, location_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		c.FirstName, c.LastName, c.Company, c.PhoneNumber, c.Extension, c.Email, c.LocationID)
+	res, err := s.db.Exec(`
+		INSERT INTO phonebook_entries (owner_ext, first_name, last_name, company, title, department, phone_number, mobile_number, fax_number, extension, email, location_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.OwnerExt, c.FirstName, c.LastName, c.Company, c.Title, c.Department, c.PhoneNumber, c.MobileNumber, c.FaxNumber, c.Extension, c.Email, c.LocationID)
 	if err != nil {
 		return 0, err
 	}

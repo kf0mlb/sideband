@@ -128,6 +128,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/agents/state", s.requirePerm(security.PermCallOps, s.handleAPISetAgentState))
 	mux.HandleFunc("/api/team", s.requireAuth(s.handleAPITeam))
 	mux.HandleFunc("/api/me/presence", s.requireAuth(s.handleAPISetMyPresence))
+	mux.HandleFunc("/api/me/settings", s.requireAuth(s.handleAPISetMySettings))
+	mux.HandleFunc("/voicemail/audio", s.requireAuth(s.handleVoicemailAudio))
+	mux.HandleFunc("/voicemail/delete", s.requireAuth(s.handleDeleteVoicemailMessage))
 	mux.HandleFunc("/recordings/audio", s.requirePerm(security.PermViewReports, s.handleRecordingAudio))
 
 	return s.adminIPMiddleware(mux)
@@ -189,15 +192,28 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	if curUser != nil && curUser.Role != "" {
 		curRole = security.Role(curUser.Role)
 	}
-	defaultTab := "softphone"
-	if security.HasPermission(curRole, security.PermViewReports) {
-		defaultTab = "dashboard"
+	var myCalls []store.CDR
+	var myVoicemails []store.VoicemailMessage
+	var myVMPIN string
+	if curUser != nil {
+		myCalls, _ = s.store.ListCDRsForExtension(curUser.Number, 50)
+		phoneBook, _ = s.store.ListPhoneBookForUser(curUser.Number)
+		if curUser.VoicemailBoxID != nil {
+			myVoicemails, _ = s.store.ListVoicemailMessages(*curUser.VoicemailBoxID)
+			if vb, err := s.store.GetVoicemailBox(*curUser.VoicemailBoxID); err == nil {
+				myVMPIN = vb.PIN
+			}
+		}
 	}
+	defaultTab := "team"
 
 	data := map[string]any{
-		"CurrentUser": curUser,
-		"CurrentRole": string(curRole),
-		"DefaultTab":  defaultTab,
+		"CurrentUser":  curUser,
+		"CurrentRole":  string(curRole),
+		"DefaultTab":   defaultTab,
+		"MyCalls":      myCalls,
+		"MyVoicemails": myVoicemails,
+		"MyVMPIN":      myVMPIN,
 		"AllRoles":    security.AllRoles(),
 		"Can": map[string]bool{
 			"CallOps":        security.HasPermission(curRole, security.PermCallOps),
@@ -643,13 +659,24 @@ func (s *Server) handleCreateEmailTemplate(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleCreatePhoneBookEntry(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
+		ownerExt := ""
+		if r.FormValue("scope") == "personal" {
+			if cur, ok := s.currentExtension(r); ok {
+				ownerExt = cur.Number
+			}
+		}
 		_, _ = s.store.CreatePhoneBookEntry(store.PhoneBookEntry{
-			FirstName:   r.FormValue("first_name"),
-			LastName:    r.FormValue("last_name"),
-			Company:     r.FormValue("company"),
-			PhoneNumber: r.FormValue("phone_number"),
-			Extension:   r.FormValue("extension"),
-			Email:       r.FormValue("email"),
+			OwnerExt:     ownerExt,
+			FirstName:    r.FormValue("first_name"),
+			LastName:     r.FormValue("last_name"),
+			Company:      r.FormValue("company"),
+			Title:        r.FormValue("title"),
+			Department:   r.FormValue("department"),
+			PhoneNumber:  r.FormValue("phone_number"),
+			MobileNumber: r.FormValue("mobile_number"),
+			FaxNumber:    r.FormValue("fax_number"),
+			Extension:    r.FormValue("extension"),
+			Email:        r.FormValue("email"),
 		})
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -877,6 +904,72 @@ func (s *Server) handleAPISetMyPresence(w http.ResponseWriter, r *http.Request) 
 	); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleAPISetMySettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ext, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	presence := r.FormValue("presence_status")
+	if presence == "" {
+		presence = ext.PresenceStatus
+	}
+	if err := s.store.UpdatePersonalSettings(
+		ext.Number,
+		r.FormValue("mobile_number"),
+		presence,
+		r.FormValue("forward_no_answer"),
+		r.FormValue("forward_busy"),
+		r.FormValue("vm_pin"),
+	); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleVoicemailAudio(w http.ResponseWriter, r *http.Request) {
+	ext, ok := s.currentExtension(r)
+	if !ok || ext.VoicemailBoxID == nil {
+		http.NotFound(w, r)
+		return
+	}
+	id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+	msgs, err := s.store.ListVoicemailMessages(*ext.VoicemailBoxID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	for _, m := range msgs {
+		if m.ID == id && m.FilePath != "" {
+			w.Header().Set("Content-Type", "audio/wav")
+			http.ServeFile(w, r, m.FilePath)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func (s *Server) handleDeleteVoicemailMessage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ext, ok := s.currentExtension(r)
+	if !ok || ext.VoicemailBoxID == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+		_ = s.store.DeleteVoicemailMessage(id, *ext.VoicemailBoxID)
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

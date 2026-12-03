@@ -233,16 +233,21 @@ type EmailTemplate struct {
 	Body      string `json:"body"`
 }
 
-// PhoneBookEntry stores an external or shared contact in the Company Phone Book.
+// PhoneBookEntry stores a company-wide or user-personal contact.
 type PhoneBookEntry struct {
-	ID          int64  `json:"id"`
-	FirstName   string `json:"first_name"`
-	LastName    string `json:"last_name"`
-	Company     string `json:"company"`
-	PhoneNumber string `json:"phone_number"`
-	Extension   string `json:"extension"`
-	Email       string `json:"email"`
-	LocationID  *int64 `json:"location_id"`
+	ID           int64  `json:"id"`
+	OwnerExt     string `json:"owner_ext"` // blank = company-wide, else extension number
+	FirstName    string `json:"first_name"`
+	LastName     string `json:"last_name"`
+	Company      string `json:"company"`
+	Title        string `json:"title"`
+	Department   string `json:"department"`
+	PhoneNumber  string `json:"phone_number"`
+	MobileNumber string `json:"mobile_number"`
+	FaxNumber    string `json:"fax_number"`
+	Extension    string `json:"extension"`
+	Email        string `json:"email"`
+	LocationID   *int64 `json:"location_id"`
 }
 
 // AuditLog records administrative configuration changes.
