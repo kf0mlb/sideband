@@ -87,6 +87,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/trunks/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteTrunk))
 	mux.HandleFunc("/routes/inbound/create", s.requirePerm(security.PermManageTrunks, s.handleCreateInboundRoute))
 	mux.HandleFunc("/routes/outbound/create", s.requirePerm(security.PermManageTrunks, s.handleCreateOutboundRoute))
+	mux.HandleFunc("/routes/outbound/update", s.requirePerm(security.PermManageTrunks, s.handleUpdateOutboundRoute))
+	mux.HandleFunc("/routes/outbound/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteOutboundRoute))
 	mux.HandleFunc("/routes/country/create", s.requirePerm(security.PermManageTrunks, s.handleCreateCountryRule))
 	mux.HandleFunc("/routes/country/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteCountryRule))
 	mux.HandleFunc("/cid/blacklist/create", s.requirePerm(security.PermManageTrunks, s.handleCreateCIDBlacklist))
@@ -452,19 +454,19 @@ func (s *Server) handleCreateInboundRoute(w http.ResponseWriter, r *http.Request
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (s *Server) handleCreateOutboundRoute(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+func parseOutboundRouteForm(r *http.Request) store.OutboundRoute {
 	trunkID, _ := strconv.ParseInt(r.FormValue("trunk_id"), 10, 64)
 	strip, _ := strconv.Atoi(r.FormValue("strip_digits"))
 	numLen, _ := strconv.Atoi(r.FormValue("number_length"))
+	priority, _ := strconv.Atoi(r.FormValue("priority"))
+	if priority <= 0 {
+		priority = 100
+	}
 	var fbID *int64
 	if v, err := strconv.ParseInt(r.FormValue("failover_trunk_id"), 10, 64); err == nil && v > 0 {
 		fbID = &v
 	}
-	_, err := s.store.CreateOutboundRoute(store.OutboundRoute{
+	return store.OutboundRoute{
 		Name:            r.FormValue("name"),
 		Pattern:         r.FormValue("pattern"),
 		FromExtensions:  r.FormValue("from_extensions"),
@@ -473,12 +475,47 @@ func (s *Server) handleCreateOutboundRoute(w http.ResponseWriter, r *http.Reques
 		FailoverTrunkID: fbID,
 		StripDigits:     strip,
 		Prepend:         r.FormValue("prepend"),
-		Priority:        100,
+		Priority:        priority,
 		Enabled:         true,
-	})
-	if err != nil {
+	}
+}
+
+func (s *Server) handleCreateOutboundRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, err := s.store.CreateOutboundRoute(parseOutboundRouteForm(r)); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateOutboundRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id, err := strconv.ParseInt(r.FormValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid outbound route id", http.StatusBadRequest)
+		return
+	}
+	route := parseOutboundRouteForm(r)
+	route.ID = id
+	if err := s.store.UpdateOutboundRoute(route); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteOutboundRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteOutboundRoute(id)
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

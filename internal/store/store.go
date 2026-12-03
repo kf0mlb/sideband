@@ -835,6 +835,23 @@ func (s *Store) CreateOutboundRoute(r OutboundRoute) (int64, error) {
 	return res.LastInsertId()
 }
 
+// UpdateOutboundRoute updates an existing outbound dialing rule.
+func (s *Store) UpdateOutboundRoute(r OutboundRoute) error {
+	enabled := 0
+	if r.Enabled {
+		enabled = 1
+	}
+	_, err := s.db.Exec(`UPDATE outbound_routes SET name = ?, pattern = ?, from_extensions = ?, number_length = ?, trunk_id = ?, failover_trunk_id = ?, strip_digits = ?, prepend = ?, priority = ?, enabled = ? WHERE id = ?`,
+		r.Name, r.Pattern, r.FromExtensions, r.NumberLength, r.TrunkID, r.FailoverTrunkID, r.StripDigits, r.Prepend, r.Priority, enabled, r.ID)
+	return err
+}
+
+// DeleteOutboundRoute deletes an outbound dialing rule by ID.
+func (s *Store) DeleteOutboundRoute(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM outbound_routes WHERE id = ?`, id)
+	return err
+}
+
 // UpdateExtensionPresence updates a user's presence status and forwarding targets.
 func (s *Store) UpdateExtensionPresence(number, status, fwdNoAns, fwdBusy string) error {
 	if status == "" {

@@ -135,6 +135,7 @@
   editLoc: {},
   editVM: {},
   editTrunk: {},
+  editOutbound: {},
   allInboundDIDs: [{{range .InboundRoutes}}{ id:'{{.ID}}', name:'{{.Name}}', did:'{{.DIDPattern}}', trunk_id:'{{if .TrunkID}}{{.TrunkID}}{{end}}', dest:'{{.DestinationID}}' },{{end}}],
   allExts: [{{range .Extensions}}{ number: '{{.Number}}', name: '{{.FirstName}} {{.LastName}}' },{{end}}],
   dialNumber(target) {
@@ -750,12 +751,26 @@
           <button class="btn" @click="modal='new-outbound'">+ New Outbound</button>
         </div>
         <table>
-          <thead><tr><th>Name</th><th>Pattern</th><th>From Ext</th><th>Length</th><th>Route 1 (Trunk)</th><th>Route 2 (Failover)</th></tr></thead>
+          <thead><tr><th>Name</th><th>Pattern</th><th>From Ext</th><th>Length</th><th>Route 1 (Trunk)</th><th>Route 2 (Failover)</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .OutboundRoutes}}
-            <tr><td>{{.Name}}</td><td><code>{{.Pattern}}</code></td><td>{{if .FromExtensions}}{{.FromExtensions}}{{else}}All{{end}}</td><td>{{if .NumberLength}}{{.NumberLength}}{{else}}Any{{end}}</td><td>{{.TrunkID}}</td><td>{{if .FailoverTrunkID}}{{.FailoverTrunkID}}{{else}}Blocked{{end}}</td></tr>
+            <tr>
+              <td>{{.Name}}</td>
+              <td><code>{{.Pattern}}</code></td>
+              <td>{{if .FromExtensions}}{{.FromExtensions}}{{else}}All{{end}}</td>
+              <td>{{if .NumberLength}}{{.NumberLength}}{{else}}Any{{end}}</td>
+              <td>{{.TrunkID}}</td>
+              <td>{{if .FailoverTrunkID}}{{.FailoverTrunkID}}{{else}}Blocked{{end}}</td>
+              <td style="display:flex;gap:0.35rem;align-items:center">
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.78rem" @click="editOutbound = { id:'{{.ID}}', name:'{{.Name}}', pattern:'{{.Pattern}}', from_extensions:'{{.FromExtensions}}', number_length:{{.NumberLength}}, trunk_id:'{{.TrunkID}}', failover_trunk_id:'{{if .FailoverTrunkID}}{{.FailoverTrunkID}}{{end}}', strip_digits:{{.StripDigits}}, prepend:'{{.Prepend}}', priority:{{.Priority}} }; modal='edit-outbound'">Edit</button>
+                <form method="POST" action="/routes/outbound/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
+                </form>
+              </td>
+            </tr>
             {{else}}
-            <tr><td colspan="6" style="color:var(--muted)">No outbound routes</td></tr>
+            <tr><td colspan="7" style="color:var(--muted)">No outbound routes</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -1558,6 +1573,24 @@
         <div class="field"><label>Strip Digits</label><input name="strip_digits" type="number" value="0" /></div>
         <div class="field"><label>Prepend</label><input name="prepend" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Route</button></div>
+      </form>
+    </div>
+
+    <!-- Edit Outbound Route -->
+    <div class="modal" x-show="modal === 'edit-outbound'">
+      <div class="modal-header"><h3>Edit Outbound Route</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/routes/outbound/update">
+        <input type="hidden" name="id" :value="editOutbound.id" />
+        <div class="field"><label>Route Name</label><input name="name" x-model="editOutbound.name" required /></div>
+        <div class="field"><label>Dial Pattern</label><input name="pattern" x-model="editOutbound.pattern" required /></div>
+        <div class="field"><label>Call From Extensions (blank = All)</label><input name="from_extensions" x-model="editOutbound.from_extensions" placeholder="1337,1530" /></div>
+        <div class="field"><label>Exact Number Length (0 = Any)</label><input name="number_length" type="number" x-model="editOutbound.number_length" /></div>
+        <div class="field"><label>Route 1 (Primary Trunk)</label><select name="trunk_id" x-model="editOutbound.trunk_id" required>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
+        <div class="field"><label>Route 2 (Failover Trunk)</label><select name="failover_trunk_id" x-model="editOutbound.failover_trunk_id"><option value="">-- Blocked --</option>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
+        <div class="field"><label>Strip Digits</label><input name="strip_digits" type="number" x-model="editOutbound.strip_digits" /></div>
+        <div class="field"><label>Prepend</label><input name="prepend" x-model="editOutbound.prepend" /></div>
+        <div class="field"><label>Priority (lower runs first)</label><input name="priority" type="number" x-model="editOutbound.priority" /></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Route</button></div>
       </form>
     </div>
 
