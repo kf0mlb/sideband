@@ -163,6 +163,7 @@ func NewServer(cfg config.Config, st *store.Store, pool *media.PortPool, hub *we
 		}
 		return 0
 	})
+	dialogUA.ContactHDR.Address.Host = s.advertiseIP()
 
 	s.registerHandlers()
 	return s, nil
@@ -727,7 +728,7 @@ func (s *Server) ringExtensionWithHeaders(ctx context.Context, call *ActiveCall,
 
 		if call.LegAServer != nil {
 			sdpA := s.buildLegASDP(call, legALocalPort)
-			if err := call.LegAServer.RespondSDP(sdpA); err != nil {
+			if err := s.respondLegASDP(call, sdpA); err != nil {
 				return err
 			}
 		}
@@ -750,6 +751,7 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	useSRTP := trunk.SecureRTP || strings.EqualFold(trunk.Transport, "tls")
 	var sdp []byte
 	if useSRTP {
+		call.Relay.SetLegBExpectsSRTP(true)
 		sdesKey, err = media.GenerateSDESKey()
 		if err != nil {
 			return err
@@ -1365,6 +1367,28 @@ func (s *Server) checkOutboundCountryAllowed(e164 string) error {
 		}
 	}
 	return dialplan.CheckCountryAllowed(e164, rules)
+}
+
+func (s *Server) respondLegASDP(call *ActiveCall, sdp []byte) error {
+	if call == nil || call.LegAServer == nil {
+		return nil
+	}
+	res := sip.NewSDPResponseFromRequest(call.LegAServer.InviteRequest, sdp)
+	contactUri := sip.Uri{User: "sideband", Host: s.advertiseIP(), Port: 5060}
+	tr := strings.ToLower(call.LegAServer.InviteRequest.Transport())
+	if tr == "tls" {
+		if s.cfg.ACMEDomain != "" {
+			contactUri.Host = s.cfg.ACMEDomain
+		}
+		contactUri.Port = 5061
+		contactUri.UriParams = sip.NewParams()
+		contactUri.UriParams.Add("transport", "tls")
+	} else if tr == "tcp" {
+		contactUri.UriParams = sip.NewParams()
+		contactUri.UriParams.Add("transport", "tcp")
+	}
+	res.AppendHeader(&sip.ContactHeader{Address: contactUri})
+	return call.LegAServer.WriteResponse(res)
 }
 
 func (s *Server) buildLegASDP(call *ActiveCall, legALocalPort int) []byte {

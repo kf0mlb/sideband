@@ -95,8 +95,9 @@ type RelaySession struct {
 	legBRemote  *net.UDPAddr
 	legBWebRTC  func([]byte) error
 	legBKind    LegKind
-	legBTxSRTP  *srtp.Context
-	legBRxSRTP  *srtp.Context
+	legBTxSRTP       *srtp.Context
+	legBRxSRTP       *srtp.Context
+	legBExpectsSRTP  atomic.Bool
 
 	legAPacketHook func([]byte)
 	legBPacketHook func([]byte)
@@ -164,6 +165,11 @@ func (s *RelaySession) SetLegASRTP(tx, rx *srtp.Context) {
 	s.legATxSRTP = tx
 	s.legARxSRTP = rx
 	s.mu.Unlock()
+}
+
+// SetLegBExpectsSRTP marks Leg B as SRTP-only so early-media encrypted packets aren't forwarded before keys arrive.
+func (s *RelaySession) SetLegBExpectsSRTP(v bool) {
+	s.legBExpectsSRTP.Store(v)
 }
 
 // SetLegBSRTP configures SDES-SRTP encrypt (tx) and decrypt (rx) contexts on Leg B.
@@ -266,6 +272,9 @@ func (s *RelaySession) readUDPLoop(conn *net.UDPConn, isLegA bool) {
 		s.mu.Unlock()
 
 		pkt := buf[:n]
+		if !isLegA && s.legBExpectsSRTP.Load() && rxSRTP == nil {
+			continue
+		}
 		if !isLegA && s.loggedLegBRx.CompareAndSwap(false, true) {
 			fmt.Printf("media: first LegB UDP packet (%d bytes) from %s (srtp=%v)\n", n, src.String(), rxSRTP != nil)
 		}

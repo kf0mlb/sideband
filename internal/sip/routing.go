@@ -50,7 +50,7 @@ func (s *Server) answerLegAForPBXMedia(call *ActiveCall, legALocalPort int) erro
 	}
 	if call.LegAServer != nil {
 		sdpA := s.buildLegASDP(call, legALocalPort)
-		return call.LegAServer.RespondSDP(sdpA)
+		return s.respondLegASDP(call, sdpA)
 	}
 	return nil
 }
