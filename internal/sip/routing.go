@@ -49,7 +49,7 @@ func (s *Server) answerLegAForPBXMedia(call *ActiveCall, legALocalPort int) erro
 		call.AnsweredAt = &now
 	}
 	if call.LegAServer != nil {
-		sdpA := media.BuildSDPAudioWithCodecs(s.advertiseIP(), legALocalPort, time.Now().Unix(), s.cfg.Codecs)
+		sdpA := s.buildLegASDP(call, legALocalPort)
 		return call.LegAServer.RespondSDP(sdpA)
 	}
 	return nil

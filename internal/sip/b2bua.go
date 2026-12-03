@@ -45,11 +45,12 @@ type ActiveCall struct {
 
 	Relay       *media.RelaySession
 	Recorder    *media.CallRecorder
-	LegAServer  *sipgo.DialogServerSession
-	LegBClient  *sipgo.DialogClientSession
-	LegAWebRTC  string // extension if Leg A is WebRTC
-	LegBWebRTC  string // extension if Leg B is WebRTC
-	OnEndWebRTC func()
+	LegAServer     *sipgo.DialogServerSession
+	LegBClient     *sipgo.DialogClientSession
+	LegAWebRTC     string // extension if Leg A is WebRTC
+	LegBWebRTC     string // extension if Leg B is WebRTC
+	LegASDESInline string // non-empty if Leg A offered SDES-SRTP
+	OnEndWebRTC    func()
 	CancelFunc  context.CancelFunc
 
 	mu     sync.Mutex
@@ -455,6 +456,17 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		_ = legA.Respond(500, "Media Allocation Failed", nil)
 		return
 	}
+	legASDESInline := ""
+	if remoteKey, kErr := media.ParseSDESCryptoFromSDP(req.Body()); kErr == nil {
+		if sdesKey, gErr := media.GenerateSDESKey(); gErr == nil {
+			txCtx, _ := media.NewSRTPContext(sdesKey.RawKeySalt)
+			rxCtx, _ := media.NewSRTPContext(remoteKey)
+			if txCtx != nil && rxCtx != nil {
+				relay.SetLegASRTP(txCtx, rxCtx)
+				legASDESInline = sdesKey.InlineB64
+			}
+		}
+	}
 
 	callCtx, cancel := context.WithCancel(context.Background())
 	var locID int64
@@ -472,9 +484,10 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		LocationID:   locID,
 		LocationName: locName,
 		StartedAt:    time.Now().UTC(),
-		Relay:        relay,
-		LegAServer:   legA,
-		CancelFunc:   cancel,
+		Relay:          relay,
+		LegAServer:     legA,
+		LegASDESInline: legASDESInline,
+		CancelFunc:     cancel,
 	}
 
 	s.trackCall(call, legA.ID)
@@ -713,7 +726,7 @@ func (s *Server) ringExtensionWithHeaders(ctx context.Context, call *ActiveCall,
 		}
 
 		if call.LegAServer != nil {
-			sdpA := media.BuildSDPAudio(s.advertiseIP(), legALocalPort, time.Now().Unix())
+			sdpA := s.buildLegASDP(call, legALocalPort)
 			if err := call.LegAServer.RespondSDP(sdpA); err != nil {
 				return err
 			}
@@ -1354,9 +1367,41 @@ func (s *Server) checkOutboundCountryAllowed(e164 string) error {
 	return dialplan.CheckCountryAllowed(e164, rules)
 }
 
+func (s *Server) buildLegASDP(call *ActiveCall, legALocalPort int) []byte {
+	if call != nil && call.LegASDESInline != "" {
+		return media.BuildSDESAudioSDP(s.advertiseIP(), legALocalPort, time.Now().Unix(), s.cfg.Codecs, call.LegASDESInline)
+	}
+	return media.BuildSDPAudioWithCodecs(s.advertiseIP(), legALocalPort, time.Now().Unix(), s.cfg.Codecs)
+}
+
+var (
+	acmeIPMu    sync.Mutex
+	acmeIPCache string
+	acmeIPAt    time.Time
+)
+
 func (s *Server) advertiseIP() string {
 	if s.cfg.ExternalIP != "" {
 		return s.cfg.ExternalIP
+	}
+	if s.cfg.ACMEDomain != "" {
+		acmeIPMu.Lock()
+		cached, fresh := acmeIPCache, time.Since(acmeIPAt) < 5*time.Minute
+		acmeIPMu.Unlock()
+		if fresh && cached != "" {
+			return cached
+		}
+		if ips, err := net.LookupIP(s.cfg.ACMEDomain); err == nil {
+			for _, ip := range ips {
+				if v4 := ip.To4(); v4 != nil {
+					res := v4.String()
+					acmeIPMu.Lock()
+					acmeIPCache, acmeIPAt = res, time.Now()
+					acmeIPMu.Unlock()
+					return res
+				}
+			}
+		}
 	}
 	return detectLocalIP()
 }

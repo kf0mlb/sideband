@@ -87,6 +87,8 @@ type RelaySession struct {
 	legARemote  *net.UDPAddr
 	legAWebRTC  func([]byte) error
 	legAKind    LegKind
+	legATxSRTP  *srtp.Context
+	legARxSRTP  *srtp.Context
 
 	legBConn    *net.UDPConn
 	legBPort    int
@@ -153,6 +155,14 @@ func (s *RelaySession) SetLegARemote(addr *net.UDPAddr) {
 func (s *RelaySession) SetLegBRemote(addr *net.UDPAddr) {
 	s.mu.Lock()
 	s.legBRemote = addr
+	s.mu.Unlock()
+}
+
+// SetLegASRTP configures SDES-SRTP encrypt (tx) and decrypt (rx) contexts on Leg A.
+func (s *RelaySession) SetLegASRTP(tx, rx *srtp.Context) {
+	s.mu.Lock()
+	s.legATxSRTP = tx
+	s.legARxSRTP = rx
 	s.mu.Unlock()
 }
 
@@ -250,17 +260,20 @@ func (s *RelaySession) readUDPLoop(conn *net.UDPConn, isLegA bool) {
 			hook = s.legBPacketHook
 		}
 		rxSRTP := s.legBRxSRTP
+		if isLegA {
+			rxSRTP = s.legARxSRTP
+		}
 		s.mu.Unlock()
 
 		pkt := buf[:n]
 		if !isLegA && s.loggedLegBRx.CompareAndSwap(false, true) {
 			fmt.Printf("media: first LegB UDP packet (%d bytes) from %s (srtp=%v)\n", n, src.String(), rxSRTP != nil)
 		}
-		if !isLegA && rxSRTP != nil {
+		if rxSRTP != nil {
 			plain, decErr := rxSRTP.DecryptRTP(nil, pkt, nil)
 			if decErr != nil {
 				if s.loggedSRTPErr.CompareAndSwap(false, true) {
-					fmt.Printf("media: LegB SRTP decrypt error: %v\n", decErr)
+					fmt.Printf("media: SRTP decrypt error (legA=%v): %v\n", isLegA, decErr)
 				}
 				continue
 			}
@@ -287,6 +300,7 @@ func (s *RelaySession) forward(toLegA bool, pkt []byte) {
 		conn = s.legAConn
 		remote = s.legARemote
 		webrtcFn = s.legAWebRTC
+		txSRTP = s.legATxSRTP
 	} else {
 		kind = s.legBKind
 		conn = s.legBConn
@@ -304,7 +318,7 @@ func (s *RelaySession) forward(toLegA bool, pkt []byte) {
 	}
 	if conn != nil && remote != nil {
 		out := pkt
-		if !toLegA && txSRTP != nil {
+		if txSRTP != nil {
 			if cipher, encErr := txSRTP.EncryptRTP(nil, pkt, nil); encErr == nil {
 				out = cipher
 			}
