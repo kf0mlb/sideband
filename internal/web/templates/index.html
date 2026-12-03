@@ -48,7 +48,8 @@
     .sidebar-footer button:hover { background:var(--hover-bg); color:var(--text); }
     .sidebar-footer button.active { background:var(--active-bg); color:var(--accent); border-color:var(--accent); }
     main { flex:1; min-width:0; max-width:1360px; padding:1.5rem 2rem; }
-    .softphone-drawer { position:fixed; top:52px; right:0; bottom:0; width:390px; max-width:100vw; background:var(--sidebar); border-left:1px solid var(--border); box-shadow:-12px 0 40px rgba(0,0,0,0.28); z-index:42; display:flex; flex-direction:column; }
+    .softphone-drawer { position:fixed; top:52px; right:0; bottom:0; width:390px; max-width:100vw; background:var(--sidebar); border-left:1px solid var(--border); box-shadow:-12px 0 40px rgba(0,0,0,0.28); z-index:42; display:flex; flex-direction:column; transform:translateX(100%); visibility:hidden; pointer-events:none; transition:transform 0.22s ease, visibility 0.22s ease; }
+    .softphone-drawer.open { transform:translateX(0); visibility:visible; pointer-events:auto; }
     .softphone-drawer-header { display:flex; align-items:center; justify-content:space-between; padding:0.65rem 1rem; border-bottom:1px solid var(--border); font-weight:700; font-size:0.9rem; color:var(--accent); }
     @media (max-width: 768px) {
       .app-shell { flex-direction:column; }
@@ -177,7 +178,7 @@
       <button class="theme-toggle" @click="toggleTheme()" :title="theme==='dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'">
         <span x-text="theme==='dark' ? '☀ Light' : '☾ Dark'"></span>
       </button>
-      <button class="softphone-toggle" :class="{open: softphoneOpen}" @click="softphoneOpen = !softphoneOpen">
+      <button type="button" class="softphone-toggle" :class="{open: softphoneOpen}" @click="softphoneOpen = !softphoneOpen">
         <span>Softphone</span>
       </button>
       <div style="position:relative" @click.outside="userMenuOpen = false">
@@ -1147,10 +1148,10 @@
   </div><!-- .app-shell -->
 
   <!-- SOFTPHONE FLYOUT DRAWER -->
-  <div class="softphone-drawer" x-show="softphoneOpen" style="display:none">
+  <div class="softphone-drawer" :class="{open: softphoneOpen}">
     <div class="softphone-drawer-header">
       <span>WebRTC Softphone</span>
-      <button class="modal-close" @click="softphoneOpen=false">&times;</button>
+      <button type="button" class="modal-close" @click="softphoneOpen=false">&times;</button>
     </div>
     <iframe id="softphoneFrame" src="/phone" style="width:100%;flex:1;border:none;background:var(--bg)"></iframe>
   </div>
