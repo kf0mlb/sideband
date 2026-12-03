@@ -48,9 +48,12 @@ type Extension struct {
 	LocationID     *int64    `json:"location_id"`
 	SIPSecret      string    `json:"sip_secret"`
 	CallerID       string    `json:"caller_id"`
-	MaxContacts    int       `json:"max_contacts"`
-	VoicemailBoxID *int64    `json:"voicemail_box_id"`
-	Enabled        bool      `json:"enabled"`
+	MaxContacts     int       `json:"max_contacts"`
+	VoicemailBoxID  *int64    `json:"voicemail_box_id"`
+	PresenceStatus  string    `json:"presence_status"` // available, away, dnd, lunch, business_trip
+	ForwardNoAnswer string    `json:"forward_no_answer"`
+	ForwardBusy     string    `json:"forward_busy"`
+	Enabled         bool      `json:"enabled"`
 	CreatedAt      time.Time `json:"created_at"`
 
 	// Joined display fields
@@ -68,10 +71,12 @@ type Trunk struct {
 	Username     string    `json:"username"`
 	Password     string    `json:"password"`
 	FromDomain   string    `json:"from_domain"`
-	DefaultCID   string    `json:"default_cid"`
-	Codecs       string    `json:"codecs"` // comma-separated, e.g. "PCMU,PCMA,G722"
-	IsSBCGateway bool      `json:"is_sbc_gateway"`
-	Enabled      bool      `json:"enabled"`
+	DefaultCID       string    `json:"default_cid"`
+	OriginationCIDRs string    `json:"origination_cidrs"` // comma-separated IPs/CIDRs allowed for inbound trunk calls
+	Codecs           string    `json:"codecs"`            // comma-separated, e.g. "PCMU,PCMA,G722"
+	IsSBCGateway     bool      `json:"is_sbc_gateway"`
+	SecureRTP        bool      `json:"secure_rtp"` // SDES-SRTP (RTP/SAVP) for Twilio Secure Trunking
+	Enabled          bool      `json:"enabled"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -297,16 +302,19 @@ type InboundRoute struct {
 	Enabled         bool   `json:"enabled"`
 }
 
-// OutboundRoute maps dialed number patterns to a SIP trunk with optional digit manipulation.
+// OutboundRoute maps dialed number patterns to a SIP trunk with optional scoping & failover.
 type OutboundRoute struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Pattern     string `json:"pattern"`
-	TrunkID     int64  `json:"trunk_id"`
-	StripDigits int    `json:"strip_digits"`
-	Prepend     string `json:"prepend"`
-	Priority    int    `json:"priority"`
-	Enabled     bool   `json:"enabled"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Pattern         string `json:"pattern"`
+	FromExtensions  string `json:"from_extensions"` // comma-separated extensions or blank for All
+	NumberLength    int    `json:"number_length"`   // 0 = any length, or 7, 10, 11, 12
+	TrunkID         int64  `json:"trunk_id"`
+	FailoverTrunkID *int64 `json:"failover_trunk_id"`
+	StripDigits     int    `json:"strip_digits"`
+	Prepend         string `json:"prepend"`
+	Priority        int    `json:"priority"`
+	Enabled         bool   `json:"enabled"`
 }
 
 // CDR records a completed or attempted call.

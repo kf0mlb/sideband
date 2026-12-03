@@ -126,6 +126,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/parked/pickup", s.handleAPIParkedPickup)
 	mux.HandleFunc("/api/wallboard", s.requirePerm(security.PermViewReports, s.handleAPIWallboard))
 	mux.HandleFunc("/api/agents/state", s.requirePerm(security.PermCallOps, s.handleAPISetAgentState))
+	mux.HandleFunc("/api/team", s.requireAuth(s.handleAPITeam))
+	mux.HandleFunc("/api/me/presence", s.requireAuth(s.handleAPISetMyPresence))
 	mux.HandleFunc("/recordings/audio", s.requirePerm(security.PermViewReports, s.handleRecordingAudio))
 
 	return s.adminIPMiddleware(mux)
@@ -345,17 +347,19 @@ func (s *Server) handleCreateTrunk(w http.ResponseWriter, r *http.Request) {
 	}
 	port, _ := strconv.Atoi(r.FormValue("port"))
 	_, err := s.store.CreateTrunk(store.Trunk{
-		Name:         r.FormValue("name"),
-		Host:         r.FormValue("host"),
-		Port:         port,
-		Transport:    r.FormValue("transport"),
-		Username:     r.FormValue("username"),
-		Password:     r.FormValue("password"),
-		FromDomain:   r.FormValue("from_domain"),
-		DefaultCID:   r.FormValue("default_cid"),
-		Codecs:       r.FormValue("codecs"),
-		IsSBCGateway: r.FormValue("is_sbc_gateway") == "on",
-		Enabled:      true,
+		Name:             r.FormValue("name"),
+		Host:             r.FormValue("host"),
+		Port:             port,
+		Transport:        r.FormValue("transport"),
+		Username:         r.FormValue("username"),
+		Password:         r.FormValue("password"),
+		FromDomain:       r.FormValue("from_domain"),
+		DefaultCID:       r.FormValue("default_cid"),
+		OriginationCIDRs: r.FormValue("origination_cidrs"),
+		Codecs:           r.FormValue("codecs"),
+		IsSBCGateway:     r.FormValue("is_sbc_gateway") == "on",
+		SecureRTP:        r.FormValue("secure_rtp") == "on",
+		Enabled:          true,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -372,17 +376,19 @@ func (s *Server) handleUpdateTrunk(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
 	port, _ := strconv.Atoi(r.FormValue("port"))
 	if err := s.store.UpdateTrunk(store.Trunk{
-		ID:           id,
-		Name:         r.FormValue("name"),
-		Host:         r.FormValue("host"),
-		Port:         port,
-		Transport:    r.FormValue("transport"),
-		Username:     r.FormValue("username"),
-		Password:     r.FormValue("password"),
-		FromDomain:   r.FormValue("from_domain"),
-		DefaultCID:   r.FormValue("default_cid"),
-		Codecs:       r.FormValue("codecs"),
-		IsSBCGateway: r.FormValue("is_sbc_gateway") == "on",
+		ID:               id,
+		Name:             r.FormValue("name"),
+		Host:             r.FormValue("host"),
+		Port:             port,
+		Transport:        r.FormValue("transport"),
+		Username:         r.FormValue("username"),
+		Password:         r.FormValue("password"),
+		FromDomain:       r.FormValue("from_domain"),
+		DefaultCID:       r.FormValue("default_cid"),
+		OriginationCIDRs: r.FormValue("origination_cidrs"),
+		Codecs:           r.FormValue("codecs"),
+		IsSBCGateway:     r.FormValue("is_sbc_gateway") == "on",
+		SecureRTP:        r.FormValue("secure_rtp") == "on",
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -434,14 +440,22 @@ func (s *Server) handleCreateOutboundRoute(w http.ResponseWriter, r *http.Reques
 	}
 	trunkID, _ := strconv.ParseInt(r.FormValue("trunk_id"), 10, 64)
 	strip, _ := strconv.Atoi(r.FormValue("strip_digits"))
+	numLen, _ := strconv.Atoi(r.FormValue("number_length"))
+	var fbID *int64
+	if v, err := strconv.ParseInt(r.FormValue("failover_trunk_id"), 10, 64); err == nil && v > 0 {
+		fbID = &v
+	}
 	_, err := s.store.CreateOutboundRoute(store.OutboundRoute{
-		Name:        r.FormValue("name"),
-		Pattern:     r.FormValue("pattern"),
-		TrunkID:     trunkID,
-		StripDigits: strip,
-		Prepend:     r.FormValue("prepend"),
-		Priority:    100,
-		Enabled:     true,
+		Name:            r.FormValue("name"),
+		Pattern:         r.FormValue("pattern"),
+		FromExtensions:  r.FormValue("from_extensions"),
+		NumberLength:    numLen,
+		TrunkID:         trunkID,
+		FailoverTrunkID: fbID,
+		StripDigits:     strip,
+		Prepend:         r.FormValue("prepend"),
+		Priority:        100,
+		Enabled:         true,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -804,6 +818,67 @@ func (s *Server) handleRecordingAudio(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.NotFound(w, r)
+}
+
+func (s *Server) handleAPITeam(w http.ResponseWriter, r *http.Request) {
+	exts, _ := s.store.ListExtensions()
+	regs := s.sip.Registrar().AllBindings()
+	regMap := make(map[string]bool)
+	for _, b := range regs {
+		regMap[b.Extension] = true
+	}
+	type teamMember struct {
+		Number     string `json:"number"`
+		Name       string `json:"name"`
+		Presence   string `json:"presence"`
+		Registered bool   `json:"registered"`
+		Location   string `json:"location"`
+	}
+	out := make([]teamMember, 0, len(exts))
+	for _, e := range exts {
+		if !e.Enabled {
+			continue
+		}
+		name := strings.TrimSpace(e.FirstName + " " + e.LastName)
+		if name == "" {
+			name = e.CallerID
+		}
+		pres := e.PresenceStatus
+		if pres == "" {
+			pres = "available"
+		}
+		out = append(out, teamMember{
+			Number:     e.Number,
+			Name:       name,
+			Presence:   pres,
+			Registered: regMap[e.Number],
+			Location:   e.LocationName,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) handleAPISetMyPresence(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ext, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if err := s.store.UpdateExtensionPresence(
+		ext.Number,
+		r.FormValue("presence_status"),
+		r.FormValue("forward_no_answer"),
+		r.FormValue("forward_busy"),
+	); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleRunRetention(w http.ResponseWriter, r *http.Request) {

@@ -20,6 +20,8 @@
 # Local runtime config, certs, backups, and media
 sideband.json
 sideband.toml
+docs/twilio.txt
+docs/3cx screenshots/
 *.pem
 *.key
 *.crt

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/pion/srtp/v3"
 )
 
 // PortPool allocates even RTP ports from a configured range.
@@ -91,6 +93,8 @@ type RelaySession struct {
 	legBRemote  *net.UDPAddr
 	legBWebRTC  func([]byte) error
 	legBKind    LegKind
+	legBTxSRTP  *srtp.Context
+	legBRxSRTP  *srtp.Context
 
 	legAPacketHook func([]byte)
 	legBPacketHook func([]byte)
@@ -147,6 +151,14 @@ func (s *RelaySession) SetLegARemote(addr *net.UDPAddr) {
 func (s *RelaySession) SetLegBRemote(addr *net.UDPAddr) {
 	s.mu.Lock()
 	s.legBRemote = addr
+	s.mu.Unlock()
+}
+
+// SetLegBSRTP configures SDES-SRTP encrypt (tx) and decrypt (rx) contexts on Leg B.
+func (s *RelaySession) SetLegBSRTP(tx, rx *srtp.Context) {
+	s.mu.Lock()
+	s.legBTxSRTP = tx
+	s.legBRxSRTP = rx
 	s.mu.Unlock()
 }
 
@@ -235,12 +247,21 @@ func (s *RelaySession) readUDPLoop(conn *net.UDPConn, isLegA bool) {
 		if !isLegA {
 			hook = s.legBPacketHook
 		}
+		rxSRTP := s.legBRxSRTP
 		s.mu.Unlock()
 
-		if hook != nil {
-			hook(buf[:n])
+		pkt := buf[:n]
+		if !isLegA && rxSRTP != nil {
+			plain, decErr := rxSRTP.DecryptRTP(nil, pkt, nil)
+			if decErr != nil {
+				continue
+			}
+			pkt = plain
 		}
-		s.forward(!isLegA, buf[:n])
+		if hook != nil {
+			hook(pkt)
+		}
+		s.forward(!isLegA, pkt)
 	}
 }
 
@@ -251,6 +272,7 @@ func (s *RelaySession) forward(toLegA bool, pkt []byte) {
 		conn     *net.UDPConn
 		remote   *net.UDPAddr
 		webrtcFn func([]byte) error
+		txSRTP   *srtp.Context
 	)
 	if toLegA {
 		kind = s.legAKind
@@ -262,6 +284,7 @@ func (s *RelaySession) forward(toLegA bool, pkt []byte) {
 		conn = s.legBConn
 		remote = s.legBRemote
 		webrtcFn = s.legBWebRTC
+		txSRTP = s.legBTxSRTP
 	}
 	s.mu.RUnlock()
 
@@ -272,7 +295,13 @@ func (s *RelaySession) forward(toLegA bool, pkt []byte) {
 		return
 	}
 	if conn != nil && remote != nil {
-		_, _ = conn.WriteToUDP(pkt, remote)
+		out := pkt
+		if !toLegA && txSRTP != nil {
+			if cipher, encErr := txSRTP.EncryptRTP(nil, pkt, nil); encErr == nil {
+				out = cipher
+			}
+		}
+		_, _ = conn.WriteToUDP(out, remote)
 	}
 }
 

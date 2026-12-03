@@ -342,6 +342,14 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	// Best-effort additive migration for existing dev DBs.
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN is_sbc_gateway INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN default_cid TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN origination_cidrs TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN secure_rtp INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN from_extensions TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN number_length INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN failover_trunk_id INTEGER REFERENCES trunks(id) ON DELETE SET NULL`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN presence_status TEXT NOT NULL DEFAULT 'available'`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN forward_no_answer TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN forward_busy TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN site_code TEXT NOT NULL DEFAULT '01'`)
 	_, _ = s.db.Exec(`ALTER TABLE inbound_routes ADD COLUMN location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL`)
 	_, _ = s.db.Exec(`ALTER TABLE inbound_routes ADD COLUMN trunk_id INTEGER REFERENCES trunks(id) ON DELETE SET NULL`)
@@ -407,7 +415,7 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	row := s.db.QueryRow(`
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
 		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
-		       e.max_contacts, e.voicemail_box_id, e.enabled, e.created_at,
+		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
 		FROM extensions e
 		LEFT JOIN users u ON u.id = e.user_id
@@ -418,7 +426,7 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	err := row.Scan(
 		&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
 		&ext.UserID, &ext.LocationID, &ext.SIPSecret,
-		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &enabledInt, &ext.CreatedAt,
+		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy, &enabledInt, &ext.CreatedAt,
 		&ext.UserName, &ext.LocationName,
 	)
 	if err != nil {
@@ -433,7 +441,7 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 	rows, err := s.db.Query(`
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
 		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
-		       e.max_contacts, e.voicemail_box_id, e.enabled, e.created_at,
+		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
 		FROM extensions e
 		LEFT JOIN users u ON u.id = e.user_id
@@ -451,7 +459,7 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 		if err := rows.Scan(
 			&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
 			&ext.UserID, &ext.LocationID, &ext.SIPSecret,
-			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &enabledInt, &ext.CreatedAt,
+			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy, &enabledInt, &ext.CreatedAt,
 			&ext.UserName, &ext.LocationName,
 		); err != nil {
 			return nil, err
@@ -657,7 +665,7 @@ func (s *Store) CreateVoicemailBox(v VoicemailBox) (int64, error) {
 // ListTrunks returns all SIP trunks.
 func (s *Store) ListTrunks() ([]Trunk, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, host, port, transport, username, password, from_domain, default_cid, codecs, is_sbc_gateway, enabled, created_at
+		SELECT id, name, host, port, transport, username, password, from_domain, default_cid, origination_cidrs, codecs, is_sbc_gateway, secure_rtp, enabled, created_at
 		FROM trunks ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
@@ -666,11 +674,12 @@ func (s *Store) ListTrunks() ([]Trunk, error) {
 	var out []Trunk
 	for rows.Next() {
 		var t Trunk
-		var sbcInt, enabledInt int
-		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.DefaultCID, &t.Codecs, &sbcInt, &enabledInt, &t.CreatedAt); err != nil {
+		var sbcInt, srtpInt, enabledInt int
+		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.DefaultCID, &t.OriginationCIDRs, &t.Codecs, &sbcInt, &srtpInt, &enabledInt, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		t.IsSBCGateway = sbcInt == 1
+		t.SecureRTP = srtpInt == 1
 		t.Enabled = enabledInt == 1
 		out = append(out, t)
 	}
@@ -692,14 +701,18 @@ func (s *Store) CreateTrunk(t Trunk) (int64, error) {
 	if t.IsSBCGateway {
 		sbc = 1
 	}
+	srtp := 0
+	if t.SecureRTP {
+		srtp = 1
+	}
 	enabled := 0
 	if t.Enabled {
 		enabled = 1
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, default_cid, codecs, is_sbc_gateway, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.DefaultCID, t.Codecs, sbc, enabled)
+		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, default_cid, origination_cidrs, codecs, is_sbc_gateway, secure_rtp, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.DefaultCID, t.OriginationCIDRs, t.Codecs, sbc, srtp, enabled)
 	if err != nil {
 		return 0, err
 	}
@@ -722,14 +735,18 @@ func (s *Store) UpdateTrunk(t Trunk) error {
 	if t.IsSBCGateway {
 		sbc = 1
 	}
+	srtp := 0
+	if t.SecureRTP {
+		srtp = 1
+	}
 	_, err := s.db.Exec(`
 		UPDATE trunks SET name = ?, host = ?, port = ?, transport = ?, username = ?,
 		password = CASE WHEN ? != '' THEN ? ELSE password END,
-		from_domain = ?, default_cid = ?, codecs = ?, is_sbc_gateway = ?
+		from_domain = ?, default_cid = ?, origination_cidrs = ?, codecs = ?, is_sbc_gateway = ?, secure_rtp = ?
 		WHERE id = ?`,
 		t.Name, t.Host, t.Port, t.Transport, t.Username,
 		t.Password, t.Password,
-		t.FromDomain, t.DefaultCID, t.Codecs, sbc, t.ID)
+		t.FromDomain, t.DefaultCID, t.OriginationCIDRs, t.Codecs, sbc, srtp, t.ID)
 	return err
 }
 
@@ -776,7 +793,7 @@ func (s *Store) CreateInboundRoute(r InboundRoute) (int64, error) {
 
 // ListOutboundRoutes returns outbound dialing rules ordered by priority.
 func (s *Store) ListOutboundRoutes() ([]OutboundRoute, error) {
-	rows, err := s.db.Query(`SELECT id, name, pattern, trunk_id, strip_digits, prepend, priority, enabled FROM outbound_routes ORDER BY priority ASC`)
+	rows, err := s.db.Query(`SELECT id, name, pattern, from_extensions, number_length, trunk_id, failover_trunk_id, strip_digits, prepend, priority, enabled FROM outbound_routes ORDER BY priority ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -785,7 +802,7 @@ func (s *Store) ListOutboundRoutes() ([]OutboundRoute, error) {
 	for rows.Next() {
 		var r OutboundRoute
 		var enabledInt int
-		if err := rows.Scan(&r.ID, &r.Name, &r.Pattern, &r.TrunkID, &r.StripDigits, &r.Prepend, &r.Priority, &enabledInt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Pattern, &r.FromExtensions, &r.NumberLength, &r.TrunkID, &r.FailoverTrunkID, &r.StripDigits, &r.Prepend, &r.Priority, &enabledInt); err != nil {
 			return nil, err
 		}
 		r.Enabled = enabledInt == 1
@@ -800,12 +817,22 @@ func (s *Store) CreateOutboundRoute(r OutboundRoute) (int64, error) {
 	if r.Enabled {
 		enabled = 1
 	}
-	res, err := s.db.Exec(`INSERT INTO outbound_routes (name, pattern, trunk_id, strip_digits, prepend, priority, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.Name, r.Pattern, r.TrunkID, r.StripDigits, r.Prepend, r.Priority, enabled)
+	res, err := s.db.Exec(`INSERT INTO outbound_routes (name, pattern, from_extensions, number_length, trunk_id, failover_trunk_id, strip_digits, prepend, priority, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, r.Pattern, r.FromExtensions, r.NumberLength, r.TrunkID, r.FailoverTrunkID, r.StripDigits, r.Prepend, r.Priority, enabled)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// UpdateExtensionPresence updates a user's presence status and forwarding targets.
+func (s *Store) UpdateExtensionPresence(number, status, fwdNoAns, fwdBusy string) error {
+	if status == "" {
+		status = "available"
+	}
+	_, err := s.db.Exec(`UPDATE extensions SET presence_status = ?, forward_no_answer = ?, forward_busy = ? WHERE number = ?`,
+		status, fwdNoAns, fwdBusy, number)
+	return err
 }
 
 

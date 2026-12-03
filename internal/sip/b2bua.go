@@ -512,9 +512,23 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 
 	// 1. Check if destination is an internal extension (SIP + WebRTC forking).
 	if destExt, err := s.store.GetExtensionByNumber(toNum); err == nil && destExt.Enabled {
+		if destExt.PresenceStatus == "dnd" {
+			if destExt.ForwardBusy != "" {
+				return s.connectLegB(ctx, call, fromNum, destExt.ForwardBusy, legALocalPort)
+			}
+			if destExt.VoicemailBoxID != nil && *destExt.VoicemailBoxID > 0 {
+				return s.executeVoicemail(ctx, call, fromNum, *destExt.VoicemailBoxID, legALocalPort)
+			}
+			return fmt.Errorf("extension %s is on DND", toNum)
+		}
 		err := s.ringExtension(ctx, call, fromNum, destExt.Number, legALocalPort)
-		if err != nil && destExt.VoicemailBoxID != nil && *destExt.VoicemailBoxID > 0 && ctx.Err() == nil {
-			return s.executeVoicemail(ctx, call, fromNum, *destExt.VoicemailBoxID, legALocalPort)
+		if err != nil && ctx.Err() == nil {
+			if destExt.ForwardNoAnswer != "" {
+				return s.connectLegB(ctx, call, fromNum, destExt.ForwardNoAnswer, legALocalPort)
+			}
+			if destExt.VoicemailBoxID != nil && *destExt.VoicemailBoxID > 0 {
+				return s.executeVoicemail(ctx, call, fromNum, *destExt.VoicemailBoxID, legALocalPort)
+			}
 		}
 		return err
 	}
@@ -545,6 +559,12 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 			if !r.Enabled || !matchPattern(r.Pattern, toNum) {
 				continue
 			}
+			if r.NumberLength > 0 && len(toNum) != r.NumberLength {
+				continue
+			}
+			if r.FromExtensions != "" && !csvContains(r.FromExtensions, fromNum) {
+				continue
+			}
 			trunk, ok := trunkByID[r.TrunkID]
 			if !ok || !trunk.Enabled {
 				continue
@@ -560,7 +580,14 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 			}
 			call.Direction = "outbound"
 			call.TrunkName = trunk.Name
-			return s.dialSIPTrunk(ctx, call, fromNum, normalized, trunk, legALocalPort)
+			err := s.dialSIPTrunk(ctx, call, fromNum, normalized, trunk, legALocalPort)
+			if err != nil && r.FailoverTrunkID != nil && *r.FailoverTrunkID > 0 {
+				if fbTrunk, ok := trunkByID[*r.FailoverTrunkID]; ok && fbTrunk.Enabled {
+					call.TrunkName = fbTrunk.Name
+					return s.dialSIPTrunk(ctx, call, fromNum, normalized, fbTrunk, legALocalPort)
+				}
+			}
+			return err
 		}
 	}
 
@@ -700,7 +727,18 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	if trunk.Codecs != "" {
 		codecs = strings.Split(trunk.Codecs, ",")
 	}
-	sdp := media.BuildSDPAudioWithCodecs(s.advertiseIP(), legBPort, time.Now().Unix(), codecs)
+	var sdesKey media.SDESKey
+	useSRTP := trunk.SecureRTP || strings.EqualFold(trunk.Transport, "tls")
+	var sdp []byte
+	if useSRTP {
+		sdesKey, err = media.GenerateSDESKey()
+		if err != nil {
+			return err
+		}
+		sdp = media.BuildSDESAudioSDP(s.advertiseIP(), legBPort, time.Now().Unix(), codecs, sdesKey.InlineB64)
+	} else {
+		sdp = media.BuildSDPAudioWithCodecs(s.advertiseIP(), legBPort, time.Now().Unix(), codecs)
+	}
 
 	domain := trunk.FromDomain
 	if domain == "" {
@@ -760,6 +798,15 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	}
 	if ip, port, parseErr := media.ParseSDPAudio(sess.InviteResponse.Body()); parseErr == nil {
 		call.Relay.SetLegBRemote(&net.UDPAddr{IP: net.ParseIP(ip), Port: port})
+	}
+	if useSRTP {
+		if remoteKey, kErr := media.ParseSDESCryptoFromSDP(sess.InviteResponse.Body()); kErr == nil {
+			txCtx, _ := media.NewSRTPContext(sdesKey.RawKeySalt)
+			rxCtx, _ := media.NewSRTPContext(remoteKey)
+			if txCtx != nil && rxCtx != nil {
+				call.Relay.SetLegBSRTP(txCtx, rxCtx)
+			}
+		}
 	}
 	_ = sess.Ack(context.Background())
 
@@ -1151,6 +1198,17 @@ func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
 	})
 }
 
+var twilioOriginationCIDRs = []string{
+	"54.172.60.0/23",
+	"54.244.51.0/24",
+	"54.171.127.192/26",
+	"35.156.191.128/25",
+	"54.65.63.192/26",
+	"54.169.127.128/26",
+	"54.252.254.64/26",
+	"177.71.206.192/26",
+}
+
 func (s *Server) matchTrunkBySource(srcIP string) *store.Trunk {
 	trunks, err := s.store.ListTrunks()
 	if err != nil {
@@ -1164,6 +1222,18 @@ func (s *Server) matchTrunkBySource(srcIP string) *store.Trunk {
 		if t.Host == srcIP {
 			return t
 		}
+		for _, cidr := range splitCSV(t.OriginationCIDRs) {
+			if security.MatchCIDR(srcIP, cidr) {
+				return t
+			}
+		}
+		if strings.HasSuffix(strings.ToLower(t.Host), ".pstn.twilio.com") {
+			for _, cidr := range twilioOriginationCIDRs {
+				if security.MatchCIDR(srcIP, cidr) {
+					return t
+				}
+			}
+		}
 		if ips, err := net.LookupHost(t.Host); err == nil {
 			for _, ip := range ips {
 				if ip == srcIP {
@@ -1173,6 +1243,15 @@ func (s *Server) matchTrunkBySource(srcIP string) *store.Trunk {
 		}
 	}
 	return nil
+}
+
+func csvContains(csv, target string) bool {
+	for _, item := range splitCSV(csv) {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) isCIDBlacklisted(cid string) (string, bool) {
