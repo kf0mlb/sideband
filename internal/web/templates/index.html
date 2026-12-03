@@ -568,8 +568,13 @@
       </div>
       <div class="card" x-show="mySettingsTab==='audio'" style="max-width:640px">
         <h2>Audio &amp; WebRTC Diagnostics</h2>
-        <p style="color:var(--muted);font-size:0.9rem">Test your microphone, speaker, and WebRTC ICE/DTLS connectivity before making calls.</p>
-        <a href="/voip-test" target="_blank" class="btn" style="display:inline-block;text-decoration:none">Open Browser VoIP Test ↗</a>
+        <p style="color:var(--muted);font-size:0.9rem">Test your microphone, speaker, ringtones, and WebRTC ICE/DTLS connectivity before making calls.</p>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+          <button type="button" class="btn-secondary" @click="document.getElementById('softphoneFrame')?.contentWindow?.postMessage({type:'preview_ringback'}, '*')">▶ Test Ringback (440+480 Hz)</button>
+          <button type="button" class="btn-secondary" @click="document.getElementById('softphoneFrame')?.contentWindow?.postMessage({type:'preview_ringtone'}, '*')">▶ Test Ringtone (523+659 Hz)</button>
+          <button type="button" class="btn-secondary" @click="document.getElementById('softphoneFrame')?.contentWindow?.postMessage({type:'stop_tones'}, '*')">■ Stop</button>
+          <a href="/voip-test" target="_blank" class="btn" style="display:inline-block;text-decoration:none">Open Browser VoIP Test ↗</a>
+        </div>
       </div>
       {{end}}
     </section>

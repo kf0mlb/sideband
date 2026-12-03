@@ -278,6 +278,20 @@
         ensureAudio();
         return;
       }
+      if (ev.data.type === 'preview_ringback') {
+        startRingback();
+        setTimeout(stopTones, 3500);
+        return;
+      }
+      if (ev.data.type === 'preview_ringtone') {
+        startRingtone();
+        setTimeout(stopTones, 3500);
+        return;
+      }
+      if (ev.data.type === 'stop_tones') {
+        stopTones();
+        return;
+      }
       if (ev.data.type === 'theme' && (ev.data.theme === 'dark' || ev.data.theme === 'light')) {
         document.documentElement.dataset.theme = ev.data.theme;
         return;
