@@ -765,7 +765,7 @@
             {{range .Trunks}}
             <tr>
               <td><strong>{{.Name}}</strong></td><td>{{.Host}}:{{.Port}}</td><td>{{.Transport}}</td><td><code>{{.DefaultCID}}</code></td><td>{{.Codecs}}</td>
-              <td>{{if .IsSBCGateway}}SBC Gateway{{else}}SIP Trunk{{end}}</td>
+              <td>{{if .IsSBCGateway}}SBC Gateway{{else}}SIP Trunk{{end}}{{if .SecureRTP}} <span class="badge">SRTP</span>{{end}}</td>
               <td>
                 <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem"
                   @click="editTrunk={id:'{{.ID}}', name:'{{.Name}}', host:'{{.Host}}', port:'{{.Port}}', transport:'{{.Transport}}', username:'{{.Username}}', from_domain:'{{.FromDomain}}', default_cid:'{{.DefaultCID}}', origination_cidrs:'{{.OriginationCIDRs}}', codecs:'{{.Codecs}}', sbc:{{.IsSBCGateway}}, srtp:{{.SecureRTP}}}; trunkModalTab='general'; modal='edit-trunk'">Edit</button>
@@ -1562,8 +1562,8 @@
         <div class="field"><label>Origination IPs / CIDRs</label><input name="origination_cidrs" x-model="editTrunk.origination_cidrs" /></div>
         <div class="field"><label>Codecs</label><input name="codecs" x-model="editTrunk.codecs" /></div>
         <div style="display:flex;gap:1rem;padding-top:1.25rem">
-          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" name="is_sbc_gateway" x-model="editTrunk.sbc" /> SBC Gateway</label>
-          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" name="secure_rtp" x-model="editTrunk.srtp" /> Secure SRTP</label>
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" name="is_sbc_gateway" value="on" x-model="editTrunk.sbc" :checked="editTrunk.sbc" /> SBC Gateway</label>
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" name="secure_rtp" value="on" x-model="editTrunk.srtp" :checked="editTrunk.srtp" /> Secure SRTP</label>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Trunk</button></div>
       </form>

@@ -381,8 +381,8 @@ func (s *Server) handleCreateTrunk(w http.ResponseWriter, r *http.Request) {
 		DefaultCID:       r.FormValue("default_cid"),
 		OriginationCIDRs: r.FormValue("origination_cidrs"),
 		Codecs:           r.FormValue("codecs"),
-		IsSBCGateway:     r.FormValue("is_sbc_gateway") == "on",
-		SecureRTP:        r.FormValue("secure_rtp") == "on",
+		IsSBCGateway:     isFormChecked(r, "is_sbc_gateway"),
+		SecureRTP:        isFormChecked(r, "secure_rtp"),
 		Enabled:          true,
 	})
 	if err != nil {
@@ -411,14 +411,19 @@ func (s *Server) handleUpdateTrunk(w http.ResponseWriter, r *http.Request) {
 		DefaultCID:       r.FormValue("default_cid"),
 		OriginationCIDRs: r.FormValue("origination_cidrs"),
 		Codecs:           r.FormValue("codecs"),
-		IsSBCGateway:     r.FormValue("is_sbc_gateway") == "on",
-		SecureRTP:        r.FormValue("secure_rtp") == "on",
+		IsSBCGateway:     isFormChecked(r, "is_sbc_gateway"),
+		SecureRTP:        isFormChecked(r, "secure_rtp"),
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	s.store.InsertAuditLog("admin", "update_trunk", strconv.FormatInt(id, 10), r.FormValue("name"))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func isFormChecked(r *http.Request, name string) bool {
+	v := strings.ToLower(strings.TrimSpace(r.FormValue(name)))
+	return v == "on" || v == "true" || v == "1" || v == "yes"
 }
 
 func (s *Server) handleDeleteTrunk(w http.ResponseWriter, r *http.Request) {
