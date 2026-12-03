@@ -271,8 +271,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePhone(w http.ResponseWriter, r *http.Request) {
+	curUser, _ := s.currentExtension(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.tmpl.ExecuteTemplate(w, "phone.html", nil)
+	_ = s.tmpl.ExecuteTemplate(w, "phone.html", curUser)
 }
 
 func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {

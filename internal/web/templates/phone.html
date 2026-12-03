@@ -28,8 +28,8 @@
     <h2>Sideband Phone <span id="regStatus" class="status">Offline</span></h2>
 
     <div id="authBox">
-      <input id="ext" placeholder="Extension (e.g. 1001)" value="1001" />
-      <input id="secret" type="password" placeholder="SIP Secret" value="secret1001" />
+      <input id="ext" placeholder="Extension (e.g. 1001)" value="{{if .}}{{.Number}}{{else}}1001{{end}}" />
+      <input id="secret" type="password" placeholder="SIP Secret" value="{{if .}}{{.SIPSecret}}{{end}}" />
       <button onclick="registerPhone()">Connect &amp; Register</button>
     </div>
 
@@ -65,12 +65,63 @@
   </div>
 
   <script>
-    let ws, pc, localStream, pendingOffer;
+    let ws, pc, localStream, pendingOffer, audioCtx, toneTimer, activeOscs = [];
+
+    function ensureAudio() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+      } catch {}
+    }
+
+    function stopTones() {
+      if (toneTimer) { clearInterval(toneTimer); toneTimer = null; }
+      activeOscs.forEach(o => { try { o.stop(); o.disconnect(); } catch {} });
+      activeOscs = [];
+    }
+
+    function playToneBurst(freqs, durMs, vol) {
+      ensureAudio();
+      if (!audioCtx) return;
+      try {
+        const gain = audioCtx.createGain();
+        gain.gain.value = vol;
+        gain.connect(audioCtx.destination);
+        const oscs = freqs.map(f => {
+          const o = audioCtx.createOscillator();
+          o.type = 'sine';
+          o.frequency.value = f;
+          o.connect(gain);
+          o.start();
+          return o;
+        });
+        activeOscs.push(...oscs);
+        setTimeout(() => {
+          oscs.forEach(o => { try { o.stop(); o.disconnect(); } catch {} });
+          try { gain.disconnect(); } catch {}
+        }, durMs);
+      } catch {}
+    }
+
+    function startRingback() {
+      stopTones();
+      playToneBurst([440, 480], 1800, 0.05);
+      toneTimer = setInterval(() => playToneBurst([440, 480], 1800, 0.05), 4000);
+    }
+
+    function startRingtone() {
+      stopTones();
+      playToneBurst([523.25, 659.25], 900, 0.09);
+      toneTimer = setInterval(() => playToneBurst([523.25, 659.25], 900, 0.09), 2200);
+    }
+
+    document.addEventListener('pointerdown', ensureAudio, { once: false });
 
     function setLog(msg) { document.getElementById('log').textContent = msg; }
     function press(d) { document.getElementById('target').value += d; }
 
     function registerPhone() {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       ws = new WebSocket(`${proto}://${location.host}/ws/phone`);
       ws.onopen = () => {
@@ -90,7 +141,11 @@
           document.getElementById('parkedBox').style.display = 'block';
           startParkedPoller(msg.extension);
           setLog('Registered as ' + msg.extension);
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'phone_registered', extension: msg.extension }, '*');
+          }
         } else if (msg.type === 'answer') {
+          stopTones();
           await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
           setLog('Connected');
         } else if (msg.type === 'incoming_call') {
@@ -98,16 +153,38 @@
           document.getElementById('incomingFrom').textContent = 'Incoming call from ' + msg.from;
           document.getElementById('incomingBox').style.display = 'block';
           setLog('Ringing...');
+          startRingtone();
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'incoming_call', from: msg.from }, '*');
+          }
         } else if (msg.type === 'ice_candidate' && pc && msg.candidate) {
           await pc.addIceCandidate(msg.candidate);
         } else if (msg.type === 'hangup') {
           cleanupCall();
           setLog('Call ended');
         } else if (msg.type === 'error') {
+          stopTones();
           setLog('Error: ' + msg.error);
         }
       };
+      ws.onclose = () => {
+        document.getElementById('regStatus').textContent = 'Offline';
+        document.getElementById('regStatus').classList.remove('ok');
+        const extVal = document.getElementById('ext').value.trim();
+        const secVal = document.getElementById('secret').value.trim();
+        if (extVal && secVal) {
+          setTimeout(registerPhone, 3000);
+        }
+      };
     }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const extVal = document.getElementById('ext').value.trim();
+      const secVal = document.getElementById('secret').value.trim();
+      if (extVal && secVal) {
+        registerPhone();
+      }
+    });
 
     async function setupPC() {
       pc = new RTCPeerConnection();
@@ -122,6 +199,7 @@
     async function startCall() {
       const target = document.getElementById('target').value.trim();
       if (!target) return;
+      ensureAudio();
       await setupPC();
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -129,9 +207,12 @@
       document.getElementById('callBtn').style.display = 'none';
       document.getElementById('hangupBtn').style.display = 'block';
       setLog('Calling ' + target + '...');
+      startRingback();
     }
 
     async function answerIncoming() {
+      stopTones();
+      ensureAudio();
       document.getElementById('incomingBox').style.display = 'none';
       await setupPC();
       await pc.setRemoteDescription({ type: 'offer', sdp: pendingOffer.sdp });
@@ -144,17 +225,20 @@
     }
 
     function rejectIncoming() {
+      stopTones();
       document.getElementById('incomingBox').style.display = 'none';
       ws.send(JSON.stringify({ type: 'reject', call_id: pendingOffer.call_id }));
       setLog('Rejected');
     }
 
     function hangupCall() {
+      stopTones();
       ws.send(JSON.stringify({ type: 'hangup' }));
       cleanupCall();
     }
 
     function cleanupCall() {
+      stopTones();
       if (pc) { pc.close(); pc = null; }
       if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
       document.getElementById('callBtn').style.display = 'block';
@@ -190,6 +274,10 @@
 
     window.addEventListener('message', ev => {
       if (!ev.data) return;
+      if (ev.data.type === 'unlock_audio') {
+        ensureAudio();
+        return;
+      }
       if (ev.data.type === 'theme' && (ev.data.theme === 'dark' || ev.data.theme === 'light')) {
         document.documentElement.dataset.theme = ev.data.theme;
         return;

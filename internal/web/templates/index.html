@@ -112,6 +112,19 @@
     this.$watch('reportsTab', v => sessionStorage.setItem('sb_reportsTab', v));
     this.$watch('settingsTab', v => sessionStorage.setItem('sb_settingsTab', v));
     if (this.tab === 'panel' && window.refreshPanel) window.refreshPanel();
+    window.addEventListener('message', ev => {
+      if (!ev.data) return;
+      if (ev.data.type === 'incoming_call') {
+        this.softphoneOpen = true;
+      } else if (ev.data.type === 'phone_registered' && window.refreshTeam) {
+        window.refreshTeam();
+      }
+    });
+    const unlock = () => {
+      const f = document.getElementById('softphoneFrame');
+      if (f && f.contentWindow) f.contentWindow.postMessage({ type: 'unlock_audio' }, '*');
+    };
+    document.addEventListener('pointerdown', unlock, { once: true });
     this.$nextTick(() => {
       document.querySelectorAll('time.local-dt').forEach(el => {
         const d = new Date(el.getAttribute('datetime'));
