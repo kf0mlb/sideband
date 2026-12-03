@@ -867,6 +867,10 @@ func (s *Server) DialFromWebRTC(ctx context.Context, fromExt, target string, rel
 		if err := s.connectLegB(callCtx, call, fromExt, target, 0); err != nil {
 			log.Printf("webrtc call %s failed: %v", call.ID, err)
 			s.endCall(call, "missed")
+			return
+		}
+		if call.LegAWebRTC != "" && s.hub != nil {
+			s.hub.NotifyConnected(call.LegAWebRTC, call.ID)
 		}
 	}()
 	return call.ID, nil

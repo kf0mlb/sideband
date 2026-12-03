@@ -65,7 +65,7 @@
   </div>
 
   <script>
-    let ws, pc, localStream, pendingOffer, audioCtx, toneTimer, activeOscs = [];
+    let ws, pc, localStream, pendingOffer, pendingCandidates = [], audioCtx, toneTimer, activeOscs = [];
 
     function ensureAudio() {
       try {
@@ -193,11 +193,14 @@
             window.parent.postMessage({ type: 'phone_registered', extension: msg.extension }, '*');
           }
         } else if (msg.type === 'answer') {
-          stopTones();
           await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+          setLog('Ringing...');
+        } else if (msg.type === 'connected') {
+          stopTones();
           setLog('Connected');
         } else if (msg.type === 'incoming_call') {
           pendingOffer = msg;
+          pendingCandidates = [];
           document.getElementById('incomingFrom').textContent = 'Incoming call from ' + msg.from;
           document.getElementById('incomingBox').style.display = 'block';
           setLog('Ringing...');
@@ -205,8 +208,12 @@
           if (window.parent && window.parent !== window) {
             window.parent.postMessage({ type: 'incoming_call', from: msg.from }, '*');
           }
-        } else if (msg.type === 'ice_candidate' && pc && msg.candidate) {
-          await pc.addIceCandidate(msg.candidate);
+        } else if (msg.type === 'ice_candidate' && msg.candidate) {
+          if (pc && pc.remoteDescription) {
+            await pc.addIceCandidate(msg.candidate);
+          } else {
+            pendingCandidates.push(msg.candidate);
+          }
         } else if (msg.type === 'hangup') {
           cleanupCall();
           setLog('Call ended');
@@ -270,6 +277,9 @@
       document.getElementById('incomingBox').style.display = 'none';
       await setupPC();
       await pc.setRemoteDescription({ type: 'offer', sdp: pendingOffer.sdp });
+      while (pendingCandidates.length > 0) {
+        try { await pc.addIceCandidate(pendingCandidates.shift()); } catch {}
+      }
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       ws.send(JSON.stringify({ type: 'answer', call_id: pendingOffer.call_id, sdp: answer.sdp }));
@@ -293,6 +303,7 @@
 
     function cleanupCall() {
       stopTones();
+      pendingCandidates = [];
       if (pc) { pc.close(); pc = null; }
       if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
       document.getElementById('callBtn').style.display = 'block';

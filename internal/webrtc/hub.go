@@ -364,6 +364,19 @@ func (h *Hub) OfferIncomingCall(ctx context.Context, ext, callID, from string, r
 	}
 }
 
+// NotifyConnected tells the outbound WebRTC client that the remote leg answered.
+func (h *Hub) NotifyConnected(ext, callID string) {
+	h.mu.RLock()
+	c, ok := h.clients[ext]
+	h.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if c.callID == callID {
+		_ = c.send(SignalMessage{Type: "connected", CallID: callID})
+	}
+}
+
 // NotifyHangup tells the WebRTC client that the remote leg disconnected.
 func (h *Hub) NotifyHangup(ext, callID string) {
 	h.mu.RLock()
