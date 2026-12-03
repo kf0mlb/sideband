@@ -1148,12 +1148,18 @@ func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
 	if call.CancelFunc != nil {
 		call.CancelFunc()
 	}
+	byeCtx, byeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer byeCancel()
 	if call.LegAServer != nil {
-		_ = call.LegAServer.Bye(context.Background())
+		if err := call.LegAServer.Bye(byeCtx); err != nil {
+			log.Printf("sip: LegA Bye failed (call=%s): %v", call.ID, err)
+		}
 		_ = call.LegAServer.Close()
 	}
 	if call.LegBClient != nil {
-		_ = call.LegBClient.Bye(context.Background())
+		if err := call.LegBClient.Bye(byeCtx); err != nil {
+			log.Printf("sip: LegB Bye failed (call=%s): %v", call.ID, err)
+		}
 		_ = call.LegBClient.Close()
 	}
 	if call.LegBWebRTC != "" && s.hub != nil {

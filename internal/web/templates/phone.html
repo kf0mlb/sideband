@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sideband WebRTC Softphone</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <script>document.documentElement.dataset.theme = localStorage.getItem('sideband_theme') || 'dark';</script>
   <style>
     :root, [data-theme="dark"] { --bg:#04232e; --card:#073b4c; --input-bg:#04232e; --border:#0e5268; --text:#f1f5f9; --muted:#94b8c4; --accent:#118ab2; --ok:#06d6a0; --ok-text:#04232e; --danger:#ef476f; }
@@ -25,7 +26,7 @@
 </head>
 <body>
   <div class="phone">
-    <h2>Sideband Phone <span id="regStatus" class="status">Offline</span></h2>
+    <h2><span style="display:inline-flex;align-items:center;gap:0.45rem"><img src="/static/logo.svg" alt="Sideband" style="width:22px;height:22px;border-radius:6px" />Sideband Phone</span> <span id="regStatus" class="status">Offline</span></h2>
 
     <div id="authBox">
       <input id="ext" placeholder="Extension (e.g. 1001)" value="{{if .}}{{.Number}}{{else}}1001{{end}}" />
@@ -47,16 +48,19 @@
       </div>
     </div>
 
-    <div id="incomingBox" style="display:none; margin-top:0.75rem; padding-top:0.75rem; border-top:1px solid var(--border)">
-      <div id="incomingFrom" style="margin-bottom:0.5rem; font-weight:700"></div>
-      <div class="row">
-        <button class="ok" onclick="answerIncoming()">Answer</button>
-        <button class="danger" onclick="rejectIncoming()">Reject</button>
+    <div id="incomingBox" style="display:none; position:fixed; inset:0; background:rgba(4,35,46,0.88); backdrop-filter:blur(4px); align-items:center; justify-content:center; z-index:20; padding:1rem">
+      <div style="width:100%; max-width:300px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.25rem; box-shadow:0 16px 40px rgba(0,0,0,0.45); text-align:center">
+        <div style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); margin-bottom:0.35rem">Incoming Call</div>
+        <div id="incomingFrom" style="margin-bottom:1rem; font-weight:700; font-size:1.05rem; color:var(--text)"></div>
+        <div class="row">
+          <button class="ok" onclick="answerIncoming()">Answer</button>
+          <button class="danger" onclick="rejectIncoming()">Reject</button>
+        </div>
       </div>
     </div>
 
     <div id="parkedBox" style="display:none; margin-top:0.75rem; padding-top:0.75rem; border-top:1px solid var(--border)">
-      <div style="font-size:0.8rem; color:#94a3b8; margin-bottom:0.35rem; font-weight:700">PARKED CALLS (ACCESSIBLE LOCATIONS)</div>
+      <div style="font-size:0.8rem; color:var(--muted); margin-bottom:0.35rem; font-weight:700">PARKED CALLS (ACCESSIBLE LOCATIONS)</div>
       <div id="parkedList" style="font-size:0.85rem"></div>
     </div>
 
@@ -175,8 +179,8 @@
     function playDTMF(d) {
       const pair = DTMF_FREQS[String(d)];
       if (!pair) return;
-      playNote(pair[0], 0, 0.11, 0.04, 'sine');
-      playNote(pair[1], 0, 0.11, 0.04, 'sine');
+      playNote(pair[0], 0, 0.15, 0.035, 'sine');
+      playNote(pair[1], 0, 0.15, 0.035, 'sine');
     }
 
     function setLog(msg) { document.getElementById('log').textContent = msg; }
@@ -203,8 +207,8 @@
           document.getElementById('regStatus').classList.add('ok');
           document.getElementById('authBox').style.display = 'none';
           document.getElementById('dialBox').style.display = 'block';
-          document.getElementById('parkedBox').style.display = 'block';
           startParkedPoller(msg.extension);
+          reportHeight();
           setLog('Registered as ' + msg.extension);
           if (window.parent && window.parent !== window) {
             window.parent.postMessage({ type: 'phone_registered', extension: msg.extension }, '*');
@@ -218,8 +222,8 @@
         } else if (msg.type === 'incoming_call') {
           pendingOffer = msg;
           pendingCandidates = [];
-          document.getElementById('incomingFrom').textContent = 'Incoming call from ' + msg.from;
-          document.getElementById('incomingBox').style.display = 'block';
+          document.getElementById('incomingFrom').textContent = msg.from;
+          document.getElementById('incomingBox').style.display = 'flex';
           setLog('Ringing...');
           startRingtone();
           if (window.parent && window.parent !== window) {
@@ -250,7 +254,18 @@
       };
     }
 
+    function reportHeight() {
+      if (window.parent && window.parent !== window) {
+        const el = document.querySelector('.phone');
+        if (el) window.parent.postMessage({ type: 'phone_height', height: Math.ceil(el.getBoundingClientRect().height) + 28 }, '*');
+      }
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
+      if (typeof ResizeObserver !== 'undefined') {
+        const el = document.querySelector('.phone');
+        if (el) new ResizeObserver(reportHeight).observe(el);
+      }
       const targetEl = document.getElementById('target');
       if (targetEl) {
         targetEl.addEventListener('keydown', ev => {
@@ -344,17 +359,22 @@
         try {
           const res = await fetch('/api/parked?ext=' + encodeURIComponent(ext));
           const list = await res.json();
+          const box = document.getElementById('parkedBox');
           const el = document.getElementById('parkedList');
           if (!list || list.length === 0) {
-            el.innerHTML = '<span style="color:#64748b">None</span>';
+            box.style.display = 'none';
+            el.innerHTML = '';
+            reportHeight();
             return;
           }
+          box.style.display = 'block';
           el.innerHTML = list.map(p =>
             `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.35rem">` +
             `<span>[${p.location_name}] ${p.from_number} (${p.orbit}, ${p.seconds}s)</span>` +
             `<button class="ok" style="flex:0;padding:0.25rem 0.5rem;font-size:0.75rem" onclick="pickupParked('${ext}','${p.key}')">Pick Up</button>` +
             `</div>`
           ).join('');
+          reportHeight();
         } catch {}
       }, 2000);
     }
