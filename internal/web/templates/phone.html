@@ -26,8 +26,6 @@
 </head>
 <body>
   <div class="phone">
-    <h2><span style="display:inline-flex;align-items:center;gap:0.45rem"><img src="/static/logo.svg" alt="Sideband" style="width:22px;height:22px;border-radius:6px" />Sideband Phone</span> <span id="regStatus" class="status">Offline</span></h2>
-
     <div id="authBox">
       <input id="ext" placeholder="Extension (e.g. 1001)" value="{{if .}}{{.Number}}{{else}}1001{{end}}" />
       <input id="secret" type="password" placeholder="SIP Secret" value="{{if .}}{{.SIPSecret}}{{end}}" />
@@ -203,8 +201,6 @@
       ws.onmessage = async (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'registered') {
-          document.getElementById('regStatus').textContent = 'Ext ' + msg.extension;
-          document.getElementById('regStatus').classList.add('ok');
           document.getElementById('authBox').style.display = 'none';
           document.getElementById('dialBox').style.display = 'block';
           startParkedPoller(msg.extension);
@@ -244,8 +240,6 @@
         }
       };
       ws.onclose = () => {
-        document.getElementById('regStatus').textContent = 'Offline';
-        document.getElementById('regStatus').classList.remove('ok');
         const extVal = document.getElementById('ext').value.trim();
         const secVal = document.getElementById('secret').value.trim();
         if (extVal && secVal) {

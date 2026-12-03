@@ -1278,7 +1278,7 @@
   <!-- SOFTPHONE FLYOUT DRAWER -->
   <div class="softphone-drawer" :class="{open: softphoneOpen}">
     <div class="softphone-drawer-header">
-      <span>WebRTC Softphone</span>
+      <span style="display:inline-flex;align-items:center;gap:0.45rem"><img src="/static/logo.svg" alt="Sideband" style="width:20px;height:20px;border-radius:5px" />WebRTC Softphone</span>
       <button type="button" class="modal-close" @click="softphoneOpen=false">&times;</button>
     </div>
     <iframe id="softphoneFrame" src="/phone" style="width:100%;flex:1;border:none;background:var(--bg)"></iframe>
