@@ -784,6 +784,8 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 		DisplayName: cidName,
 		Address:     sip.Uri{User: cidUser, Host: domain},
 	}
+	log.Printf("sip: outbound trunk invite call=%s from=%s cid=%s to=%s host=%s:%d transport=%s",
+		call.ID, fromNum, cidUser, dialNum, trunk.Host, trunk.Port, trunk.Transport)
 	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, &fromHdr)
 	if err != nil {
 		return err
