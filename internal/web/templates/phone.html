@@ -238,7 +238,13 @@
       pc = new RTCPeerConnection();
       localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
-      pc.ontrack = (ev) => { document.getElementById('remoteAudio').srcObject = ev.streams[0]; };
+      pc.ontrack = (ev) => {
+        const audio = document.getElementById('remoteAudio');
+        audio.srcObject = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+        audio.muted = false;
+        audio.volume = 1.0;
+        audio.play().catch(e => setLog('Audio play blocked: ' + e));
+      };
       pc.onicecandidate = (ev) => {
         if (ev.candidate) ws.send(JSON.stringify({ type: 'ice_candidate', candidate: ev.candidate }));
       };

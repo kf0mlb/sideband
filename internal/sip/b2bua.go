@@ -479,7 +479,9 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 
 	s.trackCall(call, legA.ID)
 
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		if isTrunkCall {
 			var routeLocID int64
 			fromNum, toNum, routeLocID = s.applyInboundCIDAndDID(fromNum, toNum, call.TrunkName)
@@ -500,6 +502,13 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 			s.endCall(call, "missed")
 		}
 	}()
+
+	select {
+	case <-done:
+	case <-tx.Done():
+		cancel()
+		<-done
+	}
 }
 
 func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toNum string, legALocalPort int) error {
@@ -809,6 +818,9 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	now := time.Now().UTC()
 	call.AnsweredAt = &now
 	call.LegBClient = sess
+	s.mu.Lock()
+	s.dialogToCall[sess.ID] = call
+	s.mu.Unlock()
 	s.mu.Lock()
 	s.dialogToCall[sess.ID] = call
 	s.mu.Unlock()

@@ -98,6 +98,8 @@ type RelaySession struct {
 
 	legAPacketHook func([]byte)
 	legBPacketHook func([]byte)
+	loggedLegBRx   atomic.Bool
+	loggedSRTPErr  atomic.Bool
 	closed         atomic.Bool
 }
 
@@ -251,9 +253,15 @@ func (s *RelaySession) readUDPLoop(conn *net.UDPConn, isLegA bool) {
 		s.mu.Unlock()
 
 		pkt := buf[:n]
+		if !isLegA && s.loggedLegBRx.CompareAndSwap(false, true) {
+			fmt.Printf("media: first LegB UDP packet (%d bytes) from %s (srtp=%v)\n", n, src.String(), rxSRTP != nil)
+		}
 		if !isLegA && rxSRTP != nil {
 			plain, decErr := rxSRTP.DecryptRTP(nil, pkt, nil)
 			if decErr != nil {
+				if s.loggedSRTPErr.CompareAndSwap(false, true) {
+					fmt.Printf("media: LegB SRTP decrypt error: %v\n", decErr)
+				}
 				continue
 			}
 			pkt = plain
