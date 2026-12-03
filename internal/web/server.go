@@ -913,6 +913,10 @@ func (s *Server) handleAPITeam(w http.ResponseWriter, r *http.Request) {
 		Presence   string `json:"presence"`
 		Registered bool   `json:"registered"`
 		Location   string `json:"location"`
+		Email      string `json:"email"`
+		Mobile     string `json:"mobile"`
+		DID        string `json:"did"`
+		Role       string `json:"role"`
 	}
 	out := make([]teamMember, 0, len(exts))
 	for _, e := range exts {
@@ -933,6 +937,10 @@ func (s *Server) handleAPITeam(w http.ResponseWriter, r *http.Request) {
 			Presence:   pres,
 			Registered: regMap[e.Number],
 			Location:   e.LocationName,
+			Email:      e.Email,
+			Mobile:     e.MobileNumber,
+			DID:        e.AssignedDID,
+			Role:       e.Role,
 		})
 	}
 	w.Header().Set("Content-Type", "application/json")
