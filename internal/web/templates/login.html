@@ -4,29 +4,57 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sideband PBX — Sign In</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>document.documentElement.dataset.theme = localStorage.getItem('sideband_theme') || 'dark';</script>
   <style>
-    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --danger:#ef4444; }
+    :root, [data-theme="dark"] {
+      --bg:#04232e; --card:#073b4c; --input-bg:#04232e; --border:#0e5268;
+      --text:#f1f5f9; --muted:#94b8c4; --accent:#2cb4df; --accent-solid:#118ab2;
+      --accent-text:#ffffff; --danger:#ef476f; --danger-bg:rgba(239,71,111,0.16); --danger-text:#fecdd3;
+      --glow:rgba(44,180,223,0.14);
+    }
+    [data-theme="light"] {
+      --bg:#f4f8fa; --card:#ffffff; --input-bg:#f8fbfc; --border:#c8dce3;
+      --text:#073b4c; --muted:#4a6b78; --accent:#0d7496; --accent-solid:#118ab2;
+      --accent-text:#ffffff; --danger:#d62851; --danger-bg:rgba(214,40,81,0.10); --danger-text:#9f1239;
+      --glow:rgba(17,138,178,0.10);
+    }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; padding:1rem; }
-    .box { width:100%; max-width:360px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.5rem; box-shadow:0 20px 50px rgba(0,0,0,0.45); }
-    h1 { margin:0 0 0.25rem; font-size:1.25rem; color:var(--accent); }
-    p { margin:0 0 1.25rem; color:var(--muted); font-size:0.88rem; }
+    body { margin:0; font-family:system-ui, -apple-system, sans-serif; background:radial-gradient(circle at 50% 20%, var(--glow), transparent 55%), var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; padding:1rem; }
+    .box { width:100%; max-width:370px; background:var(--card); border:1px solid var(--border); border-radius:14px; padding:1.75rem; box-shadow:0 20px 50px rgba(0,0,0,0.35); }
+    .brand { display:flex; flex-direction:column; align-items:center; text-align:center; margin-bottom:1.35rem; }
+    .brand img { width:96px; height:96px; margin-bottom:0.75rem; border-radius:20px; }
+    h1 { margin:0 0 0.25rem; font-size:1.3rem; color:var(--text); letter-spacing:0.01em; }
+    h1 span { color:var(--accent); }
+    p { margin:0; color:var(--muted); font-size:0.86rem; }
     label { display:block; font-size:0.8rem; color:var(--muted); margin-bottom:0.25rem; font-weight:600; }
-    input { width:100%; background:#0f172a; color:var(--text); border:1px solid var(--border); padding:0.55rem 0.7rem; border-radius:6px; margin-bottom:0.85rem; font-size:0.95rem; }
-    button { width:100%; background:var(--accent); color:#0f172a; border:none; padding:0.65rem; border-radius:6px; font-weight:700; cursor:pointer; font-size:0.95rem; }
-    .err { background:#7f1d1d; color:#fecaca; padding:0.5rem 0.75rem; border-radius:6px; font-size:0.85rem; margin-bottom:0.85rem; }
+    .fields { display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; margin-bottom:1rem; }
+    input { width:100%; background:var(--input-bg); color:var(--text); border:1px solid var(--border); padding:0.58rem 0.75rem; border-radius:6px; font-size:0.95rem; }
+    input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 2px rgba(44,180,223,0.2); }
+    button { width:100%; background:linear-gradient(135deg, var(--accent-solid), var(--accent)); color:var(--accent-text); border:none; padding:0.68rem; border-radius:6px; font-weight:700; cursor:pointer; font-size:0.95rem; transition:opacity 0.15s ease; }
+    button:hover { opacity:0.92; }
+    .err { background:var(--danger-bg); border:1px solid var(--danger); color:var(--danger-text); padding:0.55rem 0.75rem; border-radius:6px; font-size:0.85rem; margin-bottom:0.9rem; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h1>Sideband PBX</h1>
-    <p>Sign in with your 4-digit extension and password.</p>
+    <div class="brand">
+      <img src="/static/logo.svg" alt="Sideband PBX" />
+      <h1>Sideband <span>PBX</span></h1>
+      <p>Sign in with your 4-digit extension and password.</p>
+    </div>
     {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
     <form method="POST" action="/login">
-      <label>Extension</label>
-      <input name="extension" placeholder="1001" pattern="\d{4}" maxlength="4" required autofocus />
-      <label>Password / SIP Secret</label>
-      <input name="password" type="password" placeholder="secret1001" required />
+      <div class="fields">
+        <div>
+          <label>Extension</label>
+          <input name="extension" pattern="\d{4}" maxlength="4" required autofocus />
+        </div>
+        <div>
+          <label>Password</label>
+          <input name="password" type="password" required />
+        </div>
+      </div>
       <button type="submit">Sign In</button>
     </form>
   </div>
