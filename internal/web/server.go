@@ -102,12 +102,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/departments/create", s.requirePerm(security.PermManageUsers, s.handleCreateDepartment))
 	mux.HandleFunc("/ringgroups/create", s.requirePerm(security.PermManageRouting, s.handleCreateRingGroup))
 	mux.HandleFunc("/ringgroups/update", s.requirePerm(security.PermManageRouting, s.handleUpdateRingGroup))
+	mux.HandleFunc("/ringgroups/delete", s.requirePerm(security.PermManageRouting, s.handleDeleteRingGroup))
 	mux.HandleFunc("/ivrs/create", s.requirePerm(security.PermManageRouting, s.handleCreateIVR))
 	mux.HandleFunc("/ivrs/update", s.requirePerm(security.PermManageRouting, s.handleUpdateIVR))
 	mux.HandleFunc("/queues/create", s.requirePerm(security.PermManageRouting, s.handleCreateCallQueue))
 	mux.HandleFunc("/queues/update", s.requirePerm(security.PermManageRouting, s.handleUpdateCallQueue))
+	mux.HandleFunc("/queues/delete", s.requirePerm(security.PermManageRouting, s.handleDeleteCallQueue))
 	mux.HandleFunc("/conferences/create", s.requirePerm(security.PermManageRouting, s.handleCreateConferenceRoom))
 	mux.HandleFunc("/conferences/update", s.requirePerm(security.PermManageRouting, s.handleUpdateConferenceRoom))
+	mux.HandleFunc("/conferences/delete", s.requirePerm(security.PermManageRouting, s.handleDeleteConferenceRoom))
 	mux.HandleFunc("/conferences/rotate", s.requirePerm(security.PermManageRouting, s.handleRotateConferencePIN))
 
 	// Provisioning & Directory endpoints
@@ -1286,6 +1289,33 @@ func (s *Server) handleRotateConferencePIN(w http.ResponseWriter, r *http.Reques
 	if r.Method == http.MethodPost {
 		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
 			_ = s.store.ForceRotateConferencePIN(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteRingGroup(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteRingGroup(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteCallQueue(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteCallQueue(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteConferenceRoom(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteConferenceRoom(id)
 		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)

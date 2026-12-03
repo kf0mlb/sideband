@@ -153,6 +153,24 @@ func (s *Store) UpdateConferenceRoom(id int64, number, name string) error {
 	_, err := s.db.Exec(`UPDATE conference_rooms SET number = ?, name = ? WHERE id = ?`, number, name, id)
 	return err
 }
+
+// DeleteRingGroup deletes a ring group by ID.
+func (s *Store) DeleteRingGroup(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM ring_groups WHERE id = ?`, id)
+	return err
+}
+
+// DeleteCallQueue deletes a call queue by ID.
+func (s *Store) DeleteCallQueue(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM call_queues WHERE id = ?`, id)
+	return err
+}
+
+// DeleteConferenceRoom deletes a conference room by ID.
+func (s *Store) DeleteConferenceRoom(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM conference_rooms WHERE id = ?`, id)
+	return err
+}
 func (s *Store) CreateRingGroup(rg RingGroup) (int64, error) {
 	if rg.Strategy == "" {
 		rg.Strategy = "simultaneous"

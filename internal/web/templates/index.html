@@ -639,7 +639,13 @@
             {{range .RingGroups}}
             <tr>
               <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Members}}</td><td>{{.RingTimeoutSec}}s</td>
-              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editRG={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', members:'{{.Members}}', timeout:'{{.RingTimeoutSec}}', overflow:'{{.OverflowID}}'}; modal='edit-rg'">Edit</button></td>
+              <td style="display:flex;gap:0.35rem;align-items:center">
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editRG={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', members:'{{.Members}}', timeout:'{{.RingTimeoutSec}}', overflow:'{{.OverflowID}}'}; modal='edit-rg'">Edit</button>
+                <form method="POST" action="/ringgroups/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
+                </form>
+              </td>
             </tr>
             {{else}}
             <tr><td colspan="6" style="color:var(--muted)">No ring groups configured</td></tr>
@@ -679,7 +685,13 @@
             {{range .CallQueues}}
             <tr>
               <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Agents}}</td>
-              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editQueue={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', agents:'{{.Agents}}', max_wait:'{{.MaxWaitSec}}', overflow:'{{.OverflowID}}'}; modal='edit-queue'">Edit</button></td>
+              <td style="display:flex;gap:0.35rem;align-items:center">
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editQueue={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', agents:'{{.Agents}}', max_wait:'{{.MaxWaitSec}}', overflow:'{{.OverflowID}}'}; modal='edit-queue'">Edit</button>
+                <form method="POST" action="/queues/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
+                </form>
+              </td>
             </tr>
             {{else}}
             <tr><td colspan="5" style="color:var(--muted)">No call queues configured</td></tr>
@@ -701,11 +713,15 @@
               <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td>
               <td><code>{{.CurrentPIN}}</code></td>
               <td>{{.PINRotatedAt.Format "2006-01-02 15:04"}}</td>
-              <td>
+              <td style="display:flex;gap:0.35rem;align-items:center">
                 <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editConf={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}'}; modal='edit-conf'">Edit</button>
                 <form method="POST" action="/conferences/rotate" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn" type="submit">Rotate PIN</button>
+                </form>
+                <form method="POST" action="/conferences/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
                 </form>
               </td>
             </tr>
