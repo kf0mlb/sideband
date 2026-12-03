@@ -150,7 +150,7 @@
   trunkModalTab: 'general',
   editExt: {},
   editRG: {},
-  editIVR: { opts: {} },
+  editIVR: { opts: Object.fromEntries(Array.from({length:10}, (_,i) => [String(i), { dest_type: '', dest_id: '' }])) },
   editQueue: {},
   editConf: {},
   editLoc: {},
