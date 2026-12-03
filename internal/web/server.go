@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"html/template"
+	"log"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -259,7 +260,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"ActiveCalls":    s.sip.ActiveCallsSnapshot(),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.tmpl.ExecuteTemplate(w, "index.html", data)
+	if err := s.tmpl.ExecuteTemplate(w, "index.html", data); err != nil {
+		log.Printf("web: render index.html: %v", err)
+	}
 }
 
 func (s *Server) handlePhone(w http.ResponseWriter, r *http.Request) {
