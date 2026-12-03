@@ -112,6 +112,16 @@
     this.$watch('reportsTab', v => sessionStorage.setItem('sb_reportsTab', v));
     this.$watch('settingsTab', v => sessionStorage.setItem('sb_settingsTab', v));
     if (this.tab === 'panel' && window.refreshPanel) window.refreshPanel();
+    this.$nextTick(() => {
+      document.querySelectorAll('time.local-dt').forEach(el => {
+        const d = new Date(el.getAttribute('datetime'));
+        if (isNaN(d)) return;
+        const opts = { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' };
+        if (el.dataset.fmt !== 'short') opts.year = 'numeric';
+        if (el.dataset.sec === '1') opts.second = '2-digit';
+        el.textContent = d.toLocaleString([], opts);
+      });
+    });
   },
   softphoneOpen: false,
   userMenuOpen: false,
@@ -367,7 +377,7 @@
           <tbody>
             {{range .MyCalls}}
             <tr x-show="!callQ || '{{.FromNumber}}'.includes(callQ) || '{{.ToNumber}}'.includes(callQ)">
-              <td>{{.StartedAt.Format "2006-01-02 15:04"}}</td>
+              <td><time class="local-dt" datetime="{{.StartedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.StartedAt.Format "2006-01-02 15:04"}}</time></td>
               <td><span class="badge">{{.Direction}}</span></td>
               <td>{{.FromNumber}}</td>
               <td>{{.ToNumber}}</td>
@@ -490,7 +500,7 @@
           <tbody>
             {{range .MyVoicemails}}
             <tr>
-              <td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+              <td><time class="local-dt" datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.CreatedAt.Format "2006-01-02 15:04"}}</time></td>
               <td><strong>{{.FromNumber}}</strong></td>
               <td>{{.DurationSec}}s</td>
               <td><audio controls preload="none" src="/voicemail/audio?id={{.ID}}" style="height:32px"></audio></td>
@@ -588,7 +598,7 @@
           <tbody>
             {{range .CDRs}}
             <tr>
-              <td>{{.StartedAt.Format "2006-01-02 15:04:05"}}</td>
+              <td><time class="local-dt" data-sec="1" datetime="{{.StartedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.StartedAt.Format "2006-01-02 15:04:05"}}</time></td>
               <td>{{.Direction}}</td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td>
               <td>{{.TrunkName}}</td><td>{{.DurationSec}}s</td><td>{{.Disposition}}</td>
             </tr>
@@ -723,7 +733,7 @@
             <tr>
               <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td>
               <td><code>{{.CurrentPIN}}</code></td>
-              <td>{{.PINRotatedAt.Format "2006-01-02 15:04"}}</td>
+              <td><time class="local-dt" datetime="{{.PINRotatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.PINRotatedAt.Format "2006-01-02 15:04"}}</time></td>
               <td style="display:flex;gap:0.35rem;align-items:center">
                 <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editConf={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}'}; modal='edit-conf'">Edit</button>
                 <form method="POST" action="/conferences/rotate" style="display:inline">
@@ -958,7 +968,7 @@
           <tbody>
             {{range .Recordings}}
             <tr>
-              <td>{{.CreatedAt.Format "01-02 15:04"}}</td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td><td>{{.DurationSec}}s</td>
+              <td><time class="local-dt" data-fmt="short" datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.CreatedAt.Format "01-02 15:04"}}</time></td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td><td>{{.DurationSec}}s</td>
               <td><audio controls preload="none" src="/recordings/audio?id={{.ID}}" style="height:28px"></audio></td>
             </tr>
             {{else}}
@@ -998,7 +1008,7 @@
             <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
             <tbody>
               {{range .AuditLogs}}
-              <tr><td>{{.CreatedAt.Format "01-02 15:04"}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td></tr>
+              <tr><td><time class="local-dt" data-fmt="short" datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.CreatedAt.Format "01-02 15:04"}}</time></td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td></tr>
               {{else}}
               <tr><td colspan="4" style="color:var(--muted)">No audit entries yet</td></tr>
               {{end}}
@@ -1011,7 +1021,7 @@
             <thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Message</th></tr></thead>
             <tbody>
               {{range .EventLogs}}
-              <tr><td>{{.CreatedAt.Format "01-02 15:04"}}</td><td><code>{{.Level}}</code></td><td>{{.Category}}</td><td>{{.Message}}</td></tr>
+              <tr><td><time class="local-dt" data-fmt="short" datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.CreatedAt.Format "01-02 15:04"}}</time></td><td><code>{{.Level}}</code></td><td>{{.Category}}</td><td>{{.Message}}</td></tr>
               {{else}}
               <tr><td colspan="4" style="color:var(--muted)">No system events yet</td></tr>
               {{end}}
