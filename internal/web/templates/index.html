@@ -566,15 +566,39 @@
           <div class="modal-actions"><button class="btn" type="submit">Save Forwarding</button></div>
         </form>
       </div>
-      <div class="card" x-show="mySettingsTab==='audio'" style="max-width:640px">
+      <div class="card" x-show="mySettingsTab==='audio'" style="max-width:720px" x-data="{ selectedRingtone: localStorage.getItem('sideband_ringtone') || 'marimba_chime', ringtones: [
+        { id: 'marimba_chime', name: 'Marimba Chime', desc: 'Soft ascending C-major mallet notes' },
+        { id: 'soft_harp', name: 'Soft Harp', desc: 'Warm G-major plucked chord' },
+        { id: 'classic_bell', name: 'Classic Office Bell', desc: 'Gentle modulated 440/480 Hz ring' },
+        { id: 'digital_trill', name: 'Digital Trill', desc: 'Crisp modern double-chirp' },
+        { id: 'warm_kalimba', name: 'Warm Kalimba', desc: 'Mellow F-major wooden chime' },
+        { id: 'gentle_pulse', name: 'Gentle Pulse', desc: 'Soft two-tap harmonic bell' },
+        { id: 'retro_synth', name: 'Retro Desk Phone', desc: 'Classic 90s two-tone office chirp' },
+        { id: 'zen_bowl', name: 'Zen Singing Bowl', desc: 'Low-fatigue resonant chime' }
+      ] }">
         <h2>Audio &amp; WebRTC Diagnostics</h2>
-        <p style="color:var(--muted);font-size:0.9rem">Test your microphone, speaker, ringtones, and WebRTC ICE/DTLS connectivity before making calls.</p>
-        <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+        <p style="color:var(--muted);font-size:0.9rem">Test your microphone, speaker, ringback, and audition incoming ringtones.</p>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:1.1rem">
           <button type="button" class="btn-secondary" @click="document.getElementById('softphoneFrame')?.contentWindow?.postMessage({type:'preview_ringback'}, '*')">▶ Test Ringback (440+480 Hz)</button>
-          <button type="button" class="btn-secondary" @click="document.getElementById('softphoneFrame')?.contentWindow?.postMessage({type:'preview_ringtone'}, '*')">▶ Test Ringtone (523+659 Hz)</button>
-          <button type="button" class="btn-secondary" @click="document.getElementById('softphoneFrame')?.contentWindow?.postMessage({type:'stop_tones'}, '*')">■ Stop</button>
+          <button type="button" class="btn-secondary" @click="document.getElementById('softphoneFrame')?.contentWindow?.postMessage({type:'stop_tones'}, '*')">■ Stop Audio</button>
           <a href="/voip-test" target="_blank" class="btn" style="display:inline-block;text-decoration:none">Open Browser VoIP Test ↗</a>
         </div>
+        <h3 style="font-size:0.92rem;color:var(--accent);margin:0 0 0.5rem">Incoming Ringtone Samples</h3>
+        <table>
+          <thead><tr><th>Ringtone</th><th>Character</th><th>Actions</th></tr></thead>
+          <tbody>
+            <template x-for="r in ringtones" :key="r.id">
+              <tr>
+                <td><strong x-text="r.name"></strong> <span class="badge" x-show="selectedRingtone === r.id">Selected</span></td>
+                <td style="color:var(--muted);font-size:0.84rem" x-text="r.desc"></td>
+                <td style="display:flex;gap:0.35rem">
+                  <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.78rem" @click="document.getElementById('softphoneFrame')?.contentWindow?.postMessage({type:'preview_ringtone', preset: r.id}, '*')">▶ Play</button>
+                  <button type="button" class="btn" style="padding:0.25rem 0.55rem;font-size:0.78rem" x-show="selectedRingtone !== r.id" @click="selectedRingtone = r.id; localStorage.setItem('sideband_ringtone', r.id)">Select</button>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
       </div>
       {{end}}
     </section>

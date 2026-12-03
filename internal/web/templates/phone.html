@@ -109,10 +109,58 @@
       toneTimer = setInterval(() => playToneBurst([440, 480], 1800, 0.05), 4000);
     }
 
-    function startRingtone() {
+    function playNote(freq, startOffset, durSec, vol, type = 'sine') {
+      ensureAudio();
+      if (!audioCtx) return;
+      try {
+        const t = audioCtx.currentTime + startOffset;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(vol, t + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + durSec);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(t);
+        osc.stop(t + durSec + 0.02);
+        activeOscs.push(osc);
+      } catch {}
+    }
+
+    function playRingtoneOnce(preset) {
+      const p = preset || localStorage.getItem('sideband_ringtone') || 'marimba_chime';
+      if (p === 'classic_bell') {
+        for (let i = 0; i < 8; i++) {
+          playNote(i % 2 === 0 ? 440 : 480, i * 0.055, 0.06, 0.045, 'triangle');
+        }
+      } else if (p === 'marimba_chime') {
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => playNote(f, i * 0.11, 0.45, 0.08, 'sine'));
+      } else if (p === 'soft_harp') {
+        [392.0, 493.88, 587.33, 783.99].forEach((f, i) => playNote(f, i * 0.13, 0.65, 0.065, 'triangle'));
+      } else if (p === 'digital_trill') {
+        [880, 1046.5, 880, 1046.5].forEach((f, i) => playNote(f, i * 0.09, 0.11, 0.045, 'sine'));
+      } else if (p === 'warm_kalimba') {
+        [349.23, 440.0, 523.25, 659.25].forEach((f, i) => playNote(f, i * 0.14, 0.55, 0.075, 'sine'));
+      } else if (p === 'gentle_pulse') {
+        playNote(587.33, 0, 0.5, 0.06, 'sine');
+        playNote(880.0, 0.02, 0.4, 0.025, 'sine');
+        playNote(587.33, 0.35, 0.5, 0.05, 'sine');
+      } else if (p === 'retro_synth') {
+        [698.46, 880.0, 698.46, 880.0].forEach((f, i) => playNote(f, i * 0.1, 0.12, 0.04, 'triangle'));
+      } else if (p === 'zen_bowl') {
+        playNote(396.0, 0, 1.3, 0.06, 'sine');
+        playNote(594.0, 0.05, 1.1, 0.025, 'sine');
+      } else {
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => playNote(f, i * 0.11, 0.45, 0.08, 'sine'));
+      }
+    }
+
+    function startRingtone(preset) {
       stopTones();
-      playToneBurst([523.25, 659.25], 900, 0.09);
-      toneTimer = setInterval(() => playToneBurst([523.25, 659.25], 900, 0.09), 2200);
+      playRingtoneOnce(preset);
+      toneTimer = setInterval(() => playRingtoneOnce(preset), 2400);
     }
 
     document.addEventListener('pointerdown', ensureAudio, { once: false });
@@ -284,7 +332,7 @@
         return;
       }
       if (ev.data.type === 'preview_ringtone') {
-        startRingtone();
+        startRingtone(ev.data.preset);
         setTimeout(stopTones, 3500);
         return;
       }
