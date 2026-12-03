@@ -118,6 +118,9 @@ CREATE TABLE IF NOT EXISTS trunks (
 	default_cid TEXT NOT NULL DEFAULT '',
 	codecs TEXT NOT NULL DEFAULT 'PCMU,PCMA',
 	is_sbc_gateway INTEGER NOT NULL DEFAULT 0,
+	secure_rtp INTEGER NOT NULL DEFAULT 0,
+	default_dest_type TEXT NOT NULL DEFAULT '',
+	default_dest_id TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -349,6 +352,8 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN default_cid TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN origination_cidrs TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN secure_rtp INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN default_dest_type TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE trunks ADD COLUMN default_dest_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN from_extensions TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN number_length INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN failover_trunk_id INTEGER REFERENCES trunks(id) ON DELETE SET NULL`)
@@ -675,7 +680,7 @@ func (s *Store) CreateVoicemailBox(v VoicemailBox) (int64, error) {
 // ListTrunks returns all SIP trunks.
 func (s *Store) ListTrunks() ([]Trunk, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, host, port, transport, username, password, from_domain, default_cid, origination_cidrs, codecs, is_sbc_gateway, secure_rtp, enabled, created_at
+		SELECT id, name, host, port, transport, username, password, from_domain, default_cid, origination_cidrs, codecs, is_sbc_gateway, secure_rtp, default_dest_type, default_dest_id, enabled, created_at
 		FROM trunks ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
@@ -685,7 +690,7 @@ func (s *Store) ListTrunks() ([]Trunk, error) {
 	for rows.Next() {
 		var t Trunk
 		var sbcInt, srtpInt, enabledInt int
-		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.DefaultCID, &t.OriginationCIDRs, &t.Codecs, &sbcInt, &srtpInt, &enabledInt, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &t.Transport, &t.Username, &t.Password, &t.FromDomain, &t.DefaultCID, &t.OriginationCIDRs, &t.Codecs, &sbcInt, &srtpInt, &t.DefaultDestType, &t.DefaultDestID, &enabledInt, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		t.IsSBCGateway = sbcInt == 1
@@ -720,9 +725,9 @@ func (s *Store) CreateTrunk(t Trunk) (int64, error) {
 		enabled = 1
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, default_cid, origination_cidrs, codecs, is_sbc_gateway, secure_rtp, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.DefaultCID, t.OriginationCIDRs, t.Codecs, sbc, srtp, enabled)
+		INSERT INTO trunks (name, host, port, transport, username, password, from_domain, default_cid, origination_cidrs, codecs, is_sbc_gateway, secure_rtp, default_dest_type, default_dest_id, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Name, t.Host, t.Port, t.Transport, t.Username, t.Password, t.FromDomain, t.DefaultCID, t.OriginationCIDRs, t.Codecs, sbc, srtp, t.DefaultDestType, t.DefaultDestID, enabled)
 	if err != nil {
 		return 0, err
 	}
@@ -752,11 +757,11 @@ func (s *Store) UpdateTrunk(t Trunk) error {
 	_, err := s.db.Exec(`
 		UPDATE trunks SET name = ?, host = ?, port = ?, transport = ?, username = ?,
 		password = CASE WHEN ? != '' THEN ? ELSE password END,
-		from_domain = ?, default_cid = ?, origination_cidrs = ?, codecs = ?, is_sbc_gateway = ?, secure_rtp = ?
+		from_domain = ?, default_cid = ?, origination_cidrs = ?, codecs = ?, is_sbc_gateway = ?, secure_rtp = ?, default_dest_type = ?, default_dest_id = ?
 		WHERE id = ?`,
 		t.Name, t.Host, t.Port, t.Transport, t.Username,
 		t.Password, t.Password,
-		t.FromDomain, t.DefaultCID, t.OriginationCIDRs, t.Codecs, sbc, srtp, t.ID)
+		t.FromDomain, t.DefaultCID, t.OriginationCIDRs, t.Codecs, sbc, srtp, t.DefaultDestType, t.DefaultDestID, t.ID)
 	return err
 }
 

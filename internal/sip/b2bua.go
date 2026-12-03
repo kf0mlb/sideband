@@ -482,7 +482,7 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 	go func() {
 		if isTrunkCall {
 			var routeLocID int64
-			fromNum, toNum, routeLocID = s.applyInboundCIDAndDID(fromNum, toNum)
+			fromNum, toNum, routeLocID = s.applyInboundCIDAndDID(fromNum, toNum, call.TrunkName)
 			call.FromNumber = fromNum
 			call.ToNumber = toNum
 			if routeLocID > 0 {
@@ -1270,7 +1270,7 @@ func (s *Server) isCIDBlacklisted(cid string) (string, bool) {
 	return "", false
 }
 
-func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string, int64) {
+func (s *Server) applyInboundCIDAndDID(fromNum, toNum, trunkName string) (string, string, int64) {
 	normFrom := dialplan.NormalizeE164(fromNum, s.cfg.DefaultCountryCode, false)
 	normTo := dialplan.NormalizeE164(toNum, s.cfg.DefaultCountryCode, false)
 
@@ -1289,17 +1289,42 @@ func (s *Server) applyInboundCIDAndDID(fromNum, toNum string) (string, string, i
 		}
 	}
 
-	routes, err := s.store.ListInboundRoutes()
-	if err != nil {
-		return normFrom, toNum, 0
-	}
-	for _, r := range routes {
-		if r.Enabled && (matchPattern(r.DIDPattern, toNum) || matchPattern(r.DIDPattern, normTo)) && r.DestinationType == "extension" {
-			var locID int64
-			if r.LocationID != nil {
-				locID = *r.LocationID
+	if routes, err := s.store.ListInboundRoutes(); err == nil {
+		for _, r := range routes {
+			if r.Enabled && (matchPattern(r.DIDPattern, toNum) || matchPattern(r.DIDPattern, normTo)) && r.DestinationID != "" {
+				var locID int64
+				if r.LocationID != nil {
+					locID = *r.LocationID
+				}
+				return normFrom, r.DestinationID, locID
 			}
-			return normFrom, r.DestinationID, locID
+		}
+	}
+
+	// Check extension Assigned DIDs.
+	if exts, err := s.store.ListExtensions(); err == nil {
+		for _, e := range exts {
+			if e.Enabled && e.AssignedDID != "" {
+				normDID := dialplan.NormalizeE164(e.AssignedDID, s.cfg.DefaultCountryCode, false)
+				if e.AssignedDID == toNum || normDID == normTo {
+					var locID int64
+					if e.LocationID != nil {
+						locID = *e.LocationID
+					}
+					return normFrom, e.Number, locID
+				}
+			}
+		}
+	}
+
+	// Fallback to the trunk's configured default destination (extension, ring group, IVR, or queue).
+	if trunkName != "" {
+		if trunks, err := s.store.ListTrunks(); err == nil {
+			for _, t := range trunks {
+				if t.Name == trunkName && t.DefaultDestID != "" {
+					return normFrom, t.DefaultDestID, 0
+				}
+			}
 		}
 	}
 	return normFrom, toNum, 0

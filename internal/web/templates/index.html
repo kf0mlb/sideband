@@ -765,10 +765,10 @@
             {{range .Trunks}}
             <tr>
               <td><strong>{{.Name}}</strong></td><td>{{.Host}}:{{.Port}}</td><td>{{.Transport}}</td><td><code>{{.DefaultCID}}</code></td><td>{{.Codecs}}</td>
-              <td>{{if .IsSBCGateway}}SBC Gateway{{else}}SIP Trunk{{end}}{{if .SecureRTP}} <span class="badge">SRTP</span>{{end}}</td>
+              <td>{{if .IsSBCGateway}}SBC Gateway{{else}}SIP Trunk{{end}}{{if .SecureRTP}} <span class="badge">SRTP</span>{{end}}{{if .DefaultDestID}}<div style="font-size:0.74rem;color:var(--muted)">Default: {{.DefaultDestType}} {{.DefaultDestID}}</div>{{end}}</td>
               <td>
                 <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem"
-                  @click="editTrunk={id:'{{.ID}}', name:'{{.Name}}', host:'{{.Host}}', port:'{{.Port}}', transport:'{{.Transport}}', username:'{{.Username}}', from_domain:'{{.FromDomain}}', default_cid:'{{.DefaultCID}}', origination_cidrs:'{{.OriginationCIDRs}}', codecs:'{{.Codecs}}', sbc:{{.IsSBCGateway}}, srtp:{{.SecureRTP}}}; trunkModalTab='general'; modal='edit-trunk'">Edit</button>
+                  @click="editTrunk={id:'{{.ID}}', name:'{{.Name}}', host:'{{.Host}}', port:'{{.Port}}', transport:'{{.Transport}}', username:'{{.Username}}', from_domain:'{{.FromDomain}}', default_cid:'{{.DefaultCID}}', origination_cidrs:'{{.OriginationCIDRs}}', codecs:'{{.Codecs}}', sbc:{{.IsSBCGateway}}, srtp:{{.SecureRTP}}, default_dest_type:'{{.DefaultDestType}}', default_dest_id:'{{.DefaultDestID}}'}; trunkModalTab='general'; modal='edit-trunk'">Edit</button>
                 <form method="POST" action="/trunks/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Delete</button>
@@ -1536,6 +1536,16 @@
         <div class="field"><label>Trunk Default Outbound CID</label><input name="default_cid" placeholder="+15550001000" /></div>
         <div class="field"><label>Origination IPs / CIDRs (optional)</label><input name="origination_cidrs" placeholder="54.172.60.0/23,54.244.51.0/24" /></div>
         <div class="field"><label>Codecs</label><input x-ref="tCodecs" name="codecs" value="PCMU,PCMA" /></div>
+        <div class="field"><label>Unmapped DID Default Type</label>
+          <select name="default_dest_type">
+            <option value="">-- None --</option>
+            <option value="extension">Extension</option>
+            <option value="ring_group">Ring Group</option>
+            <option value="ivr">Digital Receptionist (IVR)</option>
+            <option value="queue">Call Queue</option>
+          </select>
+        </div>
+        <div class="field"><label>Unmapped DID Default Target #</label><input name="default_dest_id" placeholder="e.g. 1001, 2000, 4000" /></div>
         <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem"><input x-ref="tSBC" type="checkbox" name="is_sbc_gateway" /> Yealink / Branch SBC Gateway</label>
         <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem"><input type="checkbox" name="secure_rtp" /> Secure Trunking (SDES-SRTP)</label>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Trunk</button></div>
@@ -1561,6 +1571,40 @@
         <div class="field"><label>Trunk Default Outbound CID</label><input name="default_cid" x-model="editTrunk.default_cid" /></div>
         <div class="field"><label>Origination IPs / CIDRs</label><input name="origination_cidrs" x-model="editTrunk.origination_cidrs" /></div>
         <div class="field"><label>Codecs</label><input name="codecs" x-model="editTrunk.codecs" /></div>
+        <div class="field"><label>Unmapped DID Default Type</label>
+          <select name="default_dest_type" x-model="editTrunk.default_dest_type" @change="editTrunk.default_dest_id = ''">
+            <option value="">-- None --</option>
+            <option value="extension">Extension</option>
+            <option value="ring_group">Ring Group</option>
+            <option value="ivr">Digital Receptionist (IVR)</option>
+            <option value="queue">Call Queue</option>
+          </select>
+        </div>
+        <div class="field"><label>Unmapped DID Default Target</label>
+          <select name="default_dest_id" x-model="editTrunk.default_dest_id">
+            <option value="">-- Select Target --</option>
+            <template x-if="editTrunk.default_dest_type === 'extension'">
+              <optgroup label="Extensions">
+                {{range .Extensions}}<option value="{{.Number}}">{{.Number}} — {{.FirstName}} {{.LastName}}</option>{{end}}
+              </optgroup>
+            </template>
+            <template x-if="editTrunk.default_dest_type === 'ring_group'">
+              <optgroup label="Ring Groups">
+                {{range .RingGroups}}<option value="{{.Number}}">{{.Number}} — {{.Name}}</option>{{end}}
+              </optgroup>
+            </template>
+            <template x-if="editTrunk.default_dest_type === 'ivr'">
+              <optgroup label="Digital Receptionists">
+                {{range .IVRs}}<option value="{{.Number}}">{{.Number}} — {{.Name}}</option>{{end}}
+              </optgroup>
+            </template>
+            <template x-if="editTrunk.default_dest_type === 'queue'">
+              <optgroup label="Call Queues">
+                {{range .CallQueues}}<option value="{{.Number}}">{{.Number}} — {{.Name}}</option>{{end}}
+              </optgroup>
+            </template>
+          </select>
+        </div>
         <div style="display:flex;gap:1rem;padding-top:1.25rem">
           <input type="hidden" name="is_sbc_gateway" :value="editTrunk.sbc ? 'on' : ''" />
           <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.85rem"><input type="checkbox" :checked="editTrunk.sbc" @change="editTrunk.sbc = $event.target.checked" /> SBC Gateway</label>

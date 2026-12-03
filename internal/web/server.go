@@ -383,6 +383,8 @@ func (s *Server) handleCreateTrunk(w http.ResponseWriter, r *http.Request) {
 		Codecs:           r.FormValue("codecs"),
 		IsSBCGateway:     isFormChecked(r, "is_sbc_gateway"),
 		SecureRTP:        isFormChecked(r, "secure_rtp"),
+		DefaultDestType:  r.FormValue("default_dest_type"),
+		DefaultDestID:    r.FormValue("default_dest_id"),
 		Enabled:          true,
 	})
 	if err != nil {
@@ -413,6 +415,8 @@ func (s *Server) handleUpdateTrunk(w http.ResponseWriter, r *http.Request) {
 		Codecs:           r.FormValue("codecs"),
 		IsSBCGateway:     isFormChecked(r, "is_sbc_gateway"),
 		SecureRTP:        isFormChecked(r, "secure_rtp"),
+		DefaultDestType:  r.FormValue("default_dest_type"),
+		DefaultDestID:    r.FormValue("default_dest_id"),
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

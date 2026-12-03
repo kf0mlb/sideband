@@ -76,6 +76,8 @@ type Trunk struct {
 	Codecs           string    `json:"codecs"`            // comma-separated, e.g. "PCMU,PCMA,G722"
 	IsSBCGateway     bool      `json:"is_sbc_gateway"`
 	SecureRTP        bool      `json:"secure_rtp"` // SDES-SRTP (RTP/SAVP) for Twilio Secure Trunking
+	DefaultDestType  string    `json:"default_dest_type"` // extension, ring_group, ivr, queue
+	DefaultDestID    string    `json:"default_dest_id"`
 	Enabled          bool      `json:"enabled"`
 	CreatedAt    time.Time `json:"created_at"`
 }
