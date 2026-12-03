@@ -227,11 +227,19 @@
             <span style="font-size:0.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Set Status</span>
             <span class="badge">{{.CurrentRole}}</span>
           </div>
-          <button @click="setQuickPresence('available')"><span>● Available</span><span style="color:var(--ok)" x-show="myPresence==='available'">✓</span></button>
-          <button @click="setQuickPresence('away')"><span>◐ Away</span><span style="color:var(--warn)" x-show="myPresence==='away'">✓</span></button>
-          <button @click="setQuickPresence('dnd')"><span>⊘ Do Not Disturb</span><span style="color:var(--danger)" x-show="myPresence==='dnd'">✓</span></button>
-          <button @click="setQuickPresence('lunch')"><span>◐ Lunch</span><span style="color:var(--warn)" x-show="myPresence==='lunch'">✓</span></button>
-          <button @click="setQuickPresence('business_trip')"><span>◐ Business Trip</span><span style="color:var(--warn)" x-show="myPresence==='business_trip'">✓</span></button>
+          <template x-for="st in [
+            { id:'available', icon:'●', label:'Available', color:'var(--ok)' },
+            { id:'away', icon:'◐', label:'Away', color:'var(--warn)' },
+            { id:'dnd', icon:'⊘', label:'Do Not Disturb', color:'var(--danger)' },
+            { id:'lunch', icon:'◐', label:'Lunch', color:'var(--warn)' },
+            { id:'business_trip', icon:'◐', label:'Business Trip', color:'var(--warn)' }
+          ]" :key="st.id">
+            <button @click="setQuickPresence(st.id)"
+              :style="'justify-content:flex-start;gap:0.5rem;margin-bottom:0.18rem;border:1px solid ' + (myPresence===st.id ? st.color : 'transparent') + ';border-radius:999px;' + (myPresence===st.id ? 'font-weight:700;background:color-mix(in srgb, ' + st.color + ' 14%, transparent)' : '')">
+              <span :style="'font-weight:700;color:' + st.color" x-text="st.icon"></span>
+              <span x-text="st.label"></span>
+            </button>
+          </template>
           <div style="border-top:1px solid var(--border);margin:0.35rem 0"></div>
           <button @click="tab='my_settings'; userMenuOpen=false">My Settings</button>
           <a href="/voip-test" target="_blank">Browser VoIP Test ↗</a>
