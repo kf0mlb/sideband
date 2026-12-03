@@ -22,6 +22,8 @@ sideband.json
 sideband.toml
 docs/twilio.txt
 docs/3cx screenshots/
+docs/firewall screenshots/
+docs/pcap/
 *.pem
 *.key
 *.crt
