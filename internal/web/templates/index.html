@@ -96,12 +96,23 @@
   </style>
 </head>
 <body x-data="{
-  tab: '{{.DefaultTab}}',
-  adminTab: '{{if .Can.ViewReports}}dashboard{{else if .Can.ManageUsers}}extensions{{else if .Can.ManageRouting}}routing{{else}}settings{{end}}',
-  mySettingsTab: 'general',
-  callTab: '{{if .Can.ManageTrunks}}trunks{{else}}ring_groups{{end}}',
-  reportsTab: 'stats',
-  settingsTab: 'network',
+  tab: sessionStorage.getItem('sb_tab') || '{{.DefaultTab}}',
+  adminTab: sessionStorage.getItem('sb_adminTab') || '{{if .Can.ViewReports}}dashboard{{else if .Can.ManageUsers}}extensions{{else if .Can.ManageRouting}}routing{{else}}settings{{end}}',
+  mySettingsTab: sessionStorage.getItem('sb_mySettingsTab') || 'general',
+  callTab: sessionStorage.getItem('sb_callTab') || '{{if .Can.ManageTrunks}}trunks{{else}}ring_groups{{end}}',
+  reportsTab: sessionStorage.getItem('sb_reportsTab') || 'stats',
+  settingsTab: sessionStorage.getItem('sb_settingsTab') || 'network',
+  init() {
+    const canAdmin = {{if or .Can.ViewReports .Can.ManageUsers .Can.ManageRouting .Can.ManageSettings}}true{{else}}false{{end}};
+    if (this.tab === 'admin' && !canAdmin) this.tab = '{{.DefaultTab}}';
+    this.$watch('tab', v => sessionStorage.setItem('sb_tab', v));
+    this.$watch('adminTab', v => sessionStorage.setItem('sb_adminTab', v));
+    this.$watch('mySettingsTab', v => sessionStorage.setItem('sb_mySettingsTab', v));
+    this.$watch('callTab', v => sessionStorage.setItem('sb_callTab', v));
+    this.$watch('reportsTab', v => sessionStorage.setItem('sb_reportsTab', v));
+    this.$watch('settingsTab', v => sessionStorage.setItem('sb_settingsTab', v));
+    if (this.tab === 'panel' && window.refreshPanel) window.refreshPanel();
+  },
   softphoneOpen: false,
   userMenuOpen: false,
   theme: localStorage.getItem('sideband_theme') || 'dark',
@@ -199,7 +210,7 @@
           <div style="border-top:1px solid var(--border);margin:0.35rem 0"></div>
           <button @click="tab='my_settings'; userMenuOpen=false">My Settings</button>
           <a href="/voip-test" target="_blank">Browser VoIP Test ↗</a>
-          <a href="/logout" style="color:var(--danger)">Sign Out</a>
+          <a href="/logout" style="color:var(--danger)" @click="['sb_tab','sb_adminTab','sb_mySettingsTab','sb_callTab','sb_reportsTab','sb_settingsTab'].forEach(k => sessionStorage.removeItem(k))">Sign Out</a>
         </div>
       </div>
     </div>
