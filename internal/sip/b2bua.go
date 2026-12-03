@@ -656,11 +656,8 @@ func (s *Server) ringExtensionWithHeaders(ctx context.Context, call *ActiveCall,
 				resCh <- legResult{err: err}
 				return
 			}
-			fromHdr := sip.FromHeader{
-				DisplayName: fromNum,
-				Address:     sip.Uri{User: fromNum, Host: s.advertiseIP()},
-			}
-			hdrs := append([]sip.Header{&fromHdr}, extraHeaders...)
+			fromHdr := newFromHeader(fromNum, fromNum, s.advertiseIP())
+			hdrs := append([]sip.Header{fromHdr}, extraHeaders...)
 			sess, err := s.dialogUA.Invite(forkCtx, recipient, sdp, hdrs...)
 			if err != nil {
 				resCh <- legResult{err: err}
@@ -780,13 +777,10 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 		cidName = cidUser
 	}
 
-	fromHdr := sip.FromHeader{
-		DisplayName: cidName,
-		Address:     sip.Uri{User: cidUser, Host: domain},
-	}
+	fromHdr := newFromHeader(cidName, cidUser, domain)
 	log.Printf("sip: outbound trunk invite call=%s from=%s cid=%s to=%s host=%s:%d transport=%s",
 		call.ID, fromNum, cidUser, dialNum, trunk.Host, trunk.Port, trunk.Transport)
-	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, &fromHdr)
+	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, fromHdr)
 	if err != nil {
 		return err
 	}
@@ -1404,6 +1398,16 @@ func parseTargetURI(b ContactBinding) (sip.Uri, error) {
 		}
 	}
 	return uri, nil
+}
+
+func newFromHeader(displayName, user, host string) *sip.FromHeader {
+	params := sip.NewParams()
+	params.Add("tag", uuid.NewString()[:8])
+	return &sip.FromHeader{
+		DisplayName: displayName,
+		Address:     sip.Uri{User: user, Host: host},
+		Params:      params,
+	}
 }
 
 func matchPattern(pattern, target string) bool {

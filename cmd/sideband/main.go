@@ -84,6 +84,7 @@ func main() {
 	}
 
 	var acmeMgr *autocert.Manager
+	var localCert *tls.Certificate
 	if cfg.ACMEDomain != "" {
 		acmeMgr = &autocert.Manager{
 			Prompt:     autocert.AcceptTOS,
@@ -91,7 +92,25 @@ func main() {
 			Cache:      autocert.DirCache(cfg.ACMECacheDir),
 			Email:      cfg.ACMEEmail,
 		}
-		sipSrv.SetTLSConfig(acmeMgr.TLSConfig())
+		localCert = generateLocalhostCert()
+
+		sipTLS := acmeMgr.TLSConfig()
+		sipTLS.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if hello.ServerName == "" {
+				h := *hello
+				h.ServerName = cfg.ACMEDomain
+				return acmeMgr.GetCertificate(&h)
+			}
+			if strings.EqualFold(hello.ServerName, cfg.ACMEDomain) {
+				return acmeMgr.GetCertificate(hello)
+			}
+			if localCert != nil {
+				return localCert, nil
+			}
+			return acmeMgr.GetCertificate(hello)
+		}
+		sipSrv.SetTLSConfig(sipTLS)
+
 		go func() {
 			log.Printf("acme: listening HTTP-01 challenge on :80 for %s", cfg.ACMEDomain)
 			_ = http.ListenAndServe(":80", acmeMgr.HTTPHandler(nil))
@@ -105,7 +124,6 @@ func main() {
 	}
 	if acmeMgr != nil {
 		baseTLS := acmeMgr.TLSConfig()
-		localCert := generateLocalhostCert()
 		baseTLS.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			if strings.EqualFold(hello.ServerName, cfg.ACMEDomain) {
 				return acmeMgr.GetCertificate(hello)
