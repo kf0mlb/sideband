@@ -32,7 +32,7 @@
     .softphone-toggle { background:var(--accent-solid); color:var(--accent-text); border:none; padding:0.42rem 0.9rem; border-radius:6px; font-weight:700; font-size:0.85rem; cursor:pointer; display:flex; align-items:center; gap:0.4rem; }
     .softphone-toggle.open { box-shadow:0 0 0 2px var(--accent); }
     .user-menu-btn { background:var(--card); color:var(--text); border:1px solid var(--border); padding:0.32rem 0.7rem; border-radius:999px; cursor:pointer; display:flex; align-items:center; gap:0.5rem; font-size:0.84rem; font-weight:600; }
-    .user-dropdown { position:absolute; top:calc(100% + 8px); right:0; width:240px; background:var(--card); border:1px solid var(--border); border-radius:8px; box-shadow:0 16px 40px rgba(0,0,0,0.28); padding:0.5rem; z-index:60; }
+    .user-dropdown { position:absolute; top:calc(100% + 8px); right:0; width:195px; background:var(--card); border:1px solid var(--border); border-radius:8px; box-shadow:0 16px 40px rgba(0,0,0,0.28); padding:0.45rem; z-index:60; }
     .user-dropdown button, .user-dropdown a { display:flex; align-items:center; justify-content:space-between; width:100%; text-align:left; background:transparent; color:var(--text); border:none; padding:0.45rem 0.65rem; border-radius:5px; font-size:0.84rem; text-decoration:none; cursor:pointer; }
     .user-dropdown button:hover, .user-dropdown a:hover { background:var(--hover-bg); }
     .app-shell { display:flex; flex:1; min-height:calc(100vh - 52px); }
@@ -223,9 +223,8 @@
           <span style="color:var(--muted);font-size:0.75rem">▾</span>
         </button>
         <div class="user-dropdown" x-show="userMenuOpen" style="display:none">
-          <div style="padding:0.4rem 0.65rem;border-bottom:1px solid var(--border);margin-bottom:0.3rem;display:flex;justify-content:space-between;align-items:center">
-            <span style="font-size:0.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Set Status</span>
-            <span class="badge">{{.CurrentRole}}</span>
+          <div style="padding:0.35rem 0.65rem;border-bottom:1px solid var(--border);margin-bottom:0.3rem">
+            <span style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Set Status</span>
           </div>
           <template x-for="st in [
             { id:'available', icon:'●', label:'Available', color:'var(--ok)' },
@@ -243,6 +242,11 @@
           <div style="border-top:1px solid var(--border);margin:0.35rem 0"></div>
           <button @click="tab='my_settings'; userMenuOpen=false">My Settings</button>
           <a href="/voip-test" target="_blank">Browser VoIP Test ↗</a>
+          <div style="border-top:1px solid var(--border);margin:0.3rem 0"></div>
+          <div style="padding:0.35rem 0.65rem;display:flex;justify-content:space-between;align-items:center;font-size:0.78rem;color:var(--muted)">
+            <span>Role</span>
+            <span class="badge">{{.CurrentRole}}</span>
+          </div>
           <a href="/logout" style="color:var(--danger)" @click="['sb_tab','sb_adminTab','sb_mySettingsTab','sb_callTab','sb_reportsTab','sb_settingsTab'].forEach(k => sessionStorage.removeItem(k))">Sign Out</a>
         </div>
       </div>
