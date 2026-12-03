@@ -1,23 +1,33 @@
 # Sideband PBX
 
-**Sideband** is an open, self-hosted IP PBX built from scratch in **Go**, designed as a clean, single-binary alternative to 3CX for organizations running 1,000+ extensions, multiple locations, desk phones, and browser WebRTC clients.
+**Sideband** is an open, self-hosted IP PBX built from scratch in **Go**, designed as a clean, single-binary alternative to 3CX for organizations running multi-location extensions, desk phones, SIP trunks, and browser WebRTC clients.
 
 ## Why Sideband?
-* **Single-system codebase:** No wrapping or patching external PBX config files—all B2BUA call control, registration, dialplan, and routing live in one Go binary.
-* **No wasted extensions:** Voicemail boxes are standalone entities that attach directly to Users, Ring Groups, Call Queues, or IVRs without burning dummy extension numbers.
-* **Zero Node/npm bloat:** The Admin Console and WebRTC Softphone are embedded directly into the Go binary using standard templates, Alpine.js, and native browser WebRTC.
+* **Single-binary Go codebase:** B2BUA call control, SIP registrar, media relay, dialplan, STUN/TURN, and web UI all run in one pure-Go executable—no external Asterisk/FreeSWITCH config generation.
+* **Standalone Voicemail Boxes:** Voicemail boxes are independent entities that attach to Users, Ring Groups, Call Queues, or IVRs without burning dummy extension numbers.
+* **Zero Node/npm bloat:** The End-User Workspace, Admin Console, and WebRTC Softphone are embedded directly in the Go binary (`//go:embed` + Alpine.js + native browser WebRTC).
 
-## Current Status (Phase 1 MVP)
-* **SIP Server & Registrar:** UDP, TCP, and TLS (`sipgo`) with MD5 Digest authentication, multi-device contact forking, and per-IP failed-auth rate limiting.
-* **Full B2BUA + Anchored RTP:** Bridges SIP-to-SIP (G.711 PCMU/PCMA pass-through), WebRTC-to-SIP, and SIP trunks (e.g., Twilio) with symmetric RTP NAT handling.
-* **Built-in STUN/TURN:** Embedded `pion/turn/v4` server for WebRTC NAT traversal.
-* **Embedded SQLite (WAL):** Pure-Go `modernc.org/sqlite` persistence for extensions, locations, standalone voicemail boxes, trunks, routes, and CDRs.
-* **Web Admin & Softphone:** Built-in web UI at `/` and browser WebRTC phone at `/phone`.
+## Features
+* **End-User Workspace & Softphone:**
+  * Left app rail with **Team** (location filter & click-to-call), **Calls** (personal CDR history & callback), **Panel** (live calls & agent status with Whisper/Barge), **Contacts** (personal & company phone book), **Voicemail** (browser audio playback & delete), and **Settings** (profile, VM PIN, call forwarding, and ringtone audition).
+  * **Auto-registering WebRTC Softphone** flyout drawer that opens automatically on incoming calls, with US ringback (`440+480 Hz`) and selectable Web Audio ringtones.
+  * **Watermelon Sorbet Dark / Light Theme** with color-blind accessible status shapes.
+* **SIP Server, Registrar & B2BUA:**
+  * UDP, TCP (`:5060`), and TLS (`:5061`) via `sipgo` with MD5 Digest auth, multi-device contact forking, and per-IP rate limiting / scanner blocking.
+  * Anchored RTP & SDES-SRTP media relay, plus embedded `pion/turn/v4` STUN/TURN (`:3478`).
+* **Call Handling & Routing:**
+  * **SIP Trunks** (Twilio Elastic SIP Trunking UDP/TLS/SRTP presets, Yealink/Branch SBC gateways, and Unmapped DID Default fallback to Extension/Ring Group/IVR/Queue).
+  * **Outbound Routes** (prefix pattern, exact length, extension filter, strip/prepend, priority, and failover trunk).
+  * **Ring Groups**, **Digital Receptionists (IVRs)**, **Call Queues**, **Conference Rooms** (weekly auto-rotating PINs), **Inbound DIDs**, **Country Rules**, and **Caller ID Filtering/Redirection**.
+* **Provisioning, Reports & Operations:**
+  * Yealink auto-provisioning (`/prov/<mac>.cfg`) and XML directory (`/directory/yealink.xml`).
+  * Role-based access control (`system_owner`, `system_admin`, `location_admin`, `supervisor`, `receptionist`, `user`).
+  * Call statistics, call recordings, live wallboard, audit/event logs, SQLite WAL persistence, and local/S3 backups.
 
 ## Quick Start
 
 ### Prerequisites
-* **Go 1.24+** (pure-Go build on Windows or Linux; no `gcc`/`cgo` required for Phase 1).
+* **Go 1.24+** (pure-Go build on Windows or Linux; no `gcc`/`cgo` required).
 
 ### Build & Run
 ```powershell
@@ -25,20 +35,19 @@ go build ./cmd/sideband
 .\sideband.exe
 ```
 
-On first launch, Sideband creates `sideband.db` and seeds:
-* Location: `HQ`
-* Standalone Voicemail Box: `General Reception VM`
-* Extensions: `1001` (secret `secret1001`) and `1002` (secret `secret1002`)
+On first launch, Sideband creates `sideband.db` and `sideband.toml`, and seeds:
+* Location: `HQ` (`01`)
+* Standalone Voicemail Box: `General Reception VM` (PIN `1234`)
+* Extensions: `1001` (`system_owner`, secret `secret1001`) and `1002` (`user`, secret `secret1002`)
 
 Open:
-* **Admin Console:** `http://localhost:8080`
-* **WebRTC Softphone:** `http://localhost:8080/phone`
-
-You can test a call immediately by opening `/phone` in two browser tabs (registering `1001` and `1002`), or by pointing a SIP softphone (e.g., MicroSIP) at `127.0.0.1:5060`.
+* **Workspace & Admin Console:** `http://localhost:8080` (or `https://localhost:8080` when `acme_domain` is configured)
+* **Standalone WebRTC Softphone:** `/phone`
 
 ## Configuration
-Sideband auto-generates a human-readable `sideband.toml` on first launch (managed via the Admin Console **Settings** tab and included in backups, so it can also be inspected or edited directly with any text editor during an outage). Pass `-config path/to/sideband.toml` to override the file path.
+Sideband stores settings in `sideband.toml` (auto-created on first launch and editable from **Admin → Settings**). Pass `-config path/to/sideband.toml` to use a custom config path.
 
 ## Documentation
+* [Firewall & Port Reference](docs/firewall-ports.md)
 * [Architecture Overview](docs/architecture.md)
 * [Feature Roadmap](docs/roadmap.md)
