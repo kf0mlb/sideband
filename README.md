@@ -17,8 +17,8 @@
   * Anchored RTP & SDES-SRTP media relay, plus embedded `pion/turn/v4` STUN/TURN (`:3478`).
 * **Call Handling & Routing:**
   * **SIP Trunks** (Twilio Elastic SIP Trunking UDP/TLS/SRTP presets, Yealink/Branch SBC gateways, and Unmapped DID Default fallback to Extension/Ring Group/IVR/Queue).
-  * **Outbound Routes** (prefix pattern, exact length, extension filter, strip/prepend, priority, and failover trunk).
-  * **Ring Groups**, **Digital Receptionists (IVRs)**, **Call Queues**, **Conference Rooms** (weekly auto-rotating PINs), **Inbound DIDs**, **Country Rules**, and **Caller ID Filtering/Redirection**.
+  * **Outbound Routes** (prefix pattern, exact length, extension filter, strip/prepend, priority, and fallback trunk; automatically overridden by DID-pinned trunks when calling from a trunk-pinned DID).
+  * **Ring Groups**, **Digital Receptionists (IVRs)**, **Call Queues**, **Conference Rooms** (weekly auto-rotating PINs), **1-to-1 DIDs** (with team outbound DID inheritance and trunk pinning), **Locations** (timezone, office/break/holiday schedules, and time-based DID routing), and **Filters** (CID Blacklist, CID Redirection, and grouped International Dialing Rules).
 * **Provisioning, Reports & Operations:**
   * Yealink auto-provisioning (`/prov/<mac>.cfg`) and XML directory (`/directory/yealink.xml`).
   * Role-based access control (`system_owner`, `system_admin`, `location_admin`, `supervisor`, `receptionist`, `user`).
@@ -27,7 +27,7 @@
 ## Quick Start
 
 ### Prerequisites
-* **Go 1.24+** (pure-Go build on Windows or Linux; no `gcc`/`cgo` required).
+* **Go 1.27+** (pure-Go build on Windows or Linux; no `gcc`/`cgo` required).
 
 ### Build & Run
 ```powershell
@@ -48,6 +48,8 @@ Open:
 Sideband stores settings in `sideband.toml` (auto-created on first launch and editable from **Admin → Settings**). Pass `-config path/to/sideband.toml` to use a custom config path.
 
 ## Documentation
+* [Technical Requirements & Expectations](docs/requirements.md)
+* [Hardware Profiles & Sizing Reference](docs/hardware-profiles.md)
 * [Firewall & Port Reference](docs/firewall-ports.md)
 * [Architecture Overview](docs/architecture.md)
 * [Feature Roadmap](docs/roadmap.md)
