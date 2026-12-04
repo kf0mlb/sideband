@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"html/template"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -23,6 +24,9 @@ import (
 
 //go:embed templates/*.html
 var templateFS embed.FS
+
+//go:embed static/*.svg
+var staticFS embed.FS
 
 // Server serves the unified Admin Console, WebRTC Softphone, and JSON API.
 type Server struct {
@@ -65,6 +69,11 @@ func NewServer(cfgPath string, cfg config.Config, st *store.Store, sipSrv *sip.S
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("/favicon.svg", s.handleLogoSVG)
+	mux.HandleFunc("/static/logo.svg", s.handleLogoSVG)
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/favicon.svg", http.StatusMovedPermanently)
+	})
 	mux.HandleFunc("/login", s.handleLogin)
 	mux.HandleFunc("/logout", s.handleLogout)
 	mux.HandleFunc("/", s.requireAuth(s.handleAdmin))
@@ -85,11 +94,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/trunks/create", s.requirePerm(security.PermManageTrunks, s.handleCreateTrunk))
 	mux.HandleFunc("/trunks/update", s.requirePerm(security.PermManageTrunks, s.handleUpdateTrunk))
 	mux.HandleFunc("/trunks/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteTrunk))
+	mux.HandleFunc("/dids/create", s.requirePerm(security.PermManageTrunks, s.handleCreateDID))
+	mux.HandleFunc("/dids/update", s.requirePerm(security.PermManageTrunks, s.handleUpdateDID))
+	mux.HandleFunc("/dids/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteDID))
 	mux.HandleFunc("/routes/inbound/create", s.requirePerm(security.PermManageTrunks, s.handleCreateInboundRoute))
 	mux.HandleFunc("/routes/outbound/create", s.requirePerm(security.PermManageTrunks, s.handleCreateOutboundRoute))
 	mux.HandleFunc("/routes/outbound/update", s.requirePerm(security.PermManageTrunks, s.handleUpdateOutboundRoute))
 	mux.HandleFunc("/routes/outbound/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteOutboundRoute))
 	mux.HandleFunc("/routes/country/create", s.requirePerm(security.PermManageTrunks, s.handleCreateCountryRule))
+	mux.HandleFunc("/routes/country/bulk", s.requirePerm(security.PermManageTrunks, s.handleBulkCountryRules))
 	mux.HandleFunc("/routes/country/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteCountryRule))
 	mux.HandleFunc("/cid/blacklist/create", s.requirePerm(security.PermManageTrunks, s.handleCreateCIDBlacklist))
 	mux.HandleFunc("/cid/blacklist/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteCIDBlacklist))
@@ -131,6 +144,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/parked", s.handleAPIParked)
 	mux.HandleFunc("/api/parked/pickup", s.handleAPIParkedPickup)
 	mux.HandleFunc("/api/wallboard", s.requirePerm(security.PermViewReports, s.handleAPIWallboard))
+	mux.HandleFunc("/api/events", s.requirePerm(security.PermViewReports, s.handleAPIEvents))
 	mux.HandleFunc("/api/agents/state", s.requirePerm(security.PermCallOps, s.handleAPISetAgentState))
 	mux.HandleFunc("/api/team", s.requireAuth(s.handleAPITeam))
 	mux.HandleFunc("/api/me/presence", s.requireAuth(s.handleAPISetMyPresence))
@@ -145,8 +159,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) adminIPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		// Login, softphone, WebRTC WS, VoIP test, provisioning, and phonebook endpoints remain reachable by remote endpoints.
-		if p == "/login" || p == "/logout" || p == "/phone" || p == "/ws/phone" || p == "/voip-test" || p == "/ws/voip-test" || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" || p == "/api/parked" || p == "/api/parked/pickup" {
+		// Login, softphone, WebRTC WS, VoIP test, static branding, provisioning, and phonebook endpoints remain reachable by remote endpoints.
+		if p == "/login" || p == "/logout" || p == "/phone" || p == "/ws/phone" || p == "/voip-test" || p == "/ws/voip-test" || p == "/favicon.svg" || p == "/favicon.ico" || strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" || p == "/api/parked" || p == "/api/parked/pickup" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -162,6 +176,17 @@ func (s *Server) adminIPMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) handleLogoSVG(w http.ResponseWriter, r *http.Request) {
+	data, err := staticFS.ReadFile("static/logo.svg")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(data)
+}
+
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -171,6 +196,8 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	locs, _ := s.store.ListLocations()
 	vms, _ := s.store.ListVoicemailBoxes()
 	trunks, _ := s.store.ListTrunks()
+	dids, _ := s.store.ListDIDs()
+	prompts, _ := s.store.ListAudioPrompts()
 	inRoutes, _ := s.store.ListInboundRoutes()
 	outRoutes, _ := s.store.ListOutboundRoutes()
 	countryRules, _ := s.store.ListCountryRules()
@@ -200,13 +227,17 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	var myCalls []store.CDR
 	var myVoicemails []store.VoicemailMessage
+	var myDIDs []store.DID
+	var myVMBox *store.VoicemailBox
 	var myVMPIN string
 	if curUser != nil {
 		myCalls, _ = s.store.ListCDRsForExtension(curUser.Number, 50)
+		myDIDs, _ = s.store.ListDIDsForExtension(curUser.Number)
 		phoneBook, _ = s.store.ListPhoneBookForUser(curUser.Number)
 		if curUser.VoicemailBoxID != nil {
 			myVoicemails, _ = s.store.ListVoicemailMessages(*curUser.VoicemailBoxID)
 			if vb, err := s.store.GetVoicemailBox(*curUser.VoicemailBoxID); err == nil {
+				myVMBox = vb
 				myVMPIN = vb.PIN
 			}
 		}
@@ -218,7 +249,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"CurrentRole":  string(curRole),
 		"DefaultTab":   defaultTab,
 		"MyCalls":      myCalls,
+		"MyDIDs":       myDIDs,
 		"MyVoicemails": myVoicemails,
+		"MyVMBox":      myVMBox,
 		"MyVMPIN":      myVMPIN,
 		"AllRoles":    security.AllRoles(),
 		"Can": map[string]bool{
@@ -236,6 +269,8 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"NextSiteCode":      nextSiteCode,
 		"VoicemailBoxes":    vms,
 		"Trunks":            trunks,
+		"DIDs":              dids,
+		"AudioPrompts":      prompts,
 		"InboundRoutes":     inRoutes,
 		"OutboundRoutes":    outRoutes,
 		"CountryRules":      countryRules,
@@ -255,7 +290,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"AuditLogs":         auditLogs,
 		"EventLogs":         eventLogs,
 		"Recordings":        recordings,
-		"S3Enabled":         s.cfg.S3Bucket != "" && s.cfg.S3Endpoint != "",
+		"S3Enabled":         s.isS3Configured(),
 		"Config":            s.cfg,
 		"ConfigPath":        s.cfgPath,
 		"CodecsCSV":         strings.Join(s.cfg.Codecs, ","),
@@ -296,21 +331,32 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.ParseInt(r.FormValue("voicemail_box_id"), 10, 64); err == nil && v > 0 {
 		vmID = &v
 	}
+	recMode := r.FormValue("record_calls_mode")
+	if recMode == "" {
+		if r.FormValue("record_calls") == "on" || r.FormValue("record_calls") == "1" {
+			recMode = "all"
+		} else {
+			recMode = "off"
+		}
+	}
 	_, err := s.store.CreateExtension(store.Extension{
-		Number:         r.FormValue("number"),
-		FirstName:      r.FormValue("first_name"),
-		LastName:       r.FormValue("last_name"),
-		Email:          r.FormValue("email"),
-		MobileNumber:   r.FormValue("mobile_number"),
-		AssignedDID:    r.FormValue("assigned_did"),
-		OutboundCID:    r.FormValue("outbound_cid"),
-		Role:           r.FormValue("role"),
-		SIPSecret:      r.FormValue("sip_secret"),
-		CallerID:       r.FormValue("caller_id"),
-		LocationID:     locID,
-		VoicemailBoxID: vmID,
-		MaxContacts:    5,
-		Enabled:        true,
+		Number:           r.FormValue("number"),
+		FirstName:        r.FormValue("first_name"),
+		LastName:         r.FormValue("last_name"),
+		Email:            r.FormValue("email"),
+		MobileNumber:     r.FormValue("mobile_number"),
+		AssignedDID:      r.FormValue("assigned_did"),
+		OutboundCID:      r.FormValue("outbound_cid"),
+		Role:             r.FormValue("role"),
+		SIPSecret:        r.FormValue("sip_secret"),
+		CallerID:         r.FormValue("caller_id"),
+		LocationID:       locID,
+		VoicemailBoxID:   vmID,
+		MaxContacts:      5,
+		VoicemailEnabled: true,
+		RecordCallsMode:  recMode,
+		RecordCalls:      recMode != "off",
+		Enabled:          true,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -333,22 +379,69 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.ParseInt(r.FormValue("voicemail_box_id"), 10, 64); err == nil && v > 0 {
 		vmID = &v
 	}
+	recMode := r.FormValue("record_calls_mode")
+	if recMode == "" {
+		if r.FormValue("record_calls") == "on" || r.FormValue("record_calls") == "1" {
+			recMode = "all"
+		} else {
+			recMode = "off"
+		}
+	}
+	assignedDIDs := r.FormValue("assigned_dids")
+	assignedDID := r.FormValue("assigned_did")
+	if assignedDIDs != "" {
+		parts := strings.Split(assignedDIDs, ",")
+		if len(parts) > 0 && strings.TrimSpace(parts[0]) != "" {
+			assignedDID = strings.TrimSpace(parts[0])
+		}
+	}
 	if err := s.store.UpdateExtension(store.Extension{
-		ID:             id,
-		FirstName:      r.FormValue("first_name"),
-		LastName:       r.FormValue("last_name"),
-		Email:          r.FormValue("email"),
-		MobileNumber:   r.FormValue("mobile_number"),
-		AssignedDID:    r.FormValue("assigned_did"),
-		OutboundCID:    r.FormValue("outbound_cid"),
-		Role:           r.FormValue("role"),
-		SIPSecret:      r.FormValue("sip_secret"),
-		CallerID:       r.FormValue("caller_id"),
-		LocationID:     locID,
-		VoicemailBoxID: vmID,
+		ID:               id,
+		FirstName:        r.FormValue("first_name"),
+		LastName:         r.FormValue("last_name"),
+		Email:            r.FormValue("email"),
+		MobileNumber:     r.FormValue("mobile_number"),
+		AssignedDID:      assignedDID,
+		OutboundCID:      r.FormValue("outbound_cid"),
+		Role:             r.FormValue("role"),
+		SIPSecret:        r.FormValue("sip_secret"),
+		CallerID:         r.FormValue("caller_id"),
+		LocationID:       locID,
+		VoicemailBoxID:   vmID,
+		ForwardingJSON:   r.FormValue("forwarding_json"),
+		ScheduleJSON:     r.FormValue("schedule_json"),
+		VoicemailEnabled: isFormChecked(r, "voicemail_enabled"),
+		RecordCallsMode:  recMode,
+		RecordCalls:      recMode != "off",
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if r.Form.Has("assigned_dids") {
+		_ = s.store.SetExtensionDIDs(id, assignedDIDs)
+	}
+	// Update linked Voicemail Box settings if provided.
+	if extNum := strings.TrimSpace(r.FormValue("ext_number")); extNum != "" {
+		if extRec, eErr := s.store.GetExtensionByNumber(extNum); eErr == nil && extRec.VoicemailBoxID != nil {
+			if box, bErr := s.store.GetVoicemailBox(*extRec.VoicemailBoxID); bErr == nil {
+				pin := strings.TrimSpace(r.FormValue("vm_pin"))
+				if len(pin) >= 4 && len(pin) <= 8 {
+					box.PIN = pin
+				}
+				if em := r.FormValue("vm_email_mode"); em != "" {
+					box.EmailMode = em
+				}
+				if gm := r.FormValue("vm_greeting_mode"); gm != "" {
+					box.GreetingMode = gm
+				}
+				box.GreetingPromptID = parseOptInt64(r.FormValue("vm_greeting_prompt_id"))
+				box.TTSText = r.FormValue("vm_tts_text")
+				if extRec.Email != "" {
+					box.EmailTo = extRec.Email
+				}
+				_ = s.store.UpdateVoicemailBox(*box)
+			}
+		}
 	}
 	s.store.InsertAuditLog("admin", "update_extension", strconv.FormatInt(id, 10), "")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -464,6 +557,7 @@ func (s *Server) handleCreateInboundRoute(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.store.SyncDIDFromInboundRoute(r.FormValue("did_pattern"), r.FormValue("name"), "extension", r.FormValue("destination_id"), trunkID)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -533,6 +627,63 @@ func (s *Server) handleDeleteOutboundRoute(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (s *Server) handleCreateDID(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		tType := r.FormValue("target_type")
+		tID := strings.TrimSpace(r.FormValue("target_id"))
+		assigned := ""
+		if tType == "extension" && tID != "" {
+			assigned = tID
+		}
+		if _, err := s.store.CreateDID(store.DID{
+			Number:     r.FormValue("number"),
+			Label:      r.FormValue("label"),
+			TrunkID:    parseOptInt64(r.FormValue("trunk_id")),
+			AssignedTo: assigned,
+			TargetType: tType,
+			TargetID:   tID,
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateDID(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		tType := r.FormValue("target_type")
+		tID := strings.TrimSpace(r.FormValue("target_id"))
+		assigned := ""
+		if tType == "extension" && tID != "" {
+			assigned = tID
+		}
+		if err := s.store.UpdateDID(store.DID{
+			ID:         id,
+			Number:     r.FormValue("number"),
+			Label:      r.FormValue("label"),
+			TrunkID:    parseOptInt64(r.FormValue("trunk_id")),
+			AssignedTo: assigned,
+			TargetType: tType,
+			TargetID:   tID,
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteDID(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+			_ = s.store.DeleteDID(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 func (s *Server) handleCreateVoicemail(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -542,6 +693,7 @@ func (s *Server) handleCreateVoicemail(w http.ResponseWriter, r *http.Request) {
 		Name:    r.FormValue("name"),
 		PIN:     r.FormValue("pin"),
 		EmailTo: r.FormValue("email_to"),
+		TTSText: r.FormValue("tts_text"),
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -824,7 +976,6 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfg.ACMEDomain = strings.TrimSpace(r.FormValue("acme_domain"))
 	s.cfg.ACMEEmail = strings.TrimSpace(r.FormValue("acme_email"))
-	s.cfg.RecordCalls = r.FormValue("record_calls") == "on"
 	s.cfg.S3Endpoint = strings.TrimSpace(r.FormValue("s3_endpoint"))
 	s.cfg.S3Bucket = strings.TrimSpace(r.FormValue("s3_bucket"))
 	s.cfg.S3Region = strings.TrimSpace(r.FormValue("s3_region"))
@@ -832,6 +983,8 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if sec := strings.TrimSpace(r.FormValue("s3_secret_key")); sec != "" {
 		s.cfg.S3SecretKey = sec
 	}
+	s3Ready := s.cfg.S3Endpoint != "" && s.cfg.S3Bucket != "" && s.cfg.S3AccessKey != "" && s.cfg.S3SecretKey != ""
+	s.cfg.RecordCalls = r.FormValue("record_calls") == "on" && s3Ready
 	s.cfg.SMTPHost = strings.TrimSpace(r.FormValue("smtp_host"))
 	if p, err := strconv.Atoi(r.FormValue("smtp_port")); err == nil && p > 0 {
 		s.cfg.SMTPPort = p
@@ -857,9 +1010,19 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (s *Server) isS3Configured() bool {
+	return s.s3 != nil && s.s3.Enabled()
+}
+
 func (s *Server) handleToggleRecording(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
-		s.cfg.RecordCalls = r.FormValue("record_calls") == "on"
+		want := r.FormValue("record_calls") == "on"
+		if want && !s.isS3Configured() {
+			s.cfg.RecordCalls = false
+			http.Error(w, "S3 storage must be configured in Settings before enabling call recording", http.StatusBadRequest)
+			return
+		}
+		s.cfg.RecordCalls = want
 		_ = config.Save(s.cfgPath, s.cfg)
 		s.store.InsertAuditLog("admin", "toggle_recording", strconv.FormatBool(s.cfg.RecordCalls), "")
 	}
@@ -869,6 +1032,22 @@ func (s *Server) handleToggleRecording(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAPIWallboard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.sip.Wallboard())
+}
+
+func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 50
+	}
+	category := r.URL.Query().Get("category")
+	q := r.URL.Query().Get("q")
+	events, err := s.store.ListEventLogsFiltered(limit, category, q)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(events)
 }
 
 func (s *Server) handleAPISetAgentState(w http.ResponseWriter, r *http.Request) {
@@ -883,6 +1062,38 @@ func (s *Server) handleAPISetAgentState(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusOK)
 }
 
+func (s *Server) serveAudioFromS3OrLocal(w http.ResponseWriter, r *http.Request, s3Key, filePath, downloadName string) bool {
+	if s3Key != "" && s.isS3Configured() {
+		body, ct, cl, gErr := s.s3.GetObject(r.Context(), s3Key)
+		if gErr != nil {
+			http.Error(w, "failed to load audio from S3: "+gErr.Error(), http.StatusBadGateway)
+			return true
+		}
+		defer body.Close()
+		if ct == "" {
+			ct = "audio/wav"
+		}
+		w.Header().Set("Content-Type", ct)
+		if cl > 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(cl, 10))
+		}
+		if r.URL.Query().Get("download") == "1" {
+			w.Header().Set("Content-Disposition", `attachment; filename="`+downloadName+`"`)
+		}
+		_, _ = io.Copy(w, body)
+		return true
+	}
+	if filePath != "" {
+		w.Header().Set("Content-Type", "audio/wav")
+		if r.URL.Query().Get("download") == "1" {
+			w.Header().Set("Content-Disposition", `attachment; filename="`+downloadName+`"`)
+		}
+		http.ServeFile(w, r, filePath)
+		return true
+	}
+	return false
+}
+
 func (s *Server) handleRecordingAudio(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 	recs, err := s.store.ListCallRecordings(100)
@@ -891,9 +1102,7 @@ func (s *Server) handleRecordingAudio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, rec := range recs {
-		if rec.ID == id && rec.FilePath != "" {
-			w.Header().Set("Content-Type", "audio/wav")
-			http.ServeFile(w, r, rec.FilePath)
+		if rec.ID == id && s.serveAudioFromS3OrLocal(w, r, rec.S3Key, rec.FilePath, "recording-"+strconv.FormatInt(rec.ID, 10)+".wav") {
 			return
 		}
 	}
@@ -983,16 +1192,50 @@ func (s *Server) handleAPISetMySettings(w http.ResponseWriter, r *http.Request) 
 	if presence == "" {
 		presence = ext.PresenceStatus
 	}
-	if err := s.store.UpdatePersonalSettings(
-		ext.Number,
-		r.FormValue("mobile_number"),
-		presence,
-		r.FormValue("forward_no_answer"),
-		r.FormValue("forward_busy"),
-		r.FormValue("vm_pin"),
-	); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	if r.Form.Has("first_name") {
+		if err := s.store.UpdateMySettings(
+			ext.Number,
+			r.FormValue("first_name"),
+			r.FormValue("last_name"),
+			r.FormValue("email"),
+			r.FormValue("mobile_number"),
+			r.FormValue("outbound_cid"),
+			presence,
+			r.FormValue("forwarding_json"),
+			r.FormValue("schedule_json"),
+		); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if ext.VoicemailBoxID != nil {
+			if box, bErr := s.store.GetVoicemailBox(*ext.VoicemailBoxID); bErr == nil {
+				pin := strings.TrimSpace(r.FormValue("vm_pin"))
+				if len(pin) >= 4 && len(pin) <= 8 {
+					box.PIN = pin
+				}
+				if em := r.FormValue("vm_email_mode"); em != "" {
+					box.EmailMode = em
+				}
+				if gm := r.FormValue("vm_greeting_mode"); gm != "" {
+					box.GreetingMode = gm
+				}
+				box.GreetingPromptID = parseOptInt64(r.FormValue("vm_greeting_prompt_id"))
+				box.TTSText = r.FormValue("vm_tts_text")
+				_ = s.store.UpdateVoicemailBox(*box)
+			}
+		}
+	} else {
+		if err := s.store.UpdatePersonalSettings(
+			ext.Number,
+			r.FormValue("mobile_number"),
+			presence,
+			r.FormValue("forward_no_answer"),
+			r.FormValue("forward_busy"),
+			r.FormValue("vm_pin"),
+		); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1010,9 +1253,7 @@ func (s *Server) handleVoicemailAudio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, m := range msgs {
-		if m.ID == id && m.FilePath != "" {
-			w.Header().Set("Content-Type", "audio/wav")
-			http.ServeFile(w, r, m.FilePath)
+		if m.ID == id && s.serveAudioFromS3OrLocal(w, r, m.S3Key, m.FilePath, "voicemail-"+strconv.FormatInt(m.ID, 10)+".wav") {
 			return
 		}
 	}
@@ -1072,6 +1313,36 @@ func (s *Server) handleDeleteCountryRule(w http.ResponseWriter, r *http.Request)
 			_ = s.store.DeleteCountryRule(id)
 		}
 	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleBulkCountryRules(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var payload []struct {
+		Code string `json:"code"`
+		Name string `json:"name"`
+	}
+	raw := r.FormValue("allowed_json")
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &payload)
+	}
+	rules := make([]store.CountryRuleRecord, 0, len(payload))
+	for _, p := range payload {
+		rules = append(rules, store.CountryRuleRecord{
+			CountryCode: p.Code,
+			Action:      "allow",
+			Description: p.Name,
+			Enabled:     true,
+		})
+	}
+	if err := s.store.ReplaceAllowedCountryRules(rules); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.store.InsertAuditLog("admin", "update_country_rules", strconv.Itoa(len(rules))+" allowed", "")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -1154,6 +1425,13 @@ func parseIVROptionsFromForm(r *http.Request) string {
 	return string(b)
 }
 
+func parseOptInt64(s string) *int64 {
+	if v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil && v > 0 {
+		return &v
+	}
+	return nil
+}
+
 func (s *Server) handleUpdateVoicemail(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
@@ -1162,6 +1440,7 @@ func (s *Server) handleUpdateVoicemail(w http.ResponseWriter, r *http.Request) {
 			Name:    r.FormValue("name"),
 			PIN:     r.FormValue("pin"),
 			EmailTo: r.FormValue("email_to"),
+			TTSText: r.FormValue("tts_text"),
 		})
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -1170,14 +1449,24 @@ func (s *Server) handleUpdateVoicemail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
-		_ = s.store.UpdateLocation(store.Location{
+		if err := s.store.UpdateLocation(store.Location{
 			ID:              id,
 			Name:            r.FormValue("name"),
 			SiteCode:        r.FormValue("site_code"),
 			Timezone:        r.FormValue("timezone"),
 			DefaultCallerID: r.FormValue("default_caller_id"),
 			EmergencyCID:    r.FormValue("emergency_cid"),
-		})
+			AssignedDIDs:    r.FormValue("assigned_dids"),
+			ScheduleJSON:    r.FormValue("schedule_json"),
+			HolidaysJSON:    r.FormValue("holidays_json"),
+			RoutingJSON:     r.FormValue("routing_json"),
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("location", strconv.FormatInt(id, 10), r.FormValue("assigned_dids"))
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1185,7 +1474,7 @@ func (s *Server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateRingGroup(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		timeout, _ := strconv.Atoi(r.FormValue("ring_timeout_sec"))
-		_, _ = s.store.CreateRingGroup(store.RingGroup{
+		if _, err := s.store.CreateRingGroup(store.RingGroup{
 			Number:         r.FormValue("number"),
 			Name:           r.FormValue("name"),
 			Strategy:       r.FormValue("strategy"),
@@ -1193,7 +1482,11 @@ func (s *Server) handleCreateRingGroup(w http.ResponseWriter, r *http.Request) {
 			RingTimeoutSec: timeout,
 			OverflowType:   "voicemail",
 			OverflowID:     r.FormValue("overflow_id"),
-		})
+			PromptID:       parseOptInt64(r.FormValue("prompt_id")),
+			TTSText:        r.FormValue("tts_text"),
+		}); err == nil && r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("ring_group", r.FormValue("number"), r.FormValue("assigned_dids"))
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1202,7 +1495,7 @@ func (s *Server) handleUpdateRingGroup(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
 		timeout, _ := strconv.Atoi(r.FormValue("ring_timeout_sec"))
-		_ = s.store.UpdateRingGroup(store.RingGroup{
+		if err := s.store.UpdateRingGroup(store.RingGroup{
 			ID:             id,
 			Number:         r.FormValue("number"),
 			Name:           r.FormValue("name"),
@@ -1211,7 +1504,11 @@ func (s *Server) handleUpdateRingGroup(w http.ResponseWriter, r *http.Request) {
 			RingTimeoutSec: timeout,
 			OverflowType:   "voicemail",
 			OverflowID:     r.FormValue("overflow_id"),
-		})
+			PromptID:       parseOptInt64(r.FormValue("prompt_id")),
+			TTSText:        r.FormValue("tts_text"),
+		}); err == nil && r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("ring_group", r.FormValue("number"), r.FormValue("assigned_dids"))
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1219,14 +1516,18 @@ func (s *Server) handleUpdateRingGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateIVR(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		timeout, _ := strconv.Atoi(r.FormValue("timeout_sec"))
-		_, _ = s.store.CreateIVR(store.IVR{
+		if _, err := s.store.CreateIVR(store.IVR{
 			Number:          r.FormValue("number"),
 			Name:            r.FormValue("name"),
+			PromptID:        parseOptInt64(r.FormValue("prompt_id")),
+			TTSText:         r.FormValue("tts_text"),
 			TimeoutSec:      timeout,
 			OptionsJSON:     parseIVROptionsFromForm(r),
 			TimeoutDestType: "voicemail",
 			TimeoutDestID:   r.FormValue("timeout_dest_id"),
-		})
+		}); err == nil && r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("ivr", r.FormValue("number"), r.FormValue("assigned_dids"))
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1235,15 +1536,19 @@ func (s *Server) handleUpdateIVR(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
 		timeout, _ := strconv.Atoi(r.FormValue("timeout_sec"))
-		_ = s.store.UpdateIVR(store.IVR{
+		if err := s.store.UpdateIVR(store.IVR{
 			ID:              id,
 			Number:          r.FormValue("number"),
 			Name:            r.FormValue("name"),
+			PromptID:        parseOptInt64(r.FormValue("prompt_id")),
+			TTSText:         r.FormValue("tts_text"),
 			TimeoutSec:      timeout,
 			OptionsJSON:     parseIVROptionsFromForm(r),
 			TimeoutDestType: "voicemail",
 			TimeoutDestID:   r.FormValue("timeout_dest_id"),
-		})
+		}); err == nil && r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("ivr", r.FormValue("number"), r.FormValue("assigned_dids"))
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1251,15 +1556,20 @@ func (s *Server) handleUpdateIVR(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateCallQueue(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		maxWait, _ := strconv.Atoi(r.FormValue("max_wait_sec"))
-		_, _ = s.store.CreateCallQueue(store.CallQueue{
+		if _, err := s.store.CreateCallQueue(store.CallQueue{
 			Number:       r.FormValue("number"),
 			Name:         r.FormValue("name"),
 			Strategy:     r.FormValue("strategy"),
+			MOHPromptID:  parseOptInt64(r.FormValue("moh_prompt_id")),
+			TTSText:      r.FormValue("tts_text"),
 			Agents:       r.FormValue("agents"),
 			MaxWaitSec:   maxWait,
 			OverflowType: "voicemail",
 			OverflowID:   r.FormValue("overflow_id"),
-		})
+			RecordCalls:  r.FormValue("record_calls") == "on" || r.FormValue("record_calls") == "1",
+		}); err == nil && r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("queue", r.FormValue("number"), r.FormValue("assigned_dids"))
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1268,16 +1578,21 @@ func (s *Server) handleUpdateCallQueue(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
 		maxWait, _ := strconv.Atoi(r.FormValue("max_wait_sec"))
-		_ = s.store.UpdateCallQueue(store.CallQueue{
+		if err := s.store.UpdateCallQueue(store.CallQueue{
 			ID:           id,
 			Number:       r.FormValue("number"),
 			Name:         r.FormValue("name"),
 			Strategy:     r.FormValue("strategy"),
+			MOHPromptID:  parseOptInt64(r.FormValue("moh_prompt_id")),
+			TTSText:      r.FormValue("tts_text"),
 			Agents:       r.FormValue("agents"),
 			MaxWaitSec:   maxWait,
 			OverflowType: "voicemail",
 			OverflowID:   r.FormValue("overflow_id"),
-		})
+			RecordCalls:  r.FormValue("record_calls") == "on" || r.FormValue("record_calls") == "1",
+		}); err == nil && r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("queue", r.FormValue("number"), r.FormValue("assigned_dids"))
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1287,6 +1602,9 @@ func (s *Server) handleCreateConferenceRoom(w http.ResponseWriter, r *http.Reque
 		if _, err := s.store.CreateConferenceRoom(r.FormValue("number"), r.FormValue("name")); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		if r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("conference", r.FormValue("number"), r.FormValue("assigned_dids"))
 		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -1298,6 +1616,9 @@ func (s *Server) handleUpdateConferenceRoom(w http.ResponseWriter, r *http.Reque
 		if err := s.store.UpdateConferenceRoom(id, r.FormValue("number"), r.FormValue("name")); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		if r.Form.Has("assigned_dids") {
+			_ = s.store.SetTargetDIDs("conference", r.FormValue("number"), r.FormValue("assigned_dids"))
 		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)

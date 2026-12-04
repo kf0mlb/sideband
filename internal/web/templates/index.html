@@ -101,7 +101,8 @@
 <body x-data="{
   tab: sessionStorage.getItem('sb_tab') || '{{.DefaultTab}}',
   adminTab: sessionStorage.getItem('sb_adminTab') || '{{if .Can.ViewReports}}dashboard{{else if .Can.ManageUsers}}extensions{{else if .Can.ManageRouting}}routing{{else}}settings{{end}}',
-  mySettingsTab: sessionStorage.getItem('sb_mySettingsTab') || 'general',
+  mySettingsTab: (sessionStorage.getItem('sb_mySettingsTab') === 'forwarding' ? 'status' : (sessionStorage.getItem('sb_mySettingsTab') || 'general')),
+  myStatusTab: 'available',
   callTab: sessionStorage.getItem('sb_callTab') || '{{if .Can.ManageTrunks}}trunks{{else}}ring_groups{{end}}',
   reportsTab: sessionStorage.getItem('sb_reportsTab') || 'stats',
   settingsTab: sessionStorage.getItem('sb_settingsTab') || 'network',
@@ -173,13 +174,231 @@
   editQueue: {},
   editConf: {},
   editLoc: {},
+  locModalTab: 'general',
+  locSchedTab: 'office',
+  filtersTab: 'blacklist',
+  dashEvents: [],
+  repEvents: [],
+  repEventCat: '',
+  repEventQ: '',
+  async refreshDashEvents() {
+    try {
+      const r = await fetch('/api/events?limit=50');
+      if (r.ok) this.dashEvents = (await r.json()) || [];
+    } catch {}
+  },
+  async refreshReportEvents() {
+    try {
+      const p = new URLSearchParams({ limit: '200', category: this.repEventCat, q: this.repEventQ });
+      const r = await fetch('/api/events?' + p.toString());
+      if (r.ok) this.repEvents = (await r.json()) || [];
+    } catch {}
+  },
+  countrySearch: '',
+  openRegion: 'North America',
+  allowedCodes: new Set([{{range .CountryRules}}{{if and .Enabled (eq .Action "allow")}}'{{.CountryCode}}',{{end}}{{end}}]),
+  countryRegions: [
+    { name: 'North America', countries: [
+      { code: '1', name: 'United States & Canada (+1)' },
+      { code: '1242', name: 'Bahamas (+1242)' }, { code: '1246', name: 'Barbados (+1246)' },
+      { code: '1441', name: 'Bermuda (+1441)' }, { code: '1345', name: 'Cayman Islands (+1345)' },
+      { code: '1809', name: 'Dominican Republic (+1809)' }, { code: '1876', name: 'Jamaica (+1876)' },
+      { code: '52', name: 'Mexico (+52)' }, { code: '1787', name: 'Puerto Rico (+1787)' },
+      { code: '1868', name: 'Trinidad & Tobago (+1868)' }, { code: '1340', name: 'US Virgin Islands (+1340)' }
+    ]},
+    { name: 'South America', countries: [
+      { code: '54', name: 'Argentina (+54)' }, { code: '501', name: 'Belize (+501)' },
+      { code: '591', name: 'Bolivia (+591)' }, { code: '55', name: 'Brazil (+55)' },
+      { code: '56', name: 'Chile (+56)' }, { code: '57', name: 'Colombia (+57)' },
+      { code: '506', name: 'Costa Rica (+506)' }, { code: '593', name: 'Ecuador (+593)' },
+      { code: '503', name: 'El Salvador (+503)' }, { code: '502', name: 'Guatemala (+502)' },
+      { code: '592', name: 'Guyana (+592)' }, { code: '504', name: 'Honduras (+504)' },
+      { code: '505', name: 'Nicaragua (+505)' }, { code: '507', name: 'Panama (+507)' },
+      { code: '595', name: 'Paraguay (+595)' }, { code: '51', name: 'Peru (+51)' },
+      { code: '597', name: 'Suriname (+597)' }, { code: '598', name: 'Uruguay (+598)' },
+      { code: '58', name: 'Venezuela (+58)' }
+    ]},
+    { name: 'Europe', countries: [
+      { code: '43', name: 'Austria (+43)' }, { code: '32', name: 'Belgium (+32)' },
+      { code: '359', name: 'Bulgaria (+359)' }, { code: '385', name: 'Croatia (+385)' },
+      { code: '420', name: 'Czechia (+420)' }, { code: '45', name: 'Denmark (+45)' },
+      { code: '372', name: 'Estonia (+372)' }, { code: '358', name: 'Finland (+358)' },
+      { code: '33', name: 'France (+33)' }, { code: '49', name: 'Germany (+49)' },
+      { code: '30', name: 'Greece (+30)' }, { code: '36', name: 'Hungary (+36)' },
+      { code: '354', name: 'Iceland (+354)' }, { code: '353', name: 'Ireland (+353)' },
+      { code: '39', name: 'Italy (+39)' }, { code: '371', name: 'Latvia (+371)' },
+      { code: '370', name: 'Lithuania (+370)' }, { code: '352', name: 'Luxembourg (+352)' },
+      { code: '31', name: 'Netherlands (+31)' }, { code: '47', name: 'Norway (+47)' },
+      { code: '48', name: 'Poland (+48)' }, { code: '351', name: 'Portugal (+351)' },
+      { code: '40', name: 'Romania (+40)' }, { code: '421', name: 'Slovakia (+421)' },
+      { code: '386', name: 'Slovenia (+386)' }, { code: '34', name: 'Spain (+34)' },
+      { code: '46', name: 'Sweden (+46)' }, { code: '41', name: 'Switzerland (+41)' },
+      { code: '380', name: 'Ukraine (+380)' }, { code: '44', name: 'United Kingdom (+44)' }
+    ]},
+    { name: 'Middle East', countries: [
+      { code: '973', name: 'Bahrain (+973)' }, { code: '972', name: 'Israel (+972)' },
+      { code: '962', name: 'Jordan (+962)' }, { code: '965', name: 'Kuwait (+965)' },
+      { code: '961', name: 'Lebanon (+961)' }, { code: '968', name: 'Oman (+968)' },
+      { code: '974', name: 'Qatar (+974)' }, { code: '966', name: 'Saudi Arabia (+966)' },
+      { code: '90', name: 'Turkey (+90)' }, { code: '971', name: 'United Arab Emirates (+971)' }
+    ]},
+    { name: 'Asia', countries: [
+      { code: '880', name: 'Bangladesh (+880)' }, { code: '86', name: 'China (+86)' },
+      { code: '852', name: 'Hong Kong (+852)' }, { code: '91', name: 'India (+91)' },
+      { code: '62', name: 'Indonesia (+62)' }, { code: '81', name: 'Japan (+81)' },
+      { code: '60', name: 'Malaysia (+60)' }, { code: '92', name: 'Pakistan (+92)' },
+      { code: '63', name: 'Philippines (+63)' }, { code: '65', name: 'Singapore (+65)' },
+      { code: '82', name: 'South Korea (+82)' }, { code: '94', name: 'Sri Lanka (+94)' },
+      { code: '886', name: 'Taiwan (+886)' }, { code: '66', name: 'Thailand (+66)' },
+      { code: '84', name: 'Vietnam (+84)' }
+    ]},
+    { name: 'Africa', countries: [
+      { code: '213', name: 'Algeria (+213)' }, { code: '20', name: 'Egypt (+20)' },
+      { code: '251', name: 'Ethiopia (+251)' }, { code: '233', name: 'Ghana (+233)' },
+      { code: '254', name: 'Kenya (+254)' }, { code: '212', name: 'Morocco (+212)' },
+      { code: '234', name: 'Nigeria (+234)' }, { code: '27', name: 'South Africa (+27)' },
+      { code: '255', name: 'Tanzania (+255)' }, { code: '256', name: 'Uganda (+256)' }
+    ]},
+    { name: 'Australia & Oceania', countries: [
+      { code: '61', name: 'Australia (+61)' }, { code: '679', name: 'Fiji (+679)' },
+      { code: '64', name: 'New Zealand (+64)' }, { code: '675', name: 'Papua New Guinea (+675)' }
+    ]},
+    { name: 'International Networks', countries: [
+      { code: '8818', name: 'Globalstar (+8818)' }, { code: '870', name: 'Inmarsat (+870)' },
+      { code: '881', name: 'Iridium (+881)' }, { code: '882', name: 'International Networks (+882)' },
+      { code: '883', name: 'International Networks (+883)' }
+    ]}
+  ],
+  isCodeAllowed(c) { return this.allowedCodes.has(c); },
+  toggleCode(c) { if (this.allowedCodes.has(c)) this.allowedCodes.delete(c); else this.allowedCodes.add(c); this.allowedCodes = new Set(this.allowedCodes); },
+  isRegionAllAllowed(reg) { return reg.countries.every(c => this.allowedCodes.has(c.code)); },
+  toggleRegion(reg) {
+    const all = this.isRegionAllAllowed(reg);
+    reg.countries.forEach(c => { if (all) this.allowedCodes.delete(c.code); else this.allowedCodes.add(c.code); });
+    this.allowedCodes = new Set(this.allowedCodes);
+  },
+  allowedPayloadJSON() {
+    const out = [];
+    this.countryRegions.forEach(r => r.countries.forEach(c => { if (this.allowedCodes.has(c.code)) out.push({ code: c.code, name: c.name }); }));
+    return JSON.stringify(out);
+  },
+  openEditLoc(raw) {
+    const defDest = { dest_type: '', dest_id: '', play_announcement: false, prompt_id: '', tts_text: '' };
+    let parsedRouting = {};
+    try { parsedRouting = JSON.parse(raw.routing_json || '{}'); } catch {}
+    const routing = {
+      open: { ...defDest, ...(parsedRouting.open || {}) },
+      closed: { ...defDest, ...(parsedRouting.closed || {}) },
+      break: { ...defDest, ...(parsedRouting.break || {}) },
+      holiday: { ...defDest, ...(parsedRouting.holiday || {}) }
+    };
+    const { sched } = this.parseFwdAndSched('', raw.schedule_json || '');
+    let holidays = [];
+    try { holidays = JSON.parse(raw.holidays_json || '[]'); } catch {}
+    if (!Array.isArray(holidays)) holidays = [];
+    const dids = (raw.assigned_dids || '').split(',').map(s => s.trim()).filter(Boolean);
+    this.editLoc = { ...raw, dids, routing, sched, holidays, newHolType: 'yearly_date', newHolDate: '', newHolMonth: 12, newHolDay: 25, newHolNth: 4, newHolWeekday: 4, newHolName: '' };
+    this.locModalTab = 'general';
+    this.modal = 'edit-loc';
+  },
   editVM: {},
   editTrunk: {},
+  editDID: {},
   editOutbound: {},
+  extModalTab: 'general',
+  extStatusTab: 'available',
   teamMenuExt: null,
   teamProfile: {},
   allInboundDIDs: [{{range .InboundRoutes}}{ id:'{{.ID}}', name:'{{.Name}}', did:'{{.DIDPattern}}', trunk_id:'{{if .TrunkID}}{{.TrunkID}}{{end}}', dest:'{{.DestinationID}}' },{{end}}],
+  allDIDs: [{{range .DIDs}}{ number: '{{.Number}}', label: {{printf "%q" .Label}}, assigned_to: '{{.AssignedTo}}', target_type: '{{.TargetType}}', target_id: '{{.TargetID}}' },{{end}}],
+  didsForTarget(t, num) {
+    return this.allDIDs.filter(d => d.target_type === t && d.target_id === String(num)).map(d => d.number);
+  },
+  allVMBoxes: { {{range .VoicemailBoxes}}'{{.ID}}': { pin: '{{.PIN}}', email_mode: '{{if .EmailMode}}{{.EmailMode}}{{else}}attach_delete{{end}}', greeting_mode: '{{if .GreetingMode}}{{.GreetingMode}}{{else}}tts{{end}}', greeting_prompt_id: '{{if .GreetingPromptID}}{{.GreetingPromptID}}{{end}}', tts_text: {{printf "%q" .TTSText}} },{{end}} },
   allExts: [{{range .Extensions}}{ number: '{{.Number}}', name: '{{.FirstName}} {{.LastName}}' },{{end}}],
+  allRingGroups: [{{range .RingGroups}}{ number: '{{.Number}}', name: {{printf "%q" .Name}} },{{end}}],
+  allIVRs: [{{range .IVRs}}{ number: '{{.Number}}', name: {{printf "%q" .Name}} },{{end}}],
+  allQueues: [{{range .CallQueues}}{ number: '{{.Number}}', name: {{printf "%q" .Name}} },{{end}}],
+  allConfs: [{{range .ConferenceRooms}}{ number: '{{.Number}}', name: {{printf "%q" .Name}} },{{end}}],
+  allVMs: [{{range .VoicemailBoxes}}{ number: '{{.ID}}', name: {{printf "%q" .Name}} },{{end}}],
+  allLocs: [{{range .Locations}}{ number: '{{.ID}}', name: {{printf "%q" .Name}} },{{end}}],
+  searchTargets(t, q) {
+    const map = { extension: this.allExts, ring_group: this.allRingGroups, ivr: this.allIVRs, queue: this.allQueues, conference: this.allConfs, voicemail: this.allVMs, location: this.allLocs };
+    const list = map[t] || [];
+    const s = (q || '').toLowerCase().trim();
+    if (!s) return list.slice(0, 8);
+    return list.filter(x => String(x.number).toLowerCase().includes(s) || (x.name || '').toLowerCase().includes(s)).slice(0, 8);
+  },
+  targetDisplay(t, id) {
+    if (!id) return '';
+    const map = { extension: this.allExts, ring_group: this.allRingGroups, ivr: this.allIVRs, queue: this.allQueues, conference: this.allConfs, voicemail: this.allVMs, location: this.allLocs };
+    const item = (map[t] || []).find(x => String(x.number) === String(id));
+    return item ? (item.number + ' — ' + item.name) : String(id);
+  },
+  parseFwdAndSched(fwdJson, schedJson) {
+    const defFwd = {
+      available: { no_answer_timeout: 20, no_answer_ext_dest: 'voicemail', no_answer_ext_target: '', no_answer_int_dest: 'same', no_answer_int_target: '', busy_ext_dest: 'voicemail', busy_ext_target: '', busy_int_dest: 'same', busy_int_target: '', ring_mobile: false, logout_queues: false, accept_ring_groups: true },
+      away: { ext_dest: 'voicemail', ext_target: '', int_dest: 'same', int_target: '', logout_queues: false, accept_ring_groups: true },
+      dnd: { ext_dest: 'voicemail', ext_target: '', int_dest: 'same', int_target: '', logout_queues: true, accept_ring_groups: false },
+      exceptions: []
+    };
+    let parsedFwd = {};
+    try { parsedFwd = JSON.parse(fwdJson || '{}'); } catch {}
+    const fwd = {
+      available: { ...defFwd.available, ...(parsedFwd.available || {}) },
+      away: { ...defFwd.away, ...(parsedFwd.away || {}) },
+      dnd: { ...defFwd.dnd, ...(parsedFwd.dnd || {}) },
+      exceptions: Array.isArray(parsedFwd.exceptions) ? parsedFwd.exceptions : []
+    };
+    const daysDef = {};
+    ['mon','tue','wed','thu','fri','sat','sun'].forEach((d, idx) => {
+      daysDef[d] = { enabled: idx < 5, open: '08:00', close: '17:00', break_open: '', break_close: '' };
+    });
+    let parsedSched = {};
+    try { parsedSched = JSON.parse(schedJson || '{}'); } catch {}
+    const sched = { mode: parsedSched.mode || 'location', days: { ...daysDef, ...(parsedSched.days || {}) } };
+    return { fwd, sched };
+  },
+  myCfg: (() => {
+    {{if .CurrentUser}}
+    return {
+      first_name: '{{.CurrentUser.FirstName}}',
+      last_name: '{{.CurrentUser.LastName}}',
+      email: '{{.CurrentUser.Email}}',
+      mobile_number: '{{.CurrentUser.MobileNumber}}',
+      outbound_cid: '{{.CurrentUser.OutboundCID}}',
+      presence_status: '{{if .CurrentUser.PresenceStatus}}{{.CurrentUser.PresenceStatus}}{{else}}available{{end}}',
+      forwarding_json: '{{.CurrentUser.ForwardingJSON}}',
+      schedule_json: '{{.CurrentUser.ScheduleJSON}}',
+      vm_pin: '{{if .MyVMBox}}{{.MyVMBox.PIN}}{{else}}{{.MyVMPIN}}{{end}}',
+      vm_email_mode: '{{if .MyVMBox}}{{if .MyVMBox.EmailMode}}{{.MyVMBox.EmailMode}}{{else}}attach_delete{{end}}{{else}}attach_delete{{end}}',
+      vm_greeting_mode: '{{if .MyVMBox}}{{if .MyVMBox.GreetingMode}}{{.MyVMBox.GreetingMode}}{{else}}tts{{end}}{{else}}tts{{end}}',
+      vm_greeting_prompt_id: '{{if .MyVMBox}}{{if .MyVMBox.GreetingPromptID}}{{.MyVMBox.GreetingPromptID}}{{end}}{{end}}',
+      vm_tts_text: '{{if .MyVMBox}}{{.MyVMBox.TTSText}}{{end}}',
+      fwd: null,
+      sched: null
+    };
+    {{else}}
+    return { fwd: null, sched: null };
+    {{end}}
+  })(),
+  initMyCfg() {
+    if (this.myCfg && !this.myCfg.fwd) {
+      const { fwd, sched } = this.parseFwdAndSched(this.myCfg.forwarding_json, this.myCfg.schedule_json);
+      this.myCfg.fwd = fwd;
+      this.myCfg.sched = sched;
+    }
+  },
+  openEditExt(raw) {
+    const { fwd, sched } = this.parseFwdAndSched(raw.forwarding_json, raw.schedule_json);
+    const assigned = this.allDIDs.filter(d => (d.assigned_to || '').split(',').map(s=>s.trim()).includes(raw.number)).map(d => d.number);
+    if (raw.did && !assigned.includes(raw.did)) assigned.push(raw.did);
+    const vm = this.allVMBoxes[String(raw.voicemail_box_id || '')] || { pin: '', email_mode: 'attach_delete', greeting_mode: 'tts', greeting_prompt_id: '', tts_text: '' };
+    this.editExt = { ...raw, voicemail_enabled: !!raw.voicemail_enabled, assigned_dids: assigned, did_q: '', fwd, sched, vm_pin: vm.pin, vm_email_mode: vm.email_mode, vm_greeting_mode: vm.greeting_mode, vm_greeting_prompt_id: vm.greeting_prompt_id, vm_tts_text: vm.tts_text };
+    this.extModalTab = 'general';
+    this.extStatusTab = 'available';
+    this.modal = 'edit-ext';
+  },
   dialNumber(target) {
     if (!target) return;
     this.softphoneOpen = true;
@@ -196,7 +415,7 @@
       if (window.refreshTeam) window.refreshTeam();
     } catch {}
   },
-  openEditIVR(id, number, name, timeoutSec, optJson) {
+  openEditIVR(id, number, name, timeoutSec, optJson, promptId, ttsText) {
     let parsed = {};
     try { parsed = JSON.parse(optJson || '{}'); } catch {}
     const opts = {};
@@ -204,7 +423,7 @@
       const k = String(i);
       opts[k] = parsed[k] ? { dest_type: parsed[k].dest_type || '', dest_id: parsed[k].dest_id || '' } : { dest_type: '', dest_id: '' };
     }
-    this.editIVR = { id, number, name, timeout_sec: timeoutSec, opts };
+    this.editIVR = { id, number, name, timeout_sec: timeoutSec, prompt_id: promptId || '', tts_text: ttsText || '', assigned_dids: this.didsForTarget('ivr', number), opts };
     this.modal = 'edit-ivr';
   }
 }" @keydown.escape.window="modal = null; userMenuOpen = false">
@@ -307,8 +526,10 @@
     <div class="page-sidebar-title" x-text="tab==='my_settings' ? 'My Settings' : 'Admin Console'"></div>
 
     <nav class="page-nav" x-show="tab==='my_settings'">
-      <button :class="{active: mySettingsTab==='general'}" @click="mySettingsTab='general'">General &amp; Profile</button>
-      <button :class="{active: mySettingsTab==='forwarding'}" @click="mySettingsTab='forwarding'">Call Forwarding</button>
+      <button :class="{active: mySettingsTab==='general'}" @click="mySettingsTab='general'">General</button>
+      <button :class="{active: mySettingsTab==='status'}" @click="mySettingsTab='status'">Status Options</button>
+      <button :class="{active: mySettingsTab==='schedule'}" @click="mySettingsTab='schedule'">Schedule</button>
+      <button :class="{active: mySettingsTab==='voicemail'}" @click="mySettingsTab='voicemail'">Voicemail</button>
       <button :class="{active: mySettingsTab==='audio'}" @click="mySettingsTab='audio'">Audio &amp; Diagnostics</button>
     </nav>
 
@@ -324,6 +545,7 @@
       <div class="page-nav-sub" x-show="adminTab==='routing'">
         {{if .Can.ManageTrunks}}
         <button :class="{active: callTab==='trunks'}" @click="callTab='trunks'">SIP Trunks ({{len .Trunks}})</button>
+        <button :class="{active: callTab==='dids'}" @click="callTab='dids'">DIDs ({{len .DIDs}})</button>
         <button :class="{active: callTab==='outbound'}" @click="callTab='outbound'">Outbound Routes ({{len .OutboundRoutes}})</button>
         {{end}}
         <button :class="{active: callTab==='ring_groups'}" @click="callTab='ring_groups'">Ring Groups ({{len .RingGroups}})</button>
@@ -331,7 +553,7 @@
         <button :class="{active: callTab==='queues'}" @click="callTab='queues'">Call Queues ({{len .CallQueues}})</button>
         <button :class="{active: callTab==='conferences'}" @click="callTab='conferences'">Conference Rooms ({{len .ConferenceRooms}})</button>
         {{if .Can.ManageTrunks}}
-        <button :class="{active: callTab==='inbound_rules'}" @click="callTab='inbound_rules'">Inbound Rules &amp; Filtering</button>
+        <button :class="{active: callTab==='filters'}" @click="callTab='filters'">Filters</button>
         {{end}}
       </div>
       {{end}}
@@ -344,9 +566,11 @@
       <button :class="{active: adminTab==='reports'}" @click="adminTab='reports'">Reports</button>
       <div class="page-nav-sub" x-show="adminTab==='reports'">
         <button :class="{active: reportsTab==='stats'}" @click="reportsTab='stats'">Call Statistics</button>
+        <button :class="{active: reportsTab==='calllogs'}" @click="reportsTab='calllogs'">Detailed Call Log ({{len .CDRs}})</button>
         <button :class="{active: reportsTab==='recordings'}" @click="reportsTab='recordings'">Call Recordings ({{len .Recordings}})</button>
         <button :class="{active: reportsTab==='wallboard'}" @click="reportsTab='wallboard'">Live Wallboard</button>
-        <button :class="{active: reportsTab==='logs'}" @click="reportsTab='logs'">Audit &amp; Event Logs</button>
+        <button :class="{active: reportsTab==='events'}" @click="reportsTab='events'; refreshReportEvents()">Event Logs</button>
+        <button :class="{active: reportsTab==='logs'}" @click="reportsTab='logs'">Audit Logs</button>
       </div>
       {{end}}
       {{if .Can.ManageSettings}}
@@ -563,38 +787,221 @@
     </section>
 
     <!-- MY SETTINGS -->
-    <section x-show="tab==='my_settings'" style="display:none">
+    <section x-show="tab==='my_settings'" x-init="initMyCfg()" style="display:none">
       {{if .CurrentUser}}
-      <div class="card" x-show="mySettingsTab==='general'" style="max-width:640px">
-        <h2>General &amp; Profile</h2>
-        <form class="form-grid" method="POST" action="/api/me/settings">
-          <input type="hidden" name="presence_status" value="{{.CurrentUser.PresenceStatus}}" />
-          <input type="hidden" name="forward_no_answer" value="{{.CurrentUser.ForwardNoAnswer}}" />
-          <input type="hidden" name="forward_busy" value="{{.CurrentUser.ForwardBusy}}" />
-          <div class="field"><label>Extension (Read-Only)</label><input value="{{.CurrentUser.Number}}" disabled /></div>
-          <div class="field"><label>Assigned DID (Read-Only)</label><input value="{{if .CurrentUser.AssignedDID}}{{.CurrentUser.AssignedDID}}{{else}}None assigned{{end}}" disabled /></div>
-          <div class="field"><label>Mobile Number</label><input name="mobile_number" value="{{.CurrentUser.MobileNumber}}" placeholder="+15551234567" /></div>
-          <div class="field"><label>Voicemail PIN</label><input name="vm_pin" value="{{.MyVMPIN}}" placeholder="e.g. 1234" /></div>
-          <div class="modal-actions"><button class="btn" type="submit">Save Profile &amp; PIN</button></div>
-        </form>
-      </div>
-      <div class="card" x-show="mySettingsTab==='forwarding'" style="max-width:640px">
-        <h2>Status &amp; Call Forwarding</h2>
-        <form class="form-grid" method="POST" action="/api/me/presence">
-          <div class="field span-2"><label>Availability Status</label>
-            <select name="presence_status">
-              <option value="available" {{if eq .CurrentUser.PresenceStatus "available"}}selected{{end}}>Available</option>
-              <option value="away" {{if eq .CurrentUser.PresenceStatus "away"}}selected{{end}}>Away</option>
-              <option value="dnd" {{if eq .CurrentUser.PresenceStatus "dnd"}}selected{{end}}>Do Not Disturb (DND)</option>
-              <option value="lunch" {{if eq .CurrentUser.PresenceStatus "lunch"}}selected{{end}}>Lunch</option>
-              <option value="business_trip" {{if eq .CurrentUser.PresenceStatus "business_trip"}}selected{{end}}>Business Trip</option>
-            </select>
+      <form method="POST" action="/api/me/settings" x-show="mySettingsTab!=='audio'">
+        <input type="hidden" name="forwarding_json" :value="JSON.stringify(myCfg.fwd || {})" />
+        <input type="hidden" name="schedule_json" :value="JSON.stringify(myCfg.sched || {})" />
+
+        <div class="card" x-show="mySettingsTab==='general'" style="max-width:760px">
+          <h2>General &amp; Profile</h2>
+          <div class="form-grid">
+            <div class="field"><label>First Name</label><input name="first_name" x-model="myCfg.first_name" required /></div>
+            <div class="field"><label>Last Name</label><input name="last_name" x-model="myCfg.last_name" required /></div>
+            <div class="field"><label>Email Address</label><input name="email" type="email" x-model="myCfg.email" /></div>
+            <div class="field"><label>Mobile Number</label><input name="mobile_number" x-model="myCfg.mobile_number" placeholder="+15551234567" /></div>
+            <div class="field"><label>Extension (Read-Only)</label><input value="{{.CurrentUser.Number}}" disabled /></div>
+            <div class="field">
+              <label>Default Outbound DID</label>
+              {{if gt (len .MyDIDs) 1}}
+              <select name="outbound_cid" x-model="myCfg.outbound_cid">
+                <option value="">-- Select Default DID --</option>
+                {{range .MyDIDs}}<option value="{{.Number}}">{{.Number}}{{if .Label}} ({{.Label}}){{end}}</option>{{end}}
+              </select>
+              {{else}}
+              <input name="outbound_cid" x-model="myCfg.outbound_cid" readonly />
+              {{end}}
+            </div>
+            <div class="field span-2">
+              <label>Assigned DIDs</label>
+              <div style="display:flex;flex-wrap:wrap;gap:0.35rem;padding:0.45rem;border:1px solid var(--border);border-radius:6px;background:var(--input-bg)">
+                {{range .MyDIDs}}
+                <span class="badge">{{.Number}}{{if .Label}} ({{.Label}}){{end}}</span>
+                {{else}}
+                <span style="color:var(--muted);font-size:0.85rem">No DIDs assigned</span>
+                {{end}}
+              </div>
+            </div>
           </div>
-          <div class="field"><label>Forward Unanswered Calls To</label><input name="forward_no_answer" value="{{.CurrentUser.ForwardNoAnswer}}" placeholder="Leave blank for Voicemail" /></div>
-          <div class="field"><label>Forward Busy / DND Calls To</label><input name="forward_busy" value="{{.CurrentUser.ForwardBusy}}" placeholder="Leave blank for Voicemail" /></div>
-          <div class="modal-actions"><button class="btn" type="submit">Save Forwarding</button></div>
-        </form>
-      </div>
+          <div class="modal-actions" style="margin-top:1rem"><button class="btn" type="submit">Save Settings</button></div>
+        </div>
+
+        <div class="card" x-show="mySettingsTab==='status' && myCfg.fwd" style="max-width:860px">
+          <div class="card-header" style="margin-bottom:0.75rem">
+            <h2>Status Options &amp; Call Forwarding</h2>
+            <div style="display:flex;align-items:center;gap:0.5rem">
+              <label style="font-size:0.84rem;color:var(--muted)">Active Status:</label>
+              <select name="presence_status" x-model="myCfg.presence_status" style="width:auto">
+                <option value="available">Available</option>
+                <option value="away">Away</option>
+                <option value="dnd">Do Not Disturb</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:170px 1fr;gap:1rem;min-height:300px;align-items:start">
+            <div style="border-right:1px solid var(--border);padding-right:0.75rem;display:flex;flex-direction:column;gap:0.35rem">
+              <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="myStatusTab==='available' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="myStatusTab='available'">Available</button>
+              <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="myStatusTab==='away' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="myStatusTab='away'">Away</button>
+              <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="myStatusTab==='dnd' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="myStatusTab='dnd'">Do Not Disturb</button>
+              <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="myStatusTab==='exceptions' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="myStatusTab='exceptions'">Exceptions</button>
+            </div>
+            <div>
+              <div x-show="myStatusTab==='available'" class="form-grid">
+                <div class="field span-2" style="border-bottom:1px solid var(--border);padding-bottom:0.3rem;font-weight:600;font-size:0.88rem">Unanswered Calls</div>
+                <div class="field"><label>No Answer Timeout (sec)</label><input type="number" min="5" max="120" x-model.number="myCfg.fwd.available.no_answer_timeout" /></div>
+                <div class="field"></div>
+                <div class="field"><label>Forward external calls to</label>
+                  <select x-model="myCfg.fwd.available.no_answer_ext_dest"><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+                </div>
+                <div class="field" x-show="myCfg.fwd.available.no_answer_ext_dest==='extension' || myCfg.fwd.available.no_answer_ext_dest==='external'"><label>Target</label><input x-model="myCfg.fwd.available.no_answer_ext_target" placeholder="Ext or E.164" /></div>
+                <div class="field" x-show="myCfg.fwd.available.no_answer_ext_dest!=='extension' && myCfg.fwd.available.no_answer_ext_dest!=='external'"></div>
+                <div class="field"><label>Forward internal calls to</label>
+                  <select x-model="myCfg.fwd.available.no_answer_int_dest"><option value="same">Same as external calls</option><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+                </div>
+                <div class="field" x-show="myCfg.fwd.available.no_answer_int_dest==='extension' || myCfg.fwd.available.no_answer_int_dest==='external'"><label>Target</label><input x-model="myCfg.fwd.available.no_answer_int_target" placeholder="Ext or E.164" /></div>
+                <div class="field span-2" style="border-bottom:1px solid var(--border);padding-bottom:0.3rem;margin-top:0.4rem;font-weight:600;font-size:0.88rem">Busy or Not Registered</div>
+                <div class="field"><label>Forward external calls to</label>
+                  <select x-model="myCfg.fwd.available.busy_ext_dest"><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+                </div>
+                <div class="field" x-show="myCfg.fwd.available.busy_ext_dest==='extension' || myCfg.fwd.available.busy_ext_dest==='external'"><label>Target</label><input x-model="myCfg.fwd.available.busy_ext_target" placeholder="Ext or E.164" /></div>
+                <div class="field" x-show="myCfg.fwd.available.busy_ext_dest!=='extension' && myCfg.fwd.available.busy_ext_dest!=='external'"></div>
+                <div class="field"><label>Forward internal calls to</label>
+                  <select x-model="myCfg.fwd.available.busy_int_dest"><option value="same">Same as external calls</option><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+                </div>
+                <div class="field" x-show="myCfg.fwd.available.busy_int_dest==='extension' || myCfg.fwd.available.busy_int_dest==='external'"><label>Target</label><input x-model="myCfg.fwd.available.busy_int_target" placeholder="Ext or E.164" /></div>
+                <div class="field span-2" style="border-bottom:1px solid var(--border);padding-bottom:0.3rem;margin-top:0.4rem;font-weight:600;font-size:0.88rem">General Options</div>
+                <div class="field span-2" style="display:flex;flex-direction:column;gap:0.4rem">
+                  <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="myCfg.fwd.available.ring_mobile" style="width:auto" /> Also ring my mobile</label>
+                  <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="myCfg.fwd.available.logout_queues" style="width:auto" /> Log out from queues</label>
+                  <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="myCfg.fwd.available.accept_ring_groups" style="width:auto" /> Accept calls from Ring Groups</label>
+                </div>
+              </div>
+              <div x-show="myStatusTab==='away'" class="form-grid">
+                <div class="field"><label>Forward external calls to</label>
+                  <select x-model="myCfg.fwd.away.ext_dest"><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+                </div>
+                <div class="field" x-show="myCfg.fwd.away.ext_dest==='extension' || myCfg.fwd.away.ext_dest==='external'"><label>Target</label><input x-model="myCfg.fwd.away.ext_target" placeholder="Ext or E.164" /></div>
+                <div class="field" x-show="myCfg.fwd.away.ext_dest!=='extension' && myCfg.fwd.away.ext_dest!=='external'"></div>
+                <div class="field"><label>Forward internal calls to</label>
+                  <select x-model="myCfg.fwd.away.int_dest"><option value="same">Same as external calls</option><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+                </div>
+                <div class="field" x-show="myCfg.fwd.away.int_dest==='extension' || myCfg.fwd.away.int_dest==='external'"><label>Target</label><input x-model="myCfg.fwd.away.int_target" placeholder="Ext or E.164" /></div>
+                <div class="field span-2" style="display:flex;flex-direction:column;gap:0.4rem;margin-top:0.4rem">
+                  <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="myCfg.fwd.away.logout_queues" style="width:auto" /> Log out from queues</label>
+                  <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="myCfg.fwd.away.accept_ring_groups" style="width:auto" /> Accept calls from Ring Groups</label>
+                </div>
+              </div>
+              <div x-show="myStatusTab==='dnd'" class="form-grid">
+                <div class="field"><label>Forward external calls to</label>
+                  <select x-model="myCfg.fwd.dnd.ext_dest"><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+                </div>
+                <div class="field" x-show="myCfg.fwd.dnd.ext_dest==='extension' || myCfg.fwd.dnd.ext_dest==='external'"><label>Target</label><input x-model="myCfg.fwd.dnd.ext_target" placeholder="Ext or E.164" /></div>
+                <div class="field" x-show="myCfg.fwd.dnd.ext_dest!=='extension' && myCfg.fwd.dnd.ext_dest!=='external'"></div>
+                <div class="field"><label>Forward internal calls to</label>
+                  <select x-model="myCfg.fwd.dnd.int_dest"><option value="same">Same as external calls</option><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+                </div>
+                <div class="field" x-show="myCfg.fwd.dnd.int_dest==='extension' || myCfg.fwd.dnd.int_dest==='external'"><label>Target</label><input x-model="myCfg.fwd.dnd.int_target" placeholder="Ext or E.164" /></div>
+                <div class="field span-2" style="display:flex;flex-direction:column;gap:0.4rem;margin-top:0.4rem">
+                  <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="myCfg.fwd.dnd.logout_queues" style="width:auto" /> Log out from queues</label>
+                  <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="myCfg.fwd.dnd.accept_ring_groups" style="width:auto" /> Accept calls from Ring Groups</label>
+                </div>
+              </div>
+              <div x-show="myStatusTab==='exceptions'">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.6rem">
+                  <span style="font-size:0.86rem;color:var(--muted)">Route matching callers directly regardless of status</span>
+                  <button type="button" class="btn" style="padding:0.25rem 0.6rem;font-size:0.8rem" @click="myCfg.fwd.exceptions.push({ caller_pattern:'', during:'all_day', start_time:'08:00', end_time:'17:00', dest_type:'extension', dest_target:'' })">+ Add Exception</button>
+                </div>
+                <template x-for="(ex, idx) in myCfg.fwd.exceptions" :key="idx">
+                  <div style="display:grid;grid-template-columns:1.1fr 1fr 1fr 1fr auto;gap:0.4rem;align-items:center;margin-bottom:0.45rem;padding:0.45rem;border:1px solid var(--border);border-radius:6px">
+                    <input x-model="ex.caller_pattern" placeholder="Caller (e.g. +1555*)" />
+                    <select x-model="ex.during">
+                      <option value="all_day">All Day</option>
+                      <option value="office_hours">Office Hours</option>
+                      <option value="out_of_office">Out of Office</option>
+                      <option value="specific_hours">Specific Hours</option>
+                    </select>
+                    <select x-model="ex.dest_type">
+                      <option value="voicemail">Voicemail</option>
+                      <option value="extension">Extension</option>
+                      <option value="mobile">My Mobile</option>
+                      <option value="external">External</option>
+                      <option value="busy">Busy / Drop</option>
+                    </select>
+                    <input x-model="ex.dest_target" placeholder="Target" />
+                    <button type="button" class="btn-danger" style="padding:0.25rem 0.5rem" @click="myCfg.fwd.exceptions.splice(idx, 1)">×</button>
+                    <div x-show="ex.during==='specific_hours'" style="grid-column:1 / -1;display:flex;gap:0.5rem;align-items:center;font-size:0.8rem">
+                      <span>From</span><input type="time" x-model="ex.start_time" style="width:auto" />
+                      <span>To</span><input type="time" x-model="ex.end_time" style="width:auto" />
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </div>
+          <div class="modal-actions" style="margin-top:1rem"><button class="btn" type="submit">Save Settings</button></div>
+        </div>
+
+        <div class="card" x-show="mySettingsTab==='schedule' && myCfg.sched" style="max-width:760px">
+          <h2>Schedule</h2>
+          <div style="display:flex;gap:1.25rem;margin-bottom:0.85rem">
+            <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer"><input type="radio" value="location" x-model="myCfg.sched.mode" style="width:auto" /> Use Location Hours</label>
+            <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer"><input type="radio" value="specific" x-model="myCfg.sched.mode" style="width:auto" /> Specific Hours (Override Location)</label>
+          </div>
+          <table x-show="myCfg.sched.mode==='specific'">
+            <thead><tr><th>Day</th><th>Open</th><th>Close</th><th>Break Open</th><th>Break Close</th></tr></thead>
+            <tbody>
+              <template x-for="d in ['mon','tue','wed','thu','fri','sat','sun']" :key="d">
+                <tr>
+                  <td><label style="display:flex;align-items:center;gap:0.4rem;text-transform:uppercase;font-size:0.82rem"><input type="checkbox" x-model="myCfg.sched.days[d].enabled" style="width:auto" /> <span x-text="d"></span></label></td>
+                  <td><input type="time" x-model="myCfg.sched.days[d].open" :disabled="!myCfg.sched.days[d].enabled" /></td>
+                  <td><input type="time" x-model="myCfg.sched.days[d].close" :disabled="!myCfg.sched.days[d].enabled" /></td>
+                  <td><input type="time" x-model="myCfg.sched.days[d].break_open" :disabled="!myCfg.sched.days[d].enabled" /></td>
+                  <td><input type="time" x-model="myCfg.sched.days[d].break_close" :disabled="!myCfg.sched.days[d].enabled" /></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <div class="modal-actions" style="margin-top:1rem"><button class="btn" type="submit">Save Settings</button></div>
+        </div>
+
+        <div class="card" x-show="mySettingsTab==='voicemail'" style="max-width:720px">
+          <h2>Voicemail Settings</h2>
+          {{if .CurrentUser.VoicemailBoxID}}
+          <p style="font-size:0.83rem;color:var(--muted);margin-bottom:0.75rem">Changes to PIN, email options, and greeting apply to your assigned mailbox (and any team members sharing this mailbox).</p>
+          <div class="form-grid">
+            <div class="field"><label>Voicemail PIN (4-8 digits)</label>
+              <input name="vm_pin" x-model="myCfg.vm_pin" pattern="\d{4,8}" maxlength="8" placeholder="6-digit PIN" />
+            </div>
+            <div class="field"><label>Email Options</label>
+              <select name="vm_email_mode" x-model="myCfg.vm_email_mode">
+                <option value="none">No email notification</option>
+                <option value="notify_only">Send email notification only (no attachment)</option>
+                <option value="attach_keep">Send voicemail as attachment (keep in voicemail box)</option>
+                <option value="attach_delete">Send voicemail as attachment and delete (Default)</option>
+              </select>
+            </div>
+            <div class="field"><label>Choose Greeting</label>
+              <select name="vm_greeting_mode" x-model="myCfg.vm_greeting_mode">
+                <option value="tts">Text-to-Speech (TTS)</option>
+                <option value="prompt">Uploaded / Recorded Audio Greeting</option>
+              </select>
+            </div>
+            <div class="field" x-show="myCfg.vm_greeting_mode==='prompt'"><label>Greeting Audio File (or dial *98 to record)</label>
+              <select name="vm_greeting_prompt_id" x-model="myCfg.vm_greeting_prompt_id">
+                <option value="">-- Select Greeting --</option>
+                {{range .AudioPrompts}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+              </select>
+            </div>
+            <div class="field span-2" x-show="myCfg.vm_greeting_mode==='tts'"><label>TTS Greeting Text</label>
+              <input name="vm_tts_text" x-model="myCfg.vm_tts_text" placeholder="You have reached my voicemail. Please leave a message after the tone." />
+            </div>
+          </div>
+          <div class="modal-actions" style="margin-top:1rem"><button class="btn" type="submit">Save Settings</button></div>
+          {{else}}
+          <p style="color:var(--muted)">No voicemail box is currently assigned to your extension. Contact an administrator.</p>
+          {{end}}
+        </div>
+      </form>
       <div class="card" x-show="mySettingsTab==='audio'" style="max-width:720px" x-data="{ selectedRingtone: localStorage.getItem('sideband_ringtone') || 'marimba_chime', ringtones: [
         { id: 'marimba_chime', name: 'Marimba Chime', desc: 'Soft ascending C-major mallet notes' },
         { id: 'soft_harp', name: 'Soft Harp', desc: 'Warm G-major plucked chord' },
@@ -662,22 +1069,27 @@
         </div>
       </div>
 
-      <div class="card">
-        <h2>Recent Call Detail Records (CDRs)</h2>
-        <table>
-          <thead><tr><th>Time</th><th>Dir</th><th>From</th><th>To</th><th>Trunk</th><th>Duration</th><th>Status</th></tr></thead>
-          <tbody>
-            {{range .CDRs}}
-            <tr>
-              <td><time class="local-dt" data-sec="1" datetime="{{.StartedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.StartedAt.Format "2006-01-02 15:04:05"}}</time></td>
-              <td>{{.Direction}}</td><td>{{.FromNumber}}</td><td>{{.ToNumber}}</td>
-              <td>{{.TrunkName}}</td><td>{{.DurationSec}}s</td><td>{{.Disposition}}</td>
-            </tr>
-            {{else}}
-            <tr><td colspan="7" style="color:var(--muted)">No calls recorded yet</td></tr>
-            {{end}}
-          </tbody>
-        </table>
+      <div class="card" x-init="refreshDashEvents(); setInterval(() => { if (tab==='admin' && adminTab==='dashboard') refreshDashEvents(); }, 5000)">
+        <div class="card-header">
+          <h2>Event Logs (Live — Latest 50)</h2>
+          <span style="font-size:0.78rem;color:var(--muted)">Auto-refreshing every 5s</span>
+        </div>
+        <div style="max-height:320px;overflow-y:auto">
+          <table>
+            <thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Message</th></tr></thead>
+            <tbody>
+              <template x-for="ev in dashEvents" :key="ev.id">
+                <tr>
+                  <td style="white-space:nowrap" x-text="new Date(ev.created_at).toLocaleString()"></td>
+                  <td><code x-text="ev.level"></code></td>
+                  <td x-text="ev.category"></td>
+                  <td x-text="ev.message"></td>
+                </tr>
+              </template>
+              <tr x-show="dashEvents.length === 0"><td colspan="4" style="color:var(--muted)">No system events yet</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -705,7 +1117,7 @@
               <td>{{.LocationName}}</td>
               <td>
                 <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem"
-                  @click="editExt = {id:'{{.ID}}', number:'{{.Number}}', first:'{{.FirstName}}', last:'{{.LastName}}', role:'{{.Role}}', email:'{{.Email}}', mobile:'{{.MobileNumber}}', did:'{{.AssignedDID}}', cid:'{{.OutboundCID}}', secret:'{{.SIPSecret}}', caller_id:'{{.CallerID}}'}; modal='edit-ext'">Edit</button>
+                  @click="openEditExt({id:'{{.ID}}', number:'{{.Number}}', first:{{printf "%q" .FirstName}}, last:{{printf "%q" .LastName}}, role:'{{.Role}}', email:{{printf "%q" .Email}}, mobile:{{printf "%q" .MobileNumber}}, did:'{{.AssignedDID}}', cid:'{{.OutboundCID}}', secret:{{printf "%q" .SIPSecret}}, caller_id:{{printf "%q" .CallerID}}, location_id:'{{if .LocationID}}{{.LocationID}}{{end}}', voicemail_box_id:'{{if .VoicemailBoxID}}{{.VoicemailBoxID}}{{end}}', voicemail_enabled:{{.VoicemailEnabled}}, record_calls_mode:'{{if .RecordCallsMode}}{{.RecordCallsMode}}{{else}}off{{end}}', forwarding_json:{{printf "%q" .ForwardingJSON}}, schedule_json:{{printf "%q" .ScheduleJSON}}})">Edit</button>
                 <form method="POST" action="/extensions/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Delete</button>
@@ -726,13 +1138,14 @@
           <button class="btn" @click="modal='new-rg'">+ New Ring Group</button>
         </div>
         <table>
-          <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Members</th><th>Timeout</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Members</th><th>Timeout</th><th>Assigned DIDs</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .RingGroups}}
             <tr>
               <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Members}}</td><td>{{.RingTimeoutSec}}s</td>
+              <td><code x-text="didsForTarget('ring_group', '{{.Number}}').join(', ') || '—'"></code></td>
               <td style="display:flex;gap:0.35rem;align-items:center">
-                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editRG={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', members:'{{.Members}}', timeout:'{{.RingTimeoutSec}}', overflow:'{{.OverflowID}}'}; modal='edit-rg'">Edit</button>
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editRG={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', members:'{{.Members}}', timeout:'{{.RingTimeoutSec}}', overflow:'{{.OverflowID}}', tts_text:{{printf "%q" .TTSText}}, assigned_dids: didsForTarget('ring_group', '{{.Number}}')}; modal='edit-rg'">Edit</button>
                 <form method="POST" action="/ringgroups/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Delete</button>
@@ -740,7 +1153,7 @@
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="6" style="color:var(--muted)">No ring groups configured</td></tr>
+            <tr><td colspan="7" style="color:var(--muted)">No ring groups configured</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -752,15 +1165,16 @@
           <button class="btn" @click="modal='new-ivr'">+ New Digital Receptionist</button>
         </div>
         <table>
-          <thead><tr><th>Number</th><th>Name</th><th>Timeout</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Number</th><th>Name</th><th>Timeout</th><th>Assigned DIDs</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .IVRs}}
             <tr>
               <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.TimeoutSec}}s</td>
-              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="openEditIVR('{{.ID}}','{{.Number}}','{{.Name}}','{{.TimeoutSec}}', {{printf "%q" .OptionsJSON}})">Edit</button></td>
+              <td><code x-text="didsForTarget('ivr', '{{.Number}}').join(', ') || '—'"></code></td>
+              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="openEditIVR('{{.ID}}','{{.Number}}','{{.Name}}','{{.TimeoutSec}}', {{printf "%q" .OptionsJSON}}, '{{if .PromptID}}{{.PromptID}}{{end}}', {{printf "%q" .TTSText}})">Edit</button></td>
             </tr>
             {{else}}
-            <tr><td colspan="4" style="color:var(--muted)">No IVRs configured</td></tr>
+            <tr><td colspan="5" style="color:var(--muted)">No IVRs configured</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -772,13 +1186,14 @@
           <button class="btn" @click="modal='new-queue'">+ New Queue</button>
         </div>
         <table>
-          <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Agents</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Number</th><th>Name</th><th>Strategy</th><th>Agents</th><th>Assigned DIDs</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .CallQueues}}
             <tr>
               <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td><td>{{.Strategy}}</td><td>{{.Agents}}</td>
+              <td><code x-text="didsForTarget('queue', '{{.Number}}').join(', ') || '—'"></code></td>
               <td style="display:flex;gap:0.35rem;align-items:center">
-                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editQueue={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', agents:'{{.Agents}}', max_wait:'{{.MaxWaitSec}}', overflow:'{{.OverflowID}}'}; modal='edit-queue'">Edit</button>
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editQueue={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', strategy:'{{.Strategy}}', agents:'{{.Agents}}', max_wait:'{{.MaxWaitSec}}', overflow:'{{.OverflowID}}', tts_text:{{printf "%q" .TTSText}}, record_calls:{{.RecordCalls}}, assigned_dids: didsForTarget('queue', '{{.Number}}')}; modal='edit-queue'">Edit</button>
                 <form method="POST" action="/queues/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Delete</button>
@@ -786,7 +1201,7 @@
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="5" style="color:var(--muted)">No call queues configured</td></tr>
+            <tr><td colspan="6" style="color:var(--muted)">No call queues configured</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -798,15 +1213,16 @@
           <button class="btn" @click="modal='new-conf'">+ New Conference Room</button>
         </div>
         <table>
-          <thead><tr><th>Number</th><th>Name</th><th>Current Weekly PIN</th><th>Last Rotated</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Number</th><th>Name</th><th>Current Weekly PIN</th><th>Last Rotated</th><th>Assigned DIDs</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .ConferenceRooms}}
             <tr>
               <td><strong>{{.Number}}</strong></td><td>{{.Name}}</td>
               <td><code>{{.CurrentPIN}}</code></td>
               <td><time class="local-dt" datetime="{{.PINRotatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.PINRotatedAt.Format "2006-01-02 15:04"}}</time></td>
+              <td><code x-text="didsForTarget('conference', '{{.Number}}').join(', ') || '—'"></code></td>
               <td style="display:flex;gap:0.35rem;align-items:center">
-                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editConf={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}'}; modal='edit-conf'">Edit</button>
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editConf={id:'{{.ID}}', number:'{{.Number}}', name:'{{.Name}}', assigned_dids: didsForTarget('conference', '{{.Number}}')}; modal='edit-conf'">Edit</button>
                 <form method="POST" action="/conferences/rotate" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn" type="submit">Rotate PIN</button>
@@ -818,7 +1234,7 @@
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="5" style="color:var(--muted)">No conference rooms configured</td></tr>
+            <tr><td colspan="6" style="color:var(--muted)">No conference rooms configured</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -848,6 +1264,44 @@
             </tr>
             {{else}}
             <tr><td colspan="7" style="color:var(--muted)">No SIP trunks configured</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card" x-show="callTab==='dids'">
+        <div class="card-header">
+          <h2>DID Numbers &amp; Trunk Pinning</h2>
+          <button class="btn" @click="modal='new-did'">+ New DID</button>
+        </div>
+        <p style="font-size:0.84rem;color:var(--muted);margin-bottom:0.75rem">Pin each DID to its owning SIP trunk (e.g., Twilio subaccount) and assign it to one or more extensions for outbound caller ID selection.</p>
+        <table>
+          <thead><tr><th>DID Number</th><th>Label</th><th>Pinned Trunk</th><th>Target / Assigned To</th><th>Actions</th></tr></thead>
+          <tbody>
+            {{range .DIDs}}
+            <tr>
+              <td><strong>{{.Number}}</strong></td>
+              <td>{{if .Label}}{{.Label}}{{else}}—{{end}}</td>
+              <td>{{if .TrunkName}}<span class="badge">{{.TrunkName}}</span>{{else}}<span style="color:var(--muted)">Default Route</span>{{end}}</td>
+              <td>
+                {{if .TargetType}}
+                  <code>{{.TargetType}}: {{if eq .TargetType "extension"}}{{if .AssignedTo}}{{.AssignedTo}}{{else}}{{.TargetID}}{{end}}{{else}}{{.TargetID}}{{end}}</code>
+                {{else if .AssignedTo}}
+                  <code>extension: {{.AssignedTo}}</code>
+                {{else}}
+                  <span style="color:var(--muted)">Unassigned</span>
+                {{end}}
+              </td>
+              <td style="display:flex;gap:0.35rem;align-items:center">
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.78rem" @click="editDID={id:'{{.ID}}', number:'{{.Number}}', label:{{printf "%q" .Label}}, trunk_id:'{{if .TrunkID}}{{.TrunkID}}{{end}}', assigned_to:'{{.AssignedTo}}', target_type:'{{if .TargetType}}{{.TargetType}}{{else if .AssignedTo}}extension{{end}}', target_id:'{{.TargetID}}', tq:''}; modal='edit-did'">Edit</button>
+                <form method="POST" action="/dids/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Delete</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="5" style="color:var(--muted)">No DIDs configured yet</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -884,51 +1338,16 @@
         </table>
       </div>
 
-      <div x-show="callTab==='inbound_rules'">
-        <div class="grid">
-          <div class="card">
-            <div class="card-header">
-              <h2>Inbound DID Routes</h2>
-              <button class="btn" @click="modal='new-inbound'">+ New Inbound</button>
-            </div>
-            <table>
-              <thead><tr><th>Name</th><th>DID Pattern</th><th>Target Ext</th></tr></thead>
-              <tbody>
-                {{range .InboundRoutes}}
-                <tr><td>{{.Name}}</td><td><code>{{.DIDPattern}}</code></td><td>{{.DestinationID}}</td></tr>
-                {{else}}
-                <tr><td colspan="3" style="color:var(--muted)">No inbound routes</td></tr>
-                {{end}}
-              </tbody>
-            </table>
-          </div>
-          <div class="card">
-            <div class="card-header">
-              <h2>Country Dialing Rules (E.164)</h2>
-              <button class="btn" @click="modal='new-country'">+ New Rule</button>
-            </div>
-            <table>
-              <thead><tr><th>Code</th><th>Action</th><th>Description</th><th></th></tr></thead>
-              <tbody>
-                {{range .CountryRules}}
-                <tr>
-                  <td>+{{.CountryCode}}</td><td>{{.Action}}</td><td>{{.Description}}</td>
-                  <td>
-                    <form method="POST" action="/routes/country/delete" style="display:inline">
-                      <input type="hidden" name="id" value="{{.ID}}" />
-                      <button class="btn-danger" type="submit">Del</button>
-                    </form>
-                  </td>
-                </tr>
-                {{else}}
-                <tr><td colspan="4" style="color:var(--muted)">No country rules</td></tr>
-                {{end}}
-              </tbody>
-            </table>
-          </div>
-        </div>
-        <div class="grid">
-          <div class="card">
+      <div x-show="callTab==='filters'">
+        <div class="card">
+          <nav style="display:flex;gap:0.4rem;margin-bottom:0.9rem;border-bottom:1px solid var(--border);padding-bottom:0.5rem">
+            <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="filtersTab==='blacklist' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="filtersTab='blacklist'">CID Blacklist</button>
+            <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="filtersTab==='redirection' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="filtersTab='redirection'">CID Redirection</button>
+            <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="filtersTab==='dialing' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="filtersTab='dialing'">Dialing Rules</button>
+          </nav>
+
+          <!-- CID Blacklist -->
+          <div x-show="filtersTab==='blacklist'">
             <div class="card-header">
               <h2>Inbound CID Blacklist</h2>
               <button class="btn" @click="modal='new-blacklist'">+ Block CID</button>
@@ -952,7 +1371,9 @@
               </tbody>
             </table>
           </div>
-          <div class="card">
+
+          <!-- CID Redirection -->
+          <div x-show="filtersTab==='redirection'">
             <div class="card-header">
               <h2>Inbound CID Redirection Rules</h2>
               <button class="btn" @click="modal='new-cid-rule'">+ New CID Rule</button>
@@ -971,8 +1392,63 @@
                   </td>
                 </tr>
                 {{else}}
-                <tr><td colspan="5" style="color:var(--muted)">No inbound CID rules</td></tr>
+                <tr><td colspan="5" style="color:var(--muted)">No CID redirection rules</td></tr>
                 {{end}}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Dialing Rules (Grouped Country Codes) -->
+          <div x-show="filtersTab==='dialing'">
+            <div class="card-header" style="flex-wrap:wrap;gap:0.6rem">
+              <h2>Allowed Country Codes</h2>
+              <div style="display:flex;gap:0.5rem;align-items:center">
+                <input x-model="countrySearch" placeholder="Search country or +code..." style="width:220px" />
+                <form method="POST" action="/routes/country/bulk">
+                  <input type="hidden" name="allowed_json" :value="allowedPayloadJSON()" />
+                  <button class="btn" type="submit">Save Dialing Rules</button>
+                </form>
+                <button type="button" class="btn-secondary" @click="modal='new-country'">+ Custom Rule</button>
+              </div>
+            </div>
+            <p style="font-size:0.82rem;color:var(--muted);margin-bottom:0.75rem">Select which international country codes are permitted for outbound dialing. (If no allow rules are saved, all destinations are permitted unless explicitly blocked.)</p>
+            <div style="display:flex;flex-direction:column;gap:0.45rem;margin-bottom:1rem">
+              <template x-for="reg in countryRegions" :key="reg.name">
+                <div style="border:1px solid var(--border);border-radius:6px;background:var(--input-bg)">
+                  <div style="display:flex;justify-content:space-between;align-items:center;padding:0.5rem 0.75rem;cursor:pointer" @click="openRegion = (openRegion === reg.name ? '' : reg.name)">
+                    <label style="display:flex;align-items:center;gap:0.55rem;font-weight:600;font-size:0.9rem;cursor:pointer" @click.stop>
+                      <input type="checkbox" :checked="isRegionAllAllowed(reg)" @change="toggleRegion(reg)" style="width:auto" />
+                      <span x-text="reg.name"></span>
+                      <span style="font-size:0.78rem;font-weight:400;color:var(--muted)" x-text="'(' + reg.countries.filter(c => isCodeAllowed(c.code)).length + '/' + reg.countries.length + ')'"></span>
+                    </label>
+                    <span style="font-size:0.8rem;color:var(--muted)" x-text="openRegion === reg.name ? '▲' : '▼'"></span>
+                  </div>
+                  <div x-show="openRegion === reg.name || countrySearch.trim() !== ''" style="border-top:1px solid var(--border);padding:0.6rem 0.85rem;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:0.35rem 0.85rem">
+                    <template x-for="c in reg.countries.filter(x => !countrySearch.trim() || x.name.toLowerCase().includes(countrySearch.toLowerCase()) || x.code.includes(countrySearch))" :key="c.code">
+                      <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.84rem;cursor:pointer">
+                        <input type="checkbox" :checked="isCodeAllowed(c.code)" @change="toggleCode(c.code)" style="width:auto" />
+                        <span x-text="c.name"></span>
+                      </label>
+                    </template>
+                  </div>
+                </div>
+              </template>
+            </div>
+            <h4 style="margin-bottom:0.4rem">Custom Block / Override Rules</h4>
+            <table>
+              <thead><tr><th>Code</th><th>Action</th><th>Description</th><th></th></tr></thead>
+              <tbody>
+                {{range .CountryRules}}{{if eq .Action "block"}}
+                <tr>
+                  <td>+{{.CountryCode}}</td><td><span class="badge badge-warn">{{.Action}}</span></td><td>{{.Description}}</td>
+                  <td>
+                    <form method="POST" action="/routes/country/delete" style="display:inline">
+                      <input type="hidden" name="id" value="{{.ID}}" />
+                      <button class="btn-danger" type="submit">Del</button>
+                    </form>
+                  </td>
+                </tr>
+                {{end}}{{end}}
               </tbody>
             </table>
           </div>
@@ -1018,20 +1494,71 @@
           <tbody>
             <tr><td>Total Calls</td><td><strong>{{.Stats.TotalCalls}}</strong></td></tr>
             <tr><td>Answered / Missed / Blocked</td><td>{{.Stats.AnsweredCalls}} / {{.Stats.MissedCalls}} / {{.Stats.BlockedCalls}}</td></tr>
-            <tr><td>Inbound / Outbound / Internal</td><td>{{.Stats.InboundCalls}} / {{.OutboundCalls}} / {{.Stats.InternalCalls}}</td></tr>
+            <tr><td>Inbound / Outbound / Internal</td><td>{{.Stats.InboundCalls}} / {{.Stats.OutboundCalls}} / {{.Stats.InternalCalls}}</td></tr>
             <tr><td>Avg Answered Duration</td><td>{{.Stats.AvgDurationSec}}s</td></tr>
           </tbody>
         </table>
+      </div>
+
+      <div class="card" x-show="reportsTab==='calllogs'" x-data="{ activeRecId: null }">
+        <h2>Detailed Call Log</h2>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th><th>Dir</th><th>Caller</th><th>DID / Dialed</th><th>Route / Queue / IVR</th><th>IVR Option</th><th>Answered By</th><th>Talk Time</th><th>Hangup By</th><th>Status</th><th>Recording</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range .CDRs}}
+              <tr>
+                <td><time class="local-dt" data-fmt="short" datetime="{{.StartedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.StartedAt.Format "01-02 15:04"}}</time></td>
+                <td>{{.Direction}}</td>
+                <td>{{.FromNumber}}</td>
+                <td>{{if .DIDCalled}}{{.DIDCalled}}{{else}}{{.ToNumber}}{{end}}</td>
+                <td>{{if .RoutePath}}{{.RoutePath}}{{else}}—{{end}}</td>
+                <td>{{if .IVROption}}{{.IVROption}}{{else}}—{{end}}</td>
+                <td>{{if .AnsweredBy}}{{.AnsweredBy}}{{else}}—{{end}}</td>
+                <td>{{.DurationSec}}s</td>
+                <td>{{if .HangupBy}}{{.HangupBy}}{{else}}—{{end}}</td>
+                <td><span class="badge {{if eq .Disposition "answered"}}badge-ok{{else}}badge-warn{{end}}">{{.Disposition}}</span></td>
+                <td>
+                  {{if gt .RecordingID 0}}
+                    {{if $.Can.ViewReports}}
+                      <button type="button" class="badge badge-ok" style="cursor:pointer;border:none" @click="activeRecId = (activeRecId === {{.RecordingID}} ? null : {{.RecordingID}})">● Recorded</button>
+                    {{else}}
+                      <span class="badge badge-ok">● Recorded</span>
+                    {{end}}
+                  {{else}}
+                    <span style="color:var(--muted)">—</span>
+                  {{end}}
+                </td>
+              </tr>
+              {{else}}
+              <tr><td colspan="11" style="color:var(--muted)">No calls logged yet</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <div x-show="activeRecId" style="margin-top:0.85rem;padding:0.65rem 0.85rem;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
+          <span style="font-size:0.85rem;font-weight:600">Recording Playback</span>
+          <audio controls autoplay :src="activeRecId ? '/recordings/audio?id=' + activeRecId : ''" style="height:32px;flex:1;min-width:220px"></audio>
+          <a :href="activeRecId ? '/recordings/audio?id=' + activeRecId + '&download=1' : '#'" class="btn-secondary" style="padding:0.3rem 0.65rem;font-size:0.82rem;text-decoration:none">Download WAV</a>
+          <button type="button" class="btn-secondary" style="padding:0.3rem 0.55rem;font-size:0.82rem" @click="activeRecId=null">Close</button>
+        </div>
       </div>
 
       <div class="card" x-show="reportsTab==='recordings'">
         <div class="card-header">
           <h2>Call Recordings</h2>
           <form method="POST" action="/settings/recording" style="display:flex;align-items:center;gap:0.6rem">
-            <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.88rem;cursor:pointer">
-              <input type="checkbox" name="record_calls" {{if .Config.RecordCalls}}checked{{end}} onchange="this.form.submit()" />
+            <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.88rem;cursor:{{if .S3Enabled}}pointer{{else}}not-allowed{{end}}">
+              <input type="checkbox" name="record_calls" {{if and .Config.RecordCalls .S3Enabled}}checked{{end}} {{if not .S3Enabled}}disabled{{end}} onchange="this.form.submit()" />
               Enable Call Recording
             </label>
+            {{if not .S3Enabled}}
+            <span style="font-size:0.8rem;color:var(--warn)">Configure S3 storage in Settings first</span>
+            {{end}}
           </form>
         </div>
         <table>
@@ -1072,33 +1599,54 @@
         </script>
       </div>
 
-      <div class="grid" x-show="reportsTab==='logs'">
-        <div class="card">
-          <h2>Audit Logs</h2>
-          <table>
-            <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
-            <tbody>
-              {{range .AuditLogs}}
-              <tr><td><time class="local-dt" data-fmt="short" datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.CreatedAt.Format "01-02 15:04"}}</time></td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td></tr>
-              {{else}}
-              <tr><td colspan="4" style="color:var(--muted)">No audit entries yet</td></tr>
-              {{end}}
-            </tbody>
-          </table>
+      <div class="card" x-show="reportsTab==='events'">
+        <div class="card-header" style="flex-wrap:wrap;gap:0.6rem">
+          <h2>Event Logs (History)</h2>
+          <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+            <select x-model="repEventCat" @change="refreshReportEvents()" style="width:auto">
+              <option value="">All Categories</option>
+              <option value="sip">sip</option>
+              <option value="webrtc">webrtc</option>
+              <option value="call">call</option>
+              <option value="trunk">trunk</option>
+              <option value="s3">s3</option>
+              <option value="filter">filter</option>
+              <option value="auth">auth</option>
+              <option value="backup">backup</option>
+              <option value="retention">retention</option>
+            </select>
+            <input x-model="repEventQ" @keydown.enter.prevent="refreshReportEvents()" placeholder="Search message or level..." style="width:220px" />
+            <button type="button" class="btn-secondary" @click="refreshReportEvents()">Refresh</button>
+          </div>
         </div>
-        <div class="card">
-          <h2>Event Logs</h2>
-          <table>
-            <thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Message</th></tr></thead>
-            <tbody>
-              {{range .EventLogs}}
-              <tr><td><time class="local-dt" data-fmt="short" datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.CreatedAt.Format "01-02 15:04"}}</time></td><td><code>{{.Level}}</code></td><td>{{.Category}}</td><td>{{.Message}}</td></tr>
-              {{else}}
-              <tr><td colspan="4" style="color:var(--muted)">No system events yet</td></tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
+        <table>
+          <thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Message</th></tr></thead>
+          <tbody>
+            <template x-for="ev in repEvents" :key="ev.id">
+              <tr>
+                <td style="white-space:nowrap" x-text="new Date(ev.created_at).toLocaleString()"></td>
+                <td><code x-text="ev.level"></code></td>
+                <td x-text="ev.category"></td>
+                <td x-text="ev.message"></td>
+              </tr>
+            </template>
+            <tr x-show="repEvents.length === 0"><td colspan="4" style="color:var(--muted)">No matching events</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card" x-show="reportsTab==='logs'">
+        <h2>Audit Logs</h2>
+        <table>
+          <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
+          <tbody>
+            {{range .AuditLogs}}
+            <tr><td><time class="local-dt" data-fmt="short" datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.CreatedAt.Format "01-02 15:04"}}</time></td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td></tr>
+            {{else}}
+            <tr><td colspan="4" style="color:var(--muted)">No audit entries yet</td></tr>
+            {{end}}
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -1110,12 +1658,12 @@
           <button class="btn" @click="modal='new-location'">+ New Location</button>
         </div>
         <table>
-          <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Default CID</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Assigned DIDs</th><th>Default CID</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .Locations}}
             <tr>
-              <td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td><td>{{.DefaultCallerID}}</td>
-              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editLoc={id:'{{.ID}}', name:'{{.Name}}', site_code:'{{.SiteCode}}', timezone:'{{.Timezone}}', cid:'{{.DefaultCallerID}}', ecid:'{{.EmergencyCID}}'}; modal='edit-loc'">Edit</button></td>
+              <td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td><td>{{if .AssignedDIDs}}<code>{{.AssignedDIDs}}</code>{{else}}<span style="color:var(--muted)">—</span>{{end}}</td><td>{{.DefaultCallerID}}</td>
+              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="openEditLoc({id:'{{.ID}}', name:{{printf "%q" .Name}}, site_code:'{{.SiteCode}}', timezone:'{{.Timezone}}', cid:{{printf "%q" .DefaultCallerID}}, ecid:{{printf "%q" .EmergencyCID}}, assigned_dids:{{printf "%q" .AssignedDIDs}}, schedule_json:{{printf "%q" .ScheduleJSON}}, holidays_json:{{printf "%q" .HolidaysJSON}}, routing_json:{{printf "%q" .RoutingJSON}}})">Edit</button></td>
             </tr>
             {{end}}
           </tbody>
@@ -1136,7 +1684,7 @@
             {{range .VoicemailBoxes}}
             <tr>
               <td>{{.Name}}</td><td>{{.PIN}}</td><td>{{.EmailTo}}</td>
-              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editVM={id:'{{.ID}}', name:'{{.Name}}', pin:'{{.PIN}}', email:'{{.EmailTo}}'}; modal='edit-vm'">Edit</button></td>
+              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="editVM={id:'{{.ID}}', name:'{{.Name}}', pin:'{{.PIN}}', email:'{{.EmailTo}}', tts_text:{{printf "%q" .TTSText}}}; modal='edit-vm'">Edit</button></td>
             </tr>
             {{end}}
           </tbody>
@@ -1334,35 +1882,264 @@
         <div class="field span-2"><label>Personal Voicemail Box</label>
           <select name="voicemail_box_id"><option value="">-- Auto-create personal VM (Recommended) --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
+        <div class="field span-2">
+          <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer">
+            <input type="checkbox" name="record_calls" style="width:auto" />
+            Record Calls (Policy-Enforced)
+          </label>
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Extension</button></div>
       </form>
     </div>
 
-    <!-- Edit Extension -->
-    <div class="modal" x-show="modal === 'edit-ext'">
+    <!-- Edit Extension (Tabbed) -->
+    <div class="modal" x-show="modal === 'edit-ext'" style="max-width:860px;width:95vw">
       <div class="modal-header"><h3>Edit Extension <span x-text="editExt.number"></span></h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/extensions/update">
+      <nav style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.9rem;border-bottom:1px solid var(--border);padding-bottom:0.5rem">
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='general' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='general'">General</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='status' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='status'">Status Options</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='schedule' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='schedule'">Schedule</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='ip_phone' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='ip_phone'">IP Phone</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='blf' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='blf'">BLF</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='voicemail' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='voicemail'">Voicemail</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='options' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='options'">Options</button>
+      </nav>
+      <form method="POST" action="/extensions/update" style="max-height:72vh;overflow-y:auto;padding-right:0.25rem">
         <input type="hidden" name="id" :value="editExt.id" />
-        <div class="field"><label>First Name</label><input name="first_name" x-model="editExt.first" required /></div>
-        <div class="field"><label>Last Name</label><input name="last_name" x-model="editExt.last" required /></div>
-        <div class="field"><label>Email Address</label><input name="email" type="email" x-model="editExt.email" /></div>
-        <div class="field"><label>Mobile Number</label><input name="mobile_number" x-model="editExt.mobile" /></div>
-        <div class="field"><label>Assigned DID</label><input name="assigned_did" x-model="editExt.did" /></div>
-        <div class="field"><label>Outbound CID</label><input name="outbound_cid" x-model="editExt.cid" /></div>
-        <div class="field"><label>Caller ID Display</label><input name="caller_id" x-model="editExt.caller_id" /></div>
-        <div class="field"><label>SIP Secret</label><input name="sip_secret" x-model="editExt.secret" required /></div>
-        <div class="field"><label>Access Role</label>
-          <select name="role" x-model="editExt.role">
-            {{range .AllRoles}}<option value="{{.}}">{{.}}</option>{{end}}
-          </select>
+        <input type="hidden" name="ext_number" :value="editExt.number" />
+        <input type="hidden" name="forwarding_json" :value="JSON.stringify(editExt.fwd || {})" />
+        <input type="hidden" name="schedule_json" :value="JSON.stringify(editExt.sched || {})" />
+        <input type="hidden" name="assigned_dids" :value="(editExt.assigned_dids || []).join(',')" />
+
+        <!-- TAB 1: GENERAL -->
+        <div class="form-grid" x-show="extModalTab==='general'">
+          <div class="field"><label>First Name</label><input name="first_name" x-model="editExt.first" required /></div>
+          <div class="field"><label>Last Name</label><input name="last_name" x-model="editExt.last" required /></div>
+          <div class="field"><label>Email Address</label><input name="email" type="email" x-model="editExt.email" /></div>
+          <div class="field"><label>Mobile Number</label><input name="mobile_number" x-model="editExt.mobile" /></div>
+          <div class="field"><label>Access Role</label>
+            <select name="role" x-model="editExt.role">{{range .AllRoles}}<option value="{{.}}">{{.}}</option>{{end}}</select>
+          </div>
+          <div class="field"><label>Primary Location</label>
+            <select name="location_id" x-model="editExt.location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+          </div>
+          <div class="field"><label>Outbound Caller ID</label><input name="outbound_cid" x-model="editExt.cid" /></div>
+          <div class="field"><label>Caller ID Display</label><input name="caller_id" x-model="editExt.caller_id" /></div>
+          <div class="field"><label>SIP Secret</label><input name="sip_secret" x-model="editExt.secret" required /></div>
+          <div class="field span-2">
+            <label>Assigned DID Numbers</label>
+            <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
+              <template x-for="num in (editExt.assigned_dids || [])" :key="num">
+                <span class="badge" style="cursor:pointer" @click="editExt.assigned_dids = editExt.assigned_dids.filter(x => x !== num)" x-text="num + ' ×'"></span>
+              </template>
+            </div>
+            <select @change="if($event.target.value && !(editExt.assigned_dids||[]).includes($event.target.value)){ editExt.assigned_dids.push($event.target.value); } $event.target.value='';">
+              <option value="">+ Assign DID to this extension...</option>
+              {{range .DIDs}}<option value="{{.Number}}">{{.Number}}{{if .Label}} ({{.Label}}){{end}}</option>{{end}}
+            </select>
+          </div>
         </div>
-        <div class="field"><label>Primary Location</label>
-          <select name="location_id"><option value="">-- None --</option>{{range .Locations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+
+        <!-- TAB 2: STATUS OPTIONS -->
+        <div x-show="extModalTab==='status' && editExt.fwd">
+          <div style="display:grid;grid-template-columns:170px 1fr;gap:1rem;min-height:320px;align-items:start">
+            <div style="border-right:1px solid var(--border);padding-right:0.75rem;display:flex;flex-direction:column;gap:0.35rem">
+            <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="extStatusTab==='available' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="extStatusTab='available'">Available</button>
+            <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="extStatusTab==='away' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="extStatusTab='away'">Away</button>
+            <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="extStatusTab==='dnd' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="extStatusTab='dnd'">Do Not Disturb</button>
+            <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="extStatusTab==='exceptions' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="extStatusTab='exceptions'">Exceptions</button>
+          </div>
+          <div>
+            <!-- Available -->
+            <div x-show="extStatusTab==='available'" class="form-grid">
+              <div class="field span-2" style="border-bottom:1px solid var(--border);padding-bottom:0.3rem;font-weight:600;font-size:0.88rem">Unanswered Calls</div>
+              <div class="field"><label>No Answer Timeout (sec)</label><input type="number" min="5" max="120" x-model.number="editExt.fwd.available.no_answer_timeout" /></div>
+              <div class="field"></div>
+              <div class="field"><label>Forward external calls to</label>
+                <select x-model="editExt.fwd.available.no_answer_ext_dest"><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+              </div>
+              <div class="field" x-show="editExt.fwd.available.no_answer_ext_dest==='extension' || editExt.fwd.available.no_answer_ext_dest==='external'"><label>Target</label><input x-model="editExt.fwd.available.no_answer_ext_target" placeholder="Ext or E.164" /></div>
+              <div class="field" x-show="editExt.fwd.available.no_answer_ext_dest!=='extension' && editExt.fwd.available.no_answer_ext_dest!=='external'"></div>
+              <div class="field"><label>Forward internal calls to</label>
+                <select x-model="editExt.fwd.available.no_answer_int_dest"><option value="same">Same as external calls</option><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+              </div>
+              <div class="field" x-show="editExt.fwd.available.no_answer_int_dest==='extension' || editExt.fwd.available.no_answer_int_dest==='external'"><label>Target</label><input x-model="editExt.fwd.available.no_answer_int_target" placeholder="Ext or E.164" /></div>
+
+              <div class="field span-2" style="border-bottom:1px solid var(--border);padding-bottom:0.3rem;margin-top:0.4rem;font-weight:600;font-size:0.88rem">Busy or Not Registered</div>
+              <div class="field"><label>Forward external calls to</label>
+                <select x-model="editExt.fwd.available.busy_ext_dest"><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+              </div>
+              <div class="field" x-show="editExt.fwd.available.busy_ext_dest==='extension' || editExt.fwd.available.busy_ext_dest==='external'"><label>Target</label><input x-model="editExt.fwd.available.busy_ext_target" placeholder="Ext or E.164" /></div>
+              <div class="field" x-show="editExt.fwd.available.busy_ext_dest!=='extension' && editExt.fwd.available.busy_ext_dest!=='external'"></div>
+              <div class="field"><label>Forward internal calls to</label>
+                <select x-model="editExt.fwd.available.busy_int_dest"><option value="same">Same as external calls</option><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+              </div>
+              <div class="field" x-show="editExt.fwd.available.busy_int_dest==='extension' || editExt.fwd.available.busy_int_dest==='external'"><label>Target</label><input x-model="editExt.fwd.available.busy_int_target" placeholder="Ext or E.164" /></div>
+
+              <div class="field span-2" style="border-bottom:1px solid var(--border);padding-bottom:0.3rem;margin-top:0.4rem;font-weight:600;font-size:0.88rem">General Options</div>
+              <div class="field span-2" style="display:flex;flex-direction:column;gap:0.4rem">
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="editExt.fwd.available.ring_mobile" style="width:auto" /> Also ring my mobile</label>
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="editExt.fwd.available.logout_queues" style="width:auto" /> Log out from queues</label>
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="editExt.fwd.available.accept_ring_groups" style="width:auto" /> Accept calls from Ring Groups</label>
+              </div>
+            </div>
+
+            <!-- Away -->
+            <div x-show="extStatusTab==='away'" class="form-grid">
+              <div class="field"><label>Forward external calls to</label>
+                <select x-model="editExt.fwd.away.ext_dest"><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+              </div>
+              <div class="field" x-show="editExt.fwd.away.ext_dest==='extension' || editExt.fwd.away.ext_dest==='external'"><label>Target</label><input x-model="editExt.fwd.away.ext_target" placeholder="Ext or E.164" /></div>
+              <div class="field" x-show="editExt.fwd.away.ext_dest!=='extension' && editExt.fwd.away.ext_dest!=='external'"></div>
+              <div class="field"><label>Forward internal calls to</label>
+                <select x-model="editExt.fwd.away.int_dest"><option value="same">Same as external calls</option><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+              </div>
+              <div class="field" x-show="editExt.fwd.away.int_dest==='extension' || editExt.fwd.away.int_dest==='external'"><label>Target</label><input x-model="editExt.fwd.away.int_target" placeholder="Ext or E.164" /></div>
+              <div class="field span-2" style="display:flex;flex-direction:column;gap:0.4rem;margin-top:0.4rem">
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="editExt.fwd.away.logout_queues" style="width:auto" /> Log out from queues</label>
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="editExt.fwd.away.accept_ring_groups" style="width:auto" /> Accept calls from Ring Groups</label>
+              </div>
+            </div>
+
+            <!-- Do Not Disturb -->
+            <div x-show="extStatusTab==='dnd'" class="form-grid">
+              <div class="field"><label>Forward external calls to</label>
+                <select x-model="editExt.fwd.dnd.ext_dest"><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+              </div>
+              <div class="field" x-show="editExt.fwd.dnd.ext_dest==='extension' || editExt.fwd.dnd.ext_dest==='external'"><label>Target</label><input x-model="editExt.fwd.dnd.ext_target" placeholder="Ext or E.164" /></div>
+              <div class="field" x-show="editExt.fwd.dnd.ext_dest!=='extension' && editExt.fwd.dnd.ext_dest!=='external'"></div>
+              <div class="field"><label>Forward internal calls to</label>
+                <select x-model="editExt.fwd.dnd.int_dest"><option value="same">Same as external calls</option><option value="voicemail">Voicemail</option><option value="extension">Extension</option><option value="mobile">My Mobile</option><option value="external">External Number</option><option value="busy">Busy / Drop</option></select>
+              </div>
+              <div class="field" x-show="editExt.fwd.dnd.int_dest==='extension' || editExt.fwd.dnd.int_dest==='external'"><label>Target</label><input x-model="editExt.fwd.dnd.int_target" placeholder="Ext or E.164" /></div>
+              <div class="field span-2" style="display:flex;flex-direction:column;gap:0.4rem;margin-top:0.4rem">
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="editExt.fwd.dnd.logout_queues" style="width:auto" /> Log out from queues</label>
+                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" x-model="editExt.fwd.dnd.accept_ring_groups" style="width:auto" /> Accept calls from Ring Groups</label>
+              </div>
+            </div>
+
+            <!-- Exceptions -->
+            <div x-show="extStatusTab==='exceptions'">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.6rem">
+                <span style="font-size:0.86rem;color:var(--muted)">Route matching callers directly regardless of status</span>
+                <button type="button" class="btn" style="padding:0.25rem 0.6rem;font-size:0.8rem" @click="editExt.fwd.exceptions.push({ caller_pattern:'', during:'all_day', start_time:'08:00', end_time:'17:00', dest_type:'extension', dest_target:'' })">+ Add Exception</button>
+              </div>
+              <template x-for="(ex, idx) in editExt.fwd.exceptions" :key="idx">
+                <div style="display:grid;grid-template-columns:1.1fr 1fr 1fr 1fr auto;gap:0.4rem;align-items:center;margin-bottom:0.45rem;padding:0.45rem;border:1px solid var(--border);border-radius:6px">
+                  <input x-model="ex.caller_pattern" placeholder="Caller (e.g. +1555*)" />
+                  <select x-model="ex.during">
+                    <option value="all_day">All Day</option>
+                    <option value="office_hours">Office Hours</option>
+                    <option value="out_of_office">Out of Office</option>
+                    <option value="specific_hours">Specific Hours</option>
+                  </select>
+                  <select x-model="ex.dest_type">
+                    <option value="voicemail">Voicemail</option>
+                    <option value="extension">Extension</option>
+                    <option value="mobile">My Mobile</option>
+                    <option value="external">External</option>
+                    <option value="busy">Busy / Drop</option>
+                  </select>
+                  <input x-model="ex.dest_target" placeholder="Target" />
+                  <button type="button" class="btn-danger" style="padding:0.25rem 0.5rem" @click="editExt.fwd.exceptions.splice(idx, 1)">×</button>
+                  <div x-show="ex.during==='specific_hours'" style="grid-column:1 / -1;display:flex;gap:0.5rem;align-items:center;font-size:0.8rem">
+                    <span>From</span><input type="time" x-model="ex.start_time" style="width:auto" />
+                    <span>To</span><input type="time" x-model="ex.end_time" style="width:auto" />
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+          </div>
         </div>
-        <div class="field span-2"><label>Personal Voicemail Box</label>
-          <select name="voicemail_box_id"><option value="">-- Auto-create personal VM (Recommended) --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+
+        <!-- TAB 3: SCHEDULE -->
+        <div x-show="extModalTab==='schedule' && editExt.sched">
+          <div style="display:flex;gap:1.25rem;margin-bottom:0.85rem">
+            <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer"><input type="radio" value="location" x-model="editExt.sched.mode" style="width:auto" /> Use Location Hours</label>
+            <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer"><input type="radio" value="specific" x-model="editExt.sched.mode" style="width:auto" /> Specific Hours (Override Location)</label>
+          </div>
+          <table x-show="editExt.sched.mode==='specific'">
+            <thead><tr><th>Day</th><th>Open</th><th>Close</th><th>Break Open</th><th>Break Close</th></tr></thead>
+            <tbody>
+              <template x-for="d in ['mon','tue','wed','thu','fri','sat','sun']" :key="d">
+                <tr>
+                  <td><label style="display:flex;align-items:center;gap:0.4rem;text-transform:uppercase;font-size:0.82rem"><input type="checkbox" x-model="editExt.sched.days[d].enabled" style="width:auto" /> <span x-text="d"></span></label></td>
+                  <td><input type="time" x-model="editExt.sched.days[d].open" :disabled="!editExt.sched.days[d].enabled" /></td>
+                  <td><input type="time" x-model="editExt.sched.days[d].close" :disabled="!editExt.sched.days[d].enabled" /></td>
+                  <td><input type="time" x-model="editExt.sched.days[d].break_open" :disabled="!editExt.sched.days[d].enabled" /></td>
+                  <td><input type="time" x-model="editExt.sched.days[d].break_close" :disabled="!editExt.sched.days[d].enabled" /></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
         </div>
-        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Changes</button></div>
+
+        <!-- TAB 4: IP PHONE -->
+        <div x-show="extModalTab==='ip_phone'" style="padding:1rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.88rem">
+          Hardware IP Phone settings (MAC provisioning, codecs, and line keys) will be expanded here when configuring phones.
+        </div>
+
+        <!-- TAB 5: BLF -->
+        <div x-show="extModalTab==='blf'" style="padding:1rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.88rem">
+          BLF / DSS key assignments for this user's desk phone will be expanded here when configuring phones.
+        </div>
+
+        <!-- TAB 6: VOICEMAIL -->
+        <div class="form-grid" x-show="extModalTab==='voicemail'">
+          <div class="field span-2">
+            <input type="hidden" name="voicemail_enabled" :value="editExt.voicemail_enabled ? '1' : '0'" />
+            <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer">
+              <input type="checkbox" x-model="editExt.voicemail_enabled" style="width:auto" />
+              Enable Voicemail
+            </label>
+          </div>
+          <div class="field"><label>Personal Voicemail Box</label>
+            <select name="voicemail_box_id" x-model="editExt.voicemail_box_id"><option value="">-- Auto-create personal VM (Recommended) --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+          </div>
+          <div class="field"><label>Voicemail PIN (4-8 digits)</label>
+            <input name="vm_pin" x-model="editExt.vm_pin" pattern="\d{4,8}" maxlength="8" placeholder="6-digit PIN" />
+          </div>
+          <div class="field span-2"><label>Email Options</label>
+            <select name="vm_email_mode" x-model="editExt.vm_email_mode">
+              <option value="none">No email notification</option>
+              <option value="notify_only">Send email notification only (no attachment)</option>
+              <option value="attach_keep">Send voicemail as attachment (keep in voicemail box)</option>
+              <option value="attach_delete">Send voicemail as attachment and delete (Default)</option>
+            </select>
+          </div>
+          <div class="field"><label>Choose Greeting</label>
+            <select name="vm_greeting_mode" x-model="editExt.vm_greeting_mode">
+              <option value="tts">Text-to-Speech (TTS)</option>
+              <option value="prompt">Uploaded / Recorded Audio Greeting</option>
+            </select>
+          </div>
+          <div class="field" x-show="editExt.vm_greeting_mode==='prompt'"><label>Greeting Audio File (or dial *98 to record)</label>
+            <select name="vm_greeting_prompt_id" x-model="editExt.vm_greeting_prompt_id">
+              <option value="">-- Select Greeting --</option>
+              {{range .AudioPrompts}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+            </select>
+          </div>
+          <div class="field span-2" x-show="editExt.vm_greeting_mode==='tts'"><label>TTS Greeting Text</label>
+            <input name="vm_tts_text" x-model="editExt.vm_tts_text" placeholder="You have reached my voicemail. Please leave a message after the tone." />
+          </div>
+        </div>
+
+        <!-- TAB 7: OPTIONS -->
+        <div class="form-grid" x-show="extModalTab==='options'">
+          <div class="field span-2"><label>Call Recording Policy</label>
+            <select name="record_calls_mode" x-model="editExt.record_calls_mode">
+              <option value="off">Off (User can start/stop on any call)</option>
+              <option value="all">All Calls (Policy-enforced, user cannot stop)</option>
+              <option value="external">External Calls Only (Policy-enforced on external; user can start/stop on internal)</option>
+            </select>
+          </div>
+          <div class="field span-2" style="padding:0.85rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.85rem">
+            Future per-user options (Microsoft 365 SSO / presence sync, hot desking, etc.) will appear here.
+          </div>
+        </div>
+
+        <div class="modal-actions" style="margin-top:1rem"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Changes</button></div>
       </form>
     </div>
 
@@ -1409,6 +2186,9 @@
         <div class="field"><label>Overflow Voicemail Box</label>
           <select name="overflow_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
+        <div class="field span-2"><label>TTS Greeting (optional, uses default if blank)</label>
+          <input name="tts_text" placeholder="Thank you for calling. Please hold while we connect your call." />
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Ring Group</button></div>
       </form>
     </div>
@@ -1443,6 +2223,22 @@
         <div class="field"><label>Overflow Voicemail Box</label>
           <select name="overflow_id" x-model="editRG.overflow"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
+        <div class="field span-2"><label>TTS Greeting (optional)</label>
+          <input name="tts_text" x-model="editRG.tts_text" placeholder="Thank you for calling. Please hold while we connect your call." />
+        </div>
+        <div class="field span-2">
+          <label>Assigned DIDs</label>
+          <input type="hidden" name="assigned_dids" :value="(editRG.assigned_dids || []).join(',')" />
+          <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.35rem">
+            <template x-for="num in (editRG.assigned_dids || [])" :key="num">
+              <span class="badge" style="cursor:pointer" @click="editRG.assigned_dids = editRG.assigned_dids.filter(x => x !== num)" x-text="num + ' ×'"></span>
+            </template>
+          </div>
+          <select @change="if($event.target.value && !(editRG.assigned_dids||[]).includes($event.target.value)){ editRG.assigned_dids.push($event.target.value); } $event.target.value='';">
+            <option value="">+ Assign DID to this Ring Group...</option>
+            {{range .DIDs}}<option value="{{.Number}}">{{.Number}}{{if .Label}} ({{.Label}}){{end}}</option>{{end}}
+          </select>
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Ring Group</button></div>
       </form>
     </div>
@@ -1475,6 +2271,9 @@
         </div>
         <div class="field"><label>Timeout Voicemail Box</label>
           <select name="timeout_dest_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="field span-2"><label>TTS Greeting (used if no Audio Prompt is set)</label>
+          <input name="tts_text" placeholder="Welcome. Please listen carefully to the following options." />
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create IVR</button></div>
       </form>
@@ -1510,6 +2309,22 @@
         <div class="field"><label>Timeout Voicemail Box</label>
           <select name="timeout_dest_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
+        <div class="field span-2"><label>TTS Greeting (used if no Audio Prompt is set)</label>
+          <input name="tts_text" x-model="editIVR.tts_text" placeholder="Welcome. Please listen carefully to the following options." />
+        </div>
+        <div class="field span-2">
+          <label>Assigned DIDs</label>
+          <input type="hidden" name="assigned_dids" :value="(editIVR.assigned_dids || []).join(',')" />
+          <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.35rem">
+            <template x-for="num in (editIVR.assigned_dids || [])" :key="num">
+              <span class="badge" style="cursor:pointer" @click="editIVR.assigned_dids = editIVR.assigned_dids.filter(x => x !== num)" x-text="num + ' ×'"></span>
+            </template>
+          </div>
+          <select @change="if($event.target.value && !(editIVR.assigned_dids||[]).includes($event.target.value)){ editIVR.assigned_dids.push($event.target.value); } $event.target.value='';">
+            <option value="">+ Assign DID to this IVR...</option>
+            {{range .DIDs}}<option value="{{.Number}}">{{.Number}}{{if .Label}} ({{.Label}}){{end}}</option>{{end}}
+          </select>
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save IVR</button></div>
       </form>
     </div>
@@ -1542,6 +2357,15 @@
         <div class="field"><label>Max Wait (seconds)</label><input name="max_wait_sec" type="number" value="120" /></div>
         <div class="field"><label>Overflow Voicemail Box</label>
           <select name="overflow_id"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="field span-2"><label>TTS Greeting (used if no MOH Audio Prompt is set)</label>
+          <input name="tts_text" placeholder="All agents are currently busy. Please stay on the line." />
+        </div>
+        <div class="field span-2">
+          <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer">
+            <input type="checkbox" name="record_calls" style="width:auto" />
+            Record Calls (Policy-Enforced)
+          </label>
         </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Queue</button></div>
       </form>
@@ -1577,6 +2401,28 @@
         <div class="field"><label>Overflow Voicemail Box</label>
           <select name="overflow_id" x-model="editQueue.overflow"><option value="">-- None --</option>{{range .VoicemailBoxes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
         </div>
+        <div class="field span-2"><label>TTS Greeting (used if no MOH Audio Prompt is set)</label>
+          <input name="tts_text" x-model="editQueue.tts_text" placeholder="All agents are currently busy. Please stay on the line." />
+        </div>
+        <div class="field span-2">
+          <label>Assigned DIDs</label>
+          <input type="hidden" name="assigned_dids" :value="(editQueue.assigned_dids || []).join(',')" />
+          <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.35rem">
+            <template x-for="num in (editQueue.assigned_dids || [])" :key="num">
+              <span class="badge" style="cursor:pointer" @click="editQueue.assigned_dids = editQueue.assigned_dids.filter(x => x !== num)" x-text="num + ' ×'"></span>
+            </template>
+          </div>
+          <select @change="if($event.target.value && !(editQueue.assigned_dids||[]).includes($event.target.value)){ editQueue.assigned_dids.push($event.target.value); } $event.target.value='';">
+            <option value="">+ Assign DID to this Queue...</option>
+            {{range .DIDs}}<option value="{{.Number}}">{{.Number}}{{if .Label}} ({{.Label}}){{end}}</option>{{end}}
+          </select>
+        </div>
+        <div class="field span-2">
+          <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer">
+            <input type="checkbox" name="record_calls" x-model="editQueue.record_calls" style="width:auto" />
+            Record Calls (Policy-Enforced)
+          </label>
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Queue</button></div>
       </form>
     </div>
@@ -1598,6 +2444,19 @@
         <input type="hidden" name="id" :value="editConf.id" />
         <div class="field"><label>4-Digit Room Number</label><input name="number" x-model="editConf.number" pattern="\d{4}" maxlength="4" required /></div>
         <div class="field"><label>Room Name</label><input name="name" x-model="editConf.name" required /></div>
+        <div class="field span-2">
+          <label>Assigned DIDs</label>
+          <input type="hidden" name="assigned_dids" :value="(editConf.assigned_dids || []).join(',')" />
+          <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.35rem">
+            <template x-for="num in (editConf.assigned_dids || [])" :key="num">
+              <span class="badge" style="cursor:pointer" @click="editConf.assigned_dids = editConf.assigned_dids.filter(x => x !== num)" x-text="num + ' ×'"></span>
+            </template>
+          </div>
+          <select @change="if($event.target.value && !(editConf.assigned_dids||[]).includes($event.target.value)){ editConf.assigned_dids.push($event.target.value); } $event.target.value='';">
+            <option value="">+ Assign DID to this Conference Room...</option>
+            {{range .DIDs}}<option value="{{.Number}}">{{.Number}}{{if .Label}} ({{.Label}}){{end}}</option>{{end}}
+          </select>
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Room</button></div>
       </form>
     </div>
@@ -1651,9 +2510,9 @@
     <!-- Edit Trunk (with Inbound DIDs tab) -->
     <div class="modal" x-show="modal === 'edit-trunk'">
       <div class="modal-header"><h3>Edit Trunk: <span x-text="editTrunk.name"></span></h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <nav class="page-nav" style="margin-bottom:0.9rem">
-        <button type="button" :class="{active: trunkModalTab==='general'}" @click="trunkModalTab='general'">General</button>
-        <button type="button" :class="{active: trunkModalTab==='dids'}" @click="trunkModalTab='dids'">Inbound DIDs</button>
+      <nav class="page-nav" style="display:flex;flex-direction:row;gap:0.4rem;margin-bottom:0.9rem;border-bottom:1px solid var(--border);padding-bottom:0.5rem">
+        <button type="button" style="width:auto" :class="{active: trunkModalTab==='general'}" @click="trunkModalTab='general'">General</button>
+        <button type="button" style="width:auto" :class="{active: trunkModalTab==='dids'}" @click="trunkModalTab='dids'">Inbound DIDs</button>
       </nav>
       <form class="form-grid" method="POST" action="/trunks/update" x-show="trunkModalTab==='general'">
         <input type="hidden" name="id" :value="editTrunk.id" />
@@ -1747,7 +2606,7 @@
         <div class="field"><label>Dial Pattern</label><input name="pattern" placeholder="* or +1*" required /></div>
         <div class="field"><label>Call From Extensions (blank = All)</label><input name="from_extensions" placeholder="1337,1530" /></div>
         <div class="field"><label>Exact Number Length (0 = Any)</label><input name="number_length" type="number" value="0" /></div>
-        <div class="field"><label>Route 1 (Primary Trunk)</label><select name="trunk_id" required>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
+        <div class="field"><label>Route 1 (Fallback Trunk if DID has no pinned trunk)</label><select name="trunk_id" required>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
         <div class="field"><label>Route 2 (Failover Trunk)</label><select name="failover_trunk_id"><option value="">-- Blocked --</option>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
         <div class="field"><label>Strip Digits</label><input name="strip_digits" type="number" value="0" /></div>
         <div class="field"><label>Prepend</label><input name="prepend" /></div>
@@ -1764,12 +2623,93 @@
         <div class="field"><label>Dial Pattern</label><input name="pattern" x-model="editOutbound.pattern" required /></div>
         <div class="field"><label>Call From Extensions (blank = All)</label><input name="from_extensions" x-model="editOutbound.from_extensions" placeholder="1337,1530" /></div>
         <div class="field"><label>Exact Number Length (0 = Any)</label><input name="number_length" type="number" x-model="editOutbound.number_length" /></div>
-        <div class="field"><label>Route 1 (Primary Trunk)</label><select name="trunk_id" x-model="editOutbound.trunk_id" required>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
+        <div class="field"><label>Route 1 (Fallback Trunk if DID has no pinned trunk)</label><select name="trunk_id" x-model="editOutbound.trunk_id" required>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
         <div class="field"><label>Route 2 (Failover Trunk)</label><select name="failover_trunk_id" x-model="editOutbound.failover_trunk_id"><option value="">-- Blocked --</option>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
         <div class="field"><label>Strip Digits</label><input name="strip_digits" type="number" x-model="editOutbound.strip_digits" /></div>
         <div class="field"><label>Prepend</label><input name="prepend" x-model="editOutbound.prepend" /></div>
         <div class="field"><label>Priority (lower runs first)</label><input name="priority" type="number" x-model="editOutbound.priority" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Route</button></div>
+      </form>
+    </div>
+
+    <!-- New DID -->
+    <div class="modal" x-show="modal === 'new-did'">
+      <div class="modal-header"><h3>New DID Number</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/dids/create" x-data="{ tType: 'extension', tID: '', tQ: '' }">
+        <div class="field"><label>DID Number (E.164)</label><input name="number" placeholder="+15551234567" required /></div>
+        <div class="field"><label>Label (e.g. State / Area)</label><input name="label" placeholder="TX - Dallas" /></div>
+        <div class="field span-2"><label>Pinned SIP Trunk</label>
+          <select name="trunk_id"><option value="">-- Use Outbound Route Fallback --</option>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="field span-2"><label>Call Handling Target (1-to-1 Inbound Route)</label>
+          <select name="target_type" x-model="tType" @change="tID=''; tQ=''">
+            <option value="">-- Unassigned --</option>
+            <option value="extension">Extension</option>
+            <option value="ring_group">Ring Group</option>
+            <option value="ivr">Digital Receptionist (IVR)</option>
+            <option value="queue">Call Queue</option>
+            <option value="conference">Conference Room</option>
+            <option value="location">Location</option>
+          </select>
+        </div>
+        <div class="field span-2" x-show="tType">
+          <label>Target (search by number or name)</label>
+          <input type="hidden" name="target_id" :value="tID" />
+          <div x-show="tID" style="margin-bottom:0.35rem">
+            <span class="badge" style="cursor:pointer" @click="tID=''" x-text="targetDisplay(tType, tID) + ' ×'"></span>
+          </div>
+          <input x-model="tQ" placeholder="Search by number or name (e.g. 1001 or Row)..." />
+          <div style="max-height:120px;overflow-y:auto;border:1px solid var(--border);border-radius:5px;margin-top:0.25rem;background:var(--input-bg)">
+            <template x-for="item in searchTargets(tType, tQ)" :key="item.number">
+              <div style="display:flex;justify-content:space-between;padding:0.3rem 0.5rem;font-size:0.85rem;border-bottom:1px solid var(--border);cursor:pointer" @click="tID = String(item.number); tQ = ''">
+                <span x-text="item.number + ' — ' + item.name"></span>
+                <span style="font-size:0.75rem;color:var(--accent)">Select</span>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create DID</button></div>
+      </form>
+    </div>
+
+    <!-- Edit DID -->
+    <div class="modal" x-show="modal === 'edit-did'">
+      <div class="modal-header"><h3>Edit DID Number</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/dids/update">
+        <input type="hidden" name="id" :value="editDID.id" />
+        <div class="field"><label>DID Number (E.164)</label><input name="number" x-model="editDID.number" required /></div>
+        <div class="field"><label>Label (e.g. State / Area)</label><input name="label" x-model="editDID.label" /></div>
+        <div class="field span-2"><label>Pinned SIP Trunk</label>
+          <select name="trunk_id" x-model="editDID.trunk_id"><option value="">-- Use Outbound Route Fallback --</option>{{range .Trunks}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        </div>
+        <div class="field span-2"><label>Call Handling Target (1-to-1 Inbound Route)</label>
+          <select name="target_type" x-model="editDID.target_type" @change="editDID.target_id=''; editDID.tq=''">
+            <option value="">-- Unassigned --</option>
+            <option value="extension">Extension</option>
+            <option value="ring_group">Ring Group</option>
+            <option value="ivr">Digital Receptionist (IVR)</option>
+            <option value="queue">Call Queue</option>
+            <option value="conference">Conference Room</option>
+            <option value="location">Location</option>
+          </select>
+        </div>
+        <div class="field span-2" x-show="editDID.target_type">
+          <label>Target (search by number or name)</label>
+          <input type="hidden" name="target_id" :value="editDID.target_id" />
+          <div x-show="editDID.target_id" style="margin-bottom:0.35rem">
+            <span class="badge" style="cursor:pointer" @click="editDID.target_id=''" x-text="targetDisplay(editDID.target_type, editDID.target_id) + ' ×'"></span>
+          </div>
+          <input x-model="editDID.tq" placeholder="Search by number or name (e.g. 1001 or Row)..." />
+          <div style="max-height:120px;overflow-y:auto;border:1px solid var(--border);border-radius:5px;margin-top:0.25rem;background:var(--input-bg)">
+            <template x-for="item in searchTargets(editDID.target_type, editDID.tq)" :key="item.number">
+              <div style="display:flex;justify-content:space-between;padding:0.3rem 0.5rem;font-size:0.85rem;border-bottom:1px solid var(--border);cursor:pointer" @click="editDID.target_id = String(item.number); editDID.tq = ''">
+                <span x-text="item.number + ' — ' + item.name"></span>
+                <span style="font-size:0.75rem;color:var(--accent)">Select</span>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save DID</button></div>
       </form>
     </div>
 
@@ -1819,24 +2759,230 @@
       <div class="modal-header"><h3>New Location</h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/locations/create">
         <div class="field"><label>Location Name</label><input name="name" placeholder="Des Moines (IA)" required /></div>
-        <div class="field"><label>Site Code (auto-numbered, expands 2→3+ digits)</label><input name="site_code" value="{{.NextSiteCode}}" /></div>
-        <div class="field"><label>Timezone</label><input name="timezone" value="America/Chicago" /></div>
+        <div class="field"><label>Site Code (unique positive integer)</label><input name="site_code" type="number" min="1" step="1" value="{{.NextSiteCode}}" required /></div>
+        <div class="field"><label>Timezone</label>
+          <select name="timezone">
+            <option value="America/New_York">America/New_York (Eastern)</option>
+            <option value="America/Chicago" selected>America/Chicago (Central)</option>
+            <option value="America/Denver">America/Denver (Mountain)</option>
+            <option value="America/Phoenix">America/Phoenix (Arizona)</option>
+            <option value="America/Los_Angeles">America/Los_Angeles (Pacific)</option>
+            <option value="America/Anchorage">America/Anchorage (Alaska)</option>
+            <option value="Pacific/Honolulu">Pacific/Honolulu (Hawaii)</option>
+            <option value="America/Toronto">America/Toronto</option>
+            <option value="Europe/London">Europe/London</option>
+            <option value="UTC">UTC</option>
+          </select>
+        </div>
         <div class="field"><label>Default Caller ID</label><input name="default_caller_id" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Location</button></div>
       </form>
     </div>
 
     <!-- Edit Location -->
-    <div class="modal" x-show="modal === 'edit-loc'">
-      <div class="modal-header"><h3>Edit Location</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/locations/update">
+    <div class="modal" x-show="modal === 'edit-loc'" style="max-width:880px;width:95vw">
+      <div class="modal-header"><h3>Edit Location: <span x-text="editLoc.name"></span></h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <nav style="display:flex;gap:0.4rem;margin-bottom:0.9rem;border-bottom:1px solid var(--border);padding-bottom:0.5rem">
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="locModalTab==='general' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="locModalTab='general'">General &amp; Destinations</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="locModalTab==='schedule' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="locModalTab='schedule'">Schedule &amp; Holidays</button>
+      </nav>
+      <form method="POST" action="/locations/update" style="max-height:74vh;overflow-y:auto;padding-right:0.25rem">
         <input type="hidden" name="id" :value="editLoc.id" />
-        <div class="field"><label>Location Name</label><input name="name" x-model="editLoc.name" required /></div>
-        <div class="field"><label>Site Code</label><input name="site_code" x-model="editLoc.site_code" required /></div>
-        <div class="field"><label>Timezone</label><input name="timezone" x-model="editLoc.timezone" /></div>
-        <div class="field"><label>Default Caller ID</label><input name="default_caller_id" x-model="editLoc.cid" /></div>
-        <div class="field"><label>Emergency CID (E911)</label><input name="emergency_cid" x-model="editLoc.ecid" /></div>
-        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Location</button></div>
+        <input type="hidden" name="assigned_dids" :value="(editLoc.dids || []).join(',')" />
+        <input type="hidden" name="schedule_json" :value="JSON.stringify(editLoc.sched || {})" />
+        <input type="hidden" name="holidays_json" :value="JSON.stringify(editLoc.holidays || [])" />
+        <input type="hidden" name="routing_json" :value="JSON.stringify(editLoc.routing || {})" />
+
+        <div x-show="locModalTab==='general' && editLoc.routing">
+          <div class="form-grid">
+            <div class="field"><label>Location Name</label><input name="name" x-model="editLoc.name" required /></div>
+            <div class="field"><label>Site Code (unique integer)</label><input name="site_code" type="number" min="1" step="1" x-model="editLoc.site_code" required /></div>
+            <div class="field"><label>Timezone</label>
+              <select name="timezone" x-model="editLoc.timezone">
+                <option value="America/New_York">America/New_York (Eastern)</option>
+                <option value="America/Chicago">America/Chicago (Central)</option>
+                <option value="America/Denver">America/Denver (Mountain)</option>
+                <option value="America/Phoenix">America/Phoenix (Arizona)</option>
+                <option value="America/Los_Angeles">America/Los_Angeles (Pacific)</option>
+                <option value="America/Anchorage">America/Anchorage (Alaska)</option>
+                <option value="Pacific/Honolulu">Pacific/Honolulu (Hawaii)</option>
+                <option value="America/Toronto">America/Toronto</option>
+                <option value="Europe/London">Europe/London</option>
+                <option value="UTC">UTC</option>
+              </select>
+            </div>
+            <div class="field"><label>Default Caller ID</label><input name="default_caller_id" x-model="editLoc.cid" /></div>
+            <div class="field"><label>Emergency CID (E911)</label><input name="emergency_cid" x-model="editLoc.ecid" /></div>
+            <div class="field span-2">
+              <label>Assigned DID Number(s)</label>
+              <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
+                <template x-for="num in (editLoc.dids || [])" :key="num">
+                  <span class="badge" style="cursor:pointer" @click="editLoc.dids = editLoc.dids.filter(x => x !== num)" x-text="num + ' ×'"></span>
+                </template>
+              </div>
+              <select @change="if($event.target.value && !(editLoc.dids||[]).includes($event.target.value)){ editLoc.dids.push($event.target.value); } $event.target.value='';">
+                <option value="">+ Assign DID to this location...</option>
+                {{range .DIDs}}<option value="{{.Number}}">{{.Number}}{{if .Label}} ({{.Label}}){{end}}</option>{{end}}
+              </select>
+            </div>
+          </div>
+
+          <h4 style="margin:1rem 0 0.5rem;border-bottom:1px solid var(--border);padding-bottom:0.3rem">Destinations</h4>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.9rem">
+            <template x-for="st in [{k:'open', lbl:'When office is open route to'},{k:'closed', lbl:'When office is closed route to'},{k:'break', lbl:'When on break route to'},{k:'holiday', lbl:'When on holiday route to'}]" :key="st.k">
+              <div style="padding:0.75rem;border:1px solid var(--border);border-radius:8px;background:var(--input-bg)">
+                <div style="font-size:0.84rem;font-weight:600;margin-bottom:0.45rem" x-text="st.lbl"></div>
+                <select x-model="editLoc.routing[st.k].dest_type" @change="editLoc.routing[st.k].dest_id=''; editLoc.routing[st.k].q=''" style="margin-bottom:0.4rem">
+                  <option value="">-- Not Set --</option>
+                  <option value="hangup">End Call</option>
+                  <option value="extension">User Extension</option>
+                  <option value="voicemail">Voicemail Box</option>
+                  <option value="ring_group">Ring Group</option>
+                  <option value="ivr">Digital Receptionist (IVR)</option>
+                  <option value="queue">Call Queue</option>
+                  <option value="external">Forward to External</option>
+                </select>
+                <div x-show="editLoc.routing[st.k].dest_type === 'external'" style="margin-bottom:0.45rem">
+                  <input x-model="editLoc.routing[st.k].dest_id" placeholder="External E.164 (e.g. +15551234567)" />
+                </div>
+                <div x-show="editLoc.routing[st.k].dest_type && editLoc.routing[st.k].dest_type !== 'hangup' && editLoc.routing[st.k].dest_type !== 'external'" style="margin-bottom:0.45rem" x-data="{ open: false }">
+                  <div x-show="editLoc.routing[st.k].dest_id" style="margin-bottom:0.25rem">
+                    <span class="badge" style="cursor:pointer" @click="editLoc.routing[st.k].dest_id=''" x-text="targetDisplay(editLoc.routing[st.k].dest_type, editLoc.routing[st.k].dest_id) + ' ×'"></span>
+                  </div>
+                  <input x-model="editLoc.routing[st.k].q" @focus="open=true" @input="open=true" placeholder="Search by number or name..." />
+                  <div x-show="open && searchTargets(editLoc.routing[st.k].dest_type, editLoc.routing[st.k].q).length > 0" style="max-height:110px;overflow-y:auto;border:1px solid var(--border);border-radius:5px;margin-top:0.2rem;background:var(--card)">
+                    <template x-for="item in searchTargets(editLoc.routing[st.k].dest_type, editLoc.routing[st.k].q)" :key="item.number">
+                      <div style="display:flex;justify-content:space-between;padding:0.28rem 0.5rem;font-size:0.82rem;border-bottom:1px solid var(--border);cursor:pointer" @click="editLoc.routing[st.k].dest_id = String(item.number); editLoc.routing[st.k].q=''; open=false">
+                        <span x-text="item.number + ' — ' + item.name"></span>
+                        <span style="color:var(--accent)">Select</span>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+                <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.82rem;cursor:pointer;margin-bottom:0.35rem">
+                  <input type="checkbox" x-model="editLoc.routing[st.k].play_announcement" style="width:auto" />
+                  Play Announcement
+                </label>
+                <div x-show="editLoc.routing[st.k].play_announcement" style="display:flex;flex-direction:column;gap:0.35rem">
+                  <select x-model="editLoc.routing[st.k].prompt_id">
+                    <option value="">-- Use TTS Below --</option>
+                    {{range .AudioPrompts}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+                  </select>
+                  <input x-show="!editLoc.routing[st.k].prompt_id" x-model="editLoc.routing[st.k].tts_text" placeholder="TTS announcement text..." />
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <div x-show="locModalTab==='schedule' && editLoc.sched">
+          <div style="display:grid;grid-template-columns:165px 1fr;gap:1rem;min-height:280px;align-items:start">
+            <div style="border-right:1px solid var(--border);padding-right:0.75rem;display:flex;flex-direction:column;gap:0.35rem">
+              <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="locSchedTab==='office' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="locSchedTab='office'">Office Hours</button>
+              <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="locSchedTab==='breaks' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="locSchedTab='breaks'">Breaks</button>
+              <button type="button" class="btn-secondary" style="text-align:left;font-size:0.85rem" :style="locSchedTab==='holidays' ? 'border-color:var(--accent);color:var(--accent);font-weight:600' : ''" @click="locSchedTab='holidays'">Holidays</button>
+            </div>
+            <div>
+              <div x-show="locSchedTab==='office'">
+                <h4 style="margin-bottom:0.5rem">Office Hours (Open / Close)</h4>
+                <table>
+                  <thead><tr><th>Day</th><th>Open</th><th>Close</th></tr></thead>
+                  <tbody>
+                    <template x-for="d in ['mon','tue','wed','thu','fri','sat','sun']" :key="d">
+                      <tr>
+                        <td><label style="display:flex;align-items:center;gap:0.4rem;text-transform:uppercase;font-size:0.82rem"><input type="checkbox" x-model="editLoc.sched.days[d].enabled" style="width:auto" /> <span x-text="d"></span></label></td>
+                        <td><input type="time" x-model="editLoc.sched.days[d].open" :disabled="!editLoc.sched.days[d].enabled" /></td>
+                        <td><input type="time" x-model="editLoc.sched.days[d].close" :disabled="!editLoc.sched.days[d].enabled" /></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+              <div x-show="locSchedTab==='breaks'">
+                <h4 style="margin-bottom:0.5rem">Break Hours (Open / Close)</h4>
+                <table>
+                  <thead><tr><th>Day</th><th>Break Open</th><th>Break Close</th></tr></thead>
+                  <tbody>
+                    <template x-for="d in ['mon','tue','wed','thu','fri','sat','sun']" :key="d">
+                      <tr>
+                        <td style="text-transform:uppercase;font-size:0.82rem" x-text="d"></td>
+                        <td><input type="time" x-model="editLoc.sched.days[d].break_open" :disabled="!editLoc.sched.days[d].enabled" /></td>
+                        <td><input type="time" x-model="editLoc.sched.days[d].break_close" :disabled="!editLoc.sched.days[d].enabled" /></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+              <div x-show="locSchedTab==='holidays'">
+                <h4 style="margin-bottom:0.5rem">Holidays (Closed All Day)</h4>
+          <div style="display:flex;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.6rem;align-items:center">
+            <select x-model="editLoc.newHolType" style="width:auto">
+              <option value="yearly_date">Every Year (Fixed Date)</option>
+              <option value="yearly_nth">Every Year (Nth Weekday)</option>
+              <option value="once">One-Time Date</option>
+            </select>
+            <input x-show="editLoc.newHolType==='once'" type="date" x-model="editLoc.newHolDate" style="width:auto" />
+            <template x-if="editLoc.newHolType==='yearly_date'">
+              <div style="display:flex;gap:0.35rem;align-items:center">
+                <select x-model.number="editLoc.newHolMonth" style="width:auto">
+                  <option value="1">Jan</option><option value="2">Feb</option><option value="3">Mar</option><option value="4">Apr</option>
+                  <option value="5">May</option><option value="6">Jun</option><option value="7">Jul</option><option value="8">Aug</option>
+                  <option value="9">Sep</option><option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option>
+                </select>
+                <input type="number" min="1" max="31" x-model.number="editLoc.newHolDay" style="width:70px" />
+              </div>
+            </template>
+            <template x-if="editLoc.newHolType==='yearly_nth'">
+              <div style="display:flex;gap:0.35rem;align-items:center">
+                <select x-model.number="editLoc.newHolNth" style="width:auto">
+                  <option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="-1">Last</option>
+                </select>
+                <select x-model.number="editLoc.newHolWeekday" style="width:auto">
+                  <option value="0">Sun</option><option value="1">Mon</option><option value="2">Tue</option><option value="3">Wed</option>
+                  <option value="4">Thu</option><option value="5">Fri</option><option value="6">Sat</option>
+                </select>
+                <span style="font-size:0.82rem;color:var(--muted)">of</span>
+                <select x-model.number="editLoc.newHolMonth" style="width:auto">
+                  <option value="1">Jan</option><option value="2">Feb</option><option value="3">Mar</option><option value="4">Apr</option>
+                  <option value="5">May</option><option value="6">Jun</option><option value="7">Jul</option><option value="8">Aug</option>
+                  <option value="9">Sep</option><option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option>
+                </select>
+              </div>
+            </template>
+            <input x-model="editLoc.newHolName" placeholder="Holiday Name (e.g. Christmas / Thanksgiving)" style="flex:1;min-width:160px" />
+            <button type="button" class="btn" style="padding:0.35rem 0.7rem" @click="
+              if (editLoc.newHolType === 'once' && editLoc.newHolDate) {
+                editLoc.holidays.push({ type: 'once', date: editLoc.newHolDate, name: editLoc.newHolName || 'Holiday' });
+                editLoc.newHolDate = ''; editLoc.newHolName = '';
+              } else if (editLoc.newHolType === 'yearly_date') {
+                editLoc.holidays.push({ type: 'yearly_date', month: Number(editLoc.newHolMonth), day: Number(editLoc.newHolDay), name: editLoc.newHolName || 'Annual Holiday' });
+                editLoc.newHolName = '';
+              } else if (editLoc.newHolType === 'yearly_nth') {
+                editLoc.holidays.push({ type: 'yearly_nth', month: Number(editLoc.newHolMonth), nth: Number(editLoc.newHolNth), weekday: Number(editLoc.newHolWeekday), name: editLoc.newHolName || 'Annual Holiday' });
+                editLoc.newHolName = '';
+              }
+            ">+ Add Holiday</button>
+          </div>
+          <table>
+            <thead><tr><th>Rule</th><th>Holiday Name</th><th></th></tr></thead>
+            <tbody>
+              <template x-for="(h, idx) in (editLoc.holidays || [])" :key="idx">
+                <tr>
+                  <td>
+                    <code x-text="h.type === 'yearly_date' ? ('Every ' + ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][h.month] + ' ' + h.day) : (h.type === 'yearly_nth' ? ('Every ' + (h.nth === -1 ? 'Last' : ['','1st','2nd','3rd','4th'][h.nth]) + ' ' + ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][h.weekday] + ' of ' + ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][h.month]) : h.date)"></code>
+                  </td>
+                  <td x-text="h.name"></td>
+                  <td style="text-align:right"><button type="button" class="btn-danger" style="padding:0.2rem 0.5rem" @click="editLoc.holidays.splice(idx, 1)">Remove</button></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-actions" style="margin-top:1rem"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Location</button></div>
       </form>
     </div>
 
@@ -1847,6 +2993,9 @@
         <div class="field"><label>Mailbox Name</label><input name="name" placeholder="IA Reception VM" required /></div>
         <div class="field"><label>PIN</label><input name="pin" value="1234" /></div>
         <div class="field"><label>Email Notification</label><input name="email_to" placeholder="reception@example.com" /></div>
+        <div class="field span-2"><label>TTS Greeting (optional, uses default if blank)</label>
+          <input name="tts_text" placeholder="You have reached our voicemail. Please leave a message after the tone." />
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Mailbox</button></div>
       </form>
     </div>
@@ -1859,6 +3008,9 @@
         <div class="field"><label>Mailbox Name</label><input name="name" x-model="editVM.name" required /></div>
         <div class="field"><label>PIN</label><input name="pin" x-model="editVM.pin" required /></div>
         <div class="field"><label>Email Notification</label><input name="email_to" x-model="editVM.email" /></div>
+        <div class="field span-2"><label>TTS Greeting (optional)</label>
+          <input name="tts_text" x-model="editVM.tts_text" placeholder="You have reached our voicemail. Please leave a message after the tone." />
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Mailbox</button></div>
       </form>
     </div>

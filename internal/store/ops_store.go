@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"time"
 )
 
@@ -44,10 +45,29 @@ func (s *Store) InsertEventLog(level, category, message string) {
 
 // ListEventLogs returns recent system/telephony events.
 func (s *Store) ListEventLogs(limit int) ([]EventLog, error) {
+	return s.ListEventLogsFiltered(limit, "", "")
+}
+
+// ListEventLogsFiltered returns recent events optionally filtered by category and search query.
+func (s *Store) ListEventLogsFiltered(limit int, category, query string) ([]EventLog, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT id, level, category, message, created_at FROM event_logs ORDER BY id DESC LIMIT ?`, limit)
+	sqlStr := `SELECT id, level, category, message, created_at FROM event_logs WHERE 1=1`
+	var args []any
+	if category = strings.TrimSpace(category); category != "" {
+		sqlStr += ` AND category = ?`
+		args = append(args, category)
+	}
+	if query = strings.TrimSpace(query); query != "" {
+		like := "%" + query + "%"
+		sqlStr += ` AND (message LIKE ? OR category LIKE ? OR level LIKE ?)`
+		args = append(args, like, like, like)
+	}
+	sqlStr += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(sqlStr, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +85,8 @@ func (s *Store) ListEventLogs(limit int) ([]EventLog, error) {
 
 // InsertCallRecording stores call recording metadata.
 func (s *Store) InsertCallRecording(r CallRecording) error {
-	_, err := s.db.Exec(`INSERT INTO call_recordings (call_id, from_number, to_number, file_path, s3_key, duration_sec) VALUES (?, ?, ?, ?, ?, ?)`,
-		r.CallID, r.FromNumber, r.ToNumber, r.FilePath, r.S3Key, r.DurationSec)
+	_, err := s.db.Exec(`INSERT INTO call_recordings (call_id, from_number, to_number, file_path, s3_key, s3_url, duration_sec) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.CallID, r.FromNumber, r.ToNumber, r.FilePath, r.S3Key, r.S3URL, r.DurationSec)
 	return err
 }
 
@@ -75,7 +95,7 @@ func (s *Store) ListCallRecordings(limit int) ([]CallRecording, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT id, call_id, from_number, to_number, file_path, s3_key, duration_sec, created_at FROM call_recordings ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.db.Query(`SELECT id, call_id, from_number, to_number, file_path, s3_key, s3_url, duration_sec, created_at FROM call_recordings ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +103,7 @@ func (s *Store) ListCallRecordings(limit int) ([]CallRecording, error) {
 	var out []CallRecording
 	for rows.Next() {
 		var r CallRecording
-		if err := rows.Scan(&r.ID, &r.CallID, &r.FromNumber, &r.ToNumber, &r.FilePath, &r.S3Key, &r.DurationSec, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.CallID, &r.FromNumber, &r.ToNumber, &r.FilePath, &r.S3Key, &r.S3URL, &r.DurationSec, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -148,8 +168,10 @@ func (s *Store) ListCDRsForExtension(ext string, limit int) ([]CDR, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(`
-		SELECT id, call_id, direction, from_number, to_number, trunk_name, started_at, answered_at, ended_at, duration_sec, disposition
-		FROM cdrs WHERE from_number = ? OR to_number = ? ORDER BY started_at DESC LIMIT ?`, ext, ext, limit)
+		SELECT id, call_id, direction, from_number, to_number, did_called, route_path, ivr_option, answered_by, hangup_by,
+		       trunk_name, started_at, answered_at, ended_at, duration_sec, disposition,
+		       COALESCE((SELECT id FROM call_recordings cr WHERE cr.call_id = cdrs.call_id ORDER BY cr.id DESC LIMIT 1), 0)
+		FROM cdrs WHERE from_number = ? OR to_number = ? OR answered_by = ? ORDER BY started_at DESC LIMIT ?`, ext, ext, ext, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +179,7 @@ func (s *Store) ListCDRsForExtension(ext string, limit int) ([]CDR, error) {
 	var out []CDR
 	for rows.Next() {
 		var c CDR
-		if err := rows.Scan(&c.ID, &c.CallID, &c.Direction, &c.FromNumber, &c.ToNumber, &c.TrunkName, &c.StartedAt, &c.AnsweredAt, &c.EndedAt, &c.DurationSec, &c.Disposition); err != nil {
+		if err := rows.Scan(&c.ID, &c.CallID, &c.Direction, &c.FromNumber, &c.ToNumber, &c.DIDCalled, &c.RoutePath, &c.IVROption, &c.AnsweredBy, &c.HangupBy, &c.TrunkName, &c.StartedAt, &c.AnsweredAt, &c.EndedAt, &c.DurationSec, &c.Disposition, &c.RecordingID); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -186,4 +208,20 @@ func (s *Store) UpdatePersonalSettings(extNum, mobile, presence, fwdNoAns, fwdBu
 		}
 	}
 	return nil
+}
+
+// UpdateMySettings updates a user's self-service profile, default DID, status forwarding, and schedule.
+func (s *Store) UpdateMySettings(extNum, firstName, lastName, email, mobile, outboundCID, presence, forwardingJSON, scheduleJSON string) error {
+	if presence == "" {
+		presence = "available"
+	}
+	callerID := strings.TrimSpace(firstName + " " + lastName)
+	_, err := s.db.Exec(`
+		UPDATE extensions
+		SET first_name = ?, last_name = ?, caller_id = CASE WHEN ? != '' THEN ? ELSE caller_id END,
+		    email = ?, mobile_number = ?, outbound_cid = ?, presence_status = ?,
+		    forwarding_json = ?, schedule_json = ?
+		WHERE number = ?`,
+		firstName, lastName, callerID, callerID, email, mobile, outboundCID, presence, forwardingJSON, scheduleJSON, extNum)
+	return err
 }

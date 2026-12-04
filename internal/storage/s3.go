@@ -46,6 +46,24 @@ func NewS3Client(cfg S3Config) *S3Client {
 	}
 }
 
+// Enabled reports whether S3 credentials and bucket are configured.
+func (c *S3Client) Enabled() bool {
+	return c != nil && c.cfg.Enabled()
+}
+
+// ObjectURL returns the S3 object URL for objectKey.
+func (c *S3Client) ObjectURL(objectKey string) string {
+	if c == nil || !c.cfg.Enabled() {
+		return ""
+	}
+	endpoint := strings.TrimRight(c.cfg.Endpoint, "/")
+	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
+		endpoint = "https://" + endpoint
+	}
+	key := strings.TrimLeft(objectKey, "/")
+	return fmt.Sprintf("%s/%s/%s", endpoint, c.cfg.Bucket, key)
+}
+
 // PutFile uploads a local file to S3 under objectKey.
 func (c *S3Client) PutFile(ctx context.Context, objectKey, localPath, contentType string) error {
 	data, err := os.ReadFile(localPath)
@@ -64,12 +82,8 @@ func (c *S3Client) PutBytes(ctx context.Context, objectKey string, data []byte, 
 		contentType = "application/octet-stream"
 	}
 
-	endpoint := strings.TrimRight(c.cfg.Endpoint, "/")
-	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
-		endpoint = "https://" + endpoint
-	}
+	urlStr := c.ObjectURL(objectKey)
 	key := strings.TrimLeft(objectKey, "/")
-	urlStr := fmt.Sprintf("%s/%s/%s", endpoint, c.cfg.Bucket, key)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, urlStr, bytes.NewReader(data))
 	if err != nil {
@@ -88,6 +102,30 @@ func (c *S3Client) PutBytes(ctx context.Context, objectKey string, data []byte, 
 		return fmt.Errorf("s3 put %s failed (%d): %s", key, resp.StatusCode, string(body))
 	}
 	return nil
+}
+
+// GetObject fetches an object from S3 using AWS Signature Version 4.
+func (c *S3Client) GetObject(ctx context.Context, objectKey string) (io.ReadCloser, string, int64, error) {
+	if !c.Enabled() {
+		return nil, "", 0, fmt.Errorf("s3 storage is not configured")
+	}
+	urlStr := c.ObjectURL(objectKey)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	c.signRequest(req, nil)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		resp.Body.Close()
+		return nil, "", 0, fmt.Errorf("s3 get %s failed (%d): %s", objectKey, resp.StatusCode, string(body))
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
 }
 
 func (c *S3Client) signRequest(req *http.Request, payload []byte) {

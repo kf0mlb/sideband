@@ -2,7 +2,35 @@ package store
 
 import "time"
 
-// Location represents a physical site or branch with its own caller ID, site code, and timezone.
+// LocationHoliday represents a date or recurring rule when a location is closed all day.
+type LocationHoliday struct {
+	Type    string `json:"type,omitempty"` // once, yearly_date, yearly_nth
+	Date    string `json:"date,omitempty"` // YYYY-MM-DD (for once)
+	Month   int    `json:"month,omitempty"`   // 1..12
+	Day     int    `json:"day,omitempty"`     // 1..31
+	Nth     int    `json:"nth,omitempty"`     // 1..4 or -1 (last)
+	Weekday int    `json:"weekday,omitempty"` // 0=Sun..6=Sat
+	Name    string `json:"name"`
+}
+
+// LocationDestConfig configures the call routing destination and optional announcement for a location state.
+type LocationDestConfig struct {
+	DestType         string `json:"dest_type"` // "", hangup, extension, voicemail, ring_group, ivr, queue, external
+	DestID           string `json:"dest_id"`
+	PlayAnnouncement bool   `json:"play_announcement"`
+	PromptID         *int64 `json:"prompt_id,omitempty"`
+	TTSText          string `json:"tts_text,omitempty"`
+}
+
+// LocationRoutingConfig holds open/closed/break/holiday destinations for a location.
+type LocationRoutingConfig struct {
+	Open    LocationDestConfig `json:"open"`
+	Closed  LocationDestConfig `json:"closed"`
+	Break   LocationDestConfig `json:"break"`
+	Holiday LocationDestConfig `json:"holiday"`
+}
+
+// Location represents a physical site or branch with its own caller ID, site code, timezone, schedule, and DID routing.
 type Location struct {
 	ID              int64  `json:"id"`
 	Name            string `json:"name"`
@@ -10,17 +38,25 @@ type Location struct {
 	Timezone        string `json:"timezone"`
 	DefaultCallerID string `json:"default_caller_id"`
 	EmergencyCID    string `json:"emergency_cid"`
+	AssignedDIDs    string `json:"assigned_dids"`
+	ScheduleJSON    string `json:"schedule_json"`
+	HolidaysJSON    string `json:"holidays_json"`
+	RoutingJSON     string `json:"routing_json"`
 }
 
 // VoicemailBox is a standalone mailbox decoupled from user extensions so it can
 // attach to any user, ring group, call queue, or IVR without burning extensions.
 type VoicemailBox struct {
-	ID           int64     `json:"id"`
-	Name         string    `json:"name"`
-	PIN          string    `json:"pin"`
-	EmailTo      string    `json:"email_to"`
-	GreetingPath string    `json:"greeting_path"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID               int64     `json:"id"`
+	Name             string    `json:"name"`
+	PIN              string    `json:"pin"`
+	EmailTo          string    `json:"email_to"`
+	EmailMode        string    `json:"email_mode"` // none, notify_only, attach_keep, attach_delete
+	GreetingPath     string    `json:"greeting_path"`
+	GreetingMode     string    `json:"greeting_mode"` // tts, prompt
+	GreetingPromptID *int64    `json:"greeting_prompt_id"`
+	TTSText          string    `json:"tts_text"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // User represents a person in the organization.
@@ -50,15 +86,73 @@ type Extension struct {
 	CallerID       string    `json:"caller_id"`
 	MaxContacts     int       `json:"max_contacts"`
 	VoicemailBoxID  *int64    `json:"voicemail_box_id"`
-	PresenceStatus  string    `json:"presence_status"` // available, away, dnd, lunch, business_trip
-	ForwardNoAnswer string    `json:"forward_no_answer"`
-	ForwardBusy     string    `json:"forward_busy"`
-	Enabled         bool      `json:"enabled"`
+	PresenceStatus   string    `json:"presence_status"` // available, away, dnd
+	ForwardNoAnswer  string    `json:"forward_no_answer"`
+	ForwardBusy      string    `json:"forward_busy"`
+	ForwardingJSON   string    `json:"forwarding_json"`
+	ScheduleJSON     string    `json:"schedule_json"`
+	VoicemailEnabled bool      `json:"voicemail_enabled"`
+	RecordCallsMode  string    `json:"record_calls_mode"` // off, all, external
+	RecordCalls      bool      `json:"record_calls"`
+	Enabled          bool      `json:"enabled"`
 	CreatedAt      time.Time `json:"created_at"`
 
 	// Joined display fields
 	UserName     string `json:"user_name,omitempty"`
 	LocationName string `json:"location_name,omitempty"`
+}
+
+// ExtensionStatusRule defines forwarding and call-handling options for an extension status.
+type ExtensionStatusRule struct {
+	NoAnswerTimeout  int    `json:"no_answer_timeout,omitempty"`
+	NoAnswerExtDest  string `json:"no_answer_ext_dest,omitempty"`   // voicemail, extension, mobile, external, busy
+	NoAnswerExtTarget string `json:"no_answer_ext_target,omitempty"`
+	NoAnswerIntDest  string `json:"no_answer_int_dest,omitempty"`   // same, voicemail, extension, mobile, external, busy
+	NoAnswerIntTarget string `json:"no_answer_int_target,omitempty"`
+	BusyExtDest      string `json:"busy_ext_dest,omitempty"`
+	BusyExtTarget    string `json:"busy_ext_target,omitempty"`
+	BusyIntDest      string `json:"busy_int_dest,omitempty"`
+	BusyIntTarget    string `json:"busy_int_target,omitempty"`
+	ExtDest          string `json:"ext_dest,omitempty"` // for away / dnd
+	ExtTarget        string `json:"ext_target,omitempty"`
+	IntDest          string `json:"int_dest,omitempty"`
+	IntTarget        string `json:"int_target,omitempty"`
+	RingMobile       bool   `json:"ring_mobile,omitempty"`
+	LogoutQueues     bool   `json:"logout_queues,omitempty"`
+	AcceptRingGroups bool   `json:"accept_ring_groups"`
+}
+
+// CallExceptionRule routes calls matching CallerPattern and time window to a specific destination.
+type CallExceptionRule struct {
+	CallerPattern string `json:"caller_pattern"`
+	During        string `json:"during"` // all_day, office_hours, out_of_office, specific_hours
+	StartTime     string `json:"start_time,omitempty"`
+	EndTime       string `json:"end_time,omitempty"`
+	DestType      string `json:"dest_type"` // voicemail, extension, mobile, external, busy
+	DestTarget    string `json:"dest_target,omitempty"`
+}
+
+// ExtensionForwardingConfig holds per-status call handling rules and caller exceptions.
+type ExtensionForwardingConfig struct {
+	Available  ExtensionStatusRule `json:"available"`
+	Away       ExtensionStatusRule `json:"away"`
+	DND        ExtensionStatusRule `json:"dnd"`
+	Exceptions []CallExceptionRule `json:"exceptions"`
+}
+
+// DaySchedule represents open/close and break hours for a single weekday.
+type DaySchedule struct {
+	Enabled    bool   `json:"enabled"`
+	Open       string `json:"open"`
+	Close      string `json:"close"`
+	BreakOpen  string `json:"break_open,omitempty"`
+	BreakClose string `json:"break_close,omitempty"`
+}
+
+// ExtensionScheduleConfig holds office-hours schedule overrides for an extension.
+type ExtensionScheduleConfig struct {
+	Mode string                 `json:"mode"` // location, specific
+	Days map[string]DaySchedule `json:"days,omitempty"`
 }
 
 // Trunk represents an external SIP trunk (e.g., Twilio Elastic SIP Trunking or Yealink SBC).
@@ -139,6 +233,8 @@ type RingGroup struct {
 	RingTimeoutSec int    `json:"ring_timeout_sec"`
 	OverflowType   string `json:"overflow_type"` // voicemail, extension, hangup
 	OverflowID     string `json:"overflow_id"`
+	PromptID       *int64 `json:"prompt_id"`
+	TTSText        string `json:"tts_text"`
 }
 
 // IVROption maps a DTMF key ("1", "2", "*", etc.) to a destination.
@@ -153,6 +249,7 @@ type IVR struct {
 	Number          string `json:"number"`
 	Name            string `json:"name"`
 	PromptID        *int64 `json:"prompt_id"`
+	TTSText         string `json:"tts_text"`
 	TimeoutSec      int    `json:"timeout_sec"`
 	OptionsJSON     string `json:"options_json"`
 	TimeoutDestType string `json:"timeout_dest_type"`
@@ -170,6 +267,8 @@ type CallQueue struct {
 	MaxWaitSec   int    `json:"max_wait_sec"`
 	OverflowType string `json:"overflow_type"`
 	OverflowID   string `json:"overflow_id"`
+	TTSText      string `json:"tts_text"`
+	RecordCalls  bool   `json:"record_calls"`
 }
 
 // VoicemailMessage stores a recorded message in a standalone VoicemailBox.
@@ -178,6 +277,8 @@ type VoicemailMessage struct {
 	BoxID       int64     `json:"box_id"`
 	FromNumber  string    `json:"from_number"`
 	FilePath    string    `json:"file_path"`
+	S3Key       string    `json:"s3_key"`
+	S3URL       string    `json:"s3_url"`
 	DurationSec int       `json:"duration_sec"`
 	Heard       bool      `json:"heard"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -279,6 +380,7 @@ type CallRecording struct {
 	ToNumber    string    `json:"to_number"`
 	FilePath    string    `json:"file_path"`
 	S3Key       string    `json:"s3_key"`
+	S3URL       string    `json:"s3_url"`
 	DurationSec int       `json:"duration_sec"`
 	CreatedAt   time.Time `json:"created_at"`
 }
@@ -294,6 +396,18 @@ type CallStats struct {
 	InternalCalls   int `json:"internal_calls"`
 	TotalDuration   int `json:"total_duration_sec"`
 	AvgDurationSec  int `json:"avg_duration_sec"`
+}
+
+// DID represents an inbound/outbound phone number pinned to a specific SIP trunk and assignable to extensions.
+type DID struct {
+	ID         int64  `json:"id"`
+	Number     string `json:"number"`
+	Label      string `json:"label"`
+	TrunkID    *int64 `json:"trunk_id"`
+	TrunkName  string `json:"trunk_name,omitempty"`
+	AssignedTo string `json:"assigned_to,omitempty"`
+	TargetType string `json:"target_type"` // "", ring_group, ivr, queue, conference
+	TargetID   string `json:"target_id"`
 }
 
 // InboundRoute maps an incoming DID pattern to a destination (extension, ring_group, queue, ivr, voicemail).
@@ -331,10 +445,16 @@ type CDR struct {
 	Direction   string     `json:"direction"` // internal, inbound, outbound
 	FromNumber  string     `json:"from_number"`
 	ToNumber    string     `json:"to_number"`
+	DIDCalled   string     `json:"did_called"`
+	RoutePath   string     `json:"route_path"`
+	IVROption   string     `json:"ivr_option"`
+	AnsweredBy  string     `json:"answered_by"`
+	HangupBy    string     `json:"hangup_by"`
 	TrunkName   string     `json:"trunk_name"`
 	StartedAt   time.Time  `json:"started_at"`
 	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
 	EndedAt     *time.Time `json:"ended_at,omitempty"`
 	DurationSec int        `json:"duration_sec"`
 	Disposition string     `json:"disposition"` // answered, missed, busy, failed
+	RecordingID int64      `json:"recording_id,omitempty"`
 }

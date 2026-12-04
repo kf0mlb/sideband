@@ -37,6 +37,10 @@ func (s *Server) routeDestination(ctx context.Context, call *ActiveCall, fromNum
 	case "voicemail":
 		boxID, _ := strconv.ParseInt(destID, 10, 64)
 		return s.executeVoicemail(ctx, call, fromNum, boxID, legALocalPort)
+	case "conference":
+		if conf, err := s.store.GetConferenceRoomByNumber(destID); err == nil {
+			return s.joinPINProtectedConference(ctx, call, conf, legALocalPort)
+		}
 	case "hangup":
 		return fmt.Errorf("call ended by route")
 	}
@@ -56,6 +60,32 @@ func (s *Server) answerLegAForPBXMedia(call *ActiveCall, legALocalPort int) erro
 }
 
 func (s *Server) loadPromptOrTone(promptID *int64, freqHz float64, ms int) []byte {
+	return s.resolveGreetingOrTone(promptID, "", "", "", "", freqHz, ms)
+}
+
+func defaultGreeting(kind, name, number string) string {
+	label := strings.TrimSpace(name)
+	if label == "" {
+		label = number
+	}
+	if label == "" {
+		label = "our office"
+	}
+	switch kind {
+	case "voicemail", "extension":
+		return fmt.Sprintf("You have reached %s. Please leave a message after the tone.", label)
+	case "ring_group":
+		return fmt.Sprintf("Thank you for calling %s. Please hold while we connect your call.", label)
+	case "ivr":
+		return fmt.Sprintf("Welcome to %s. Please listen carefully to the following options.", label)
+	case "queue":
+		return fmt.Sprintf("Thank you for calling %s. All agents are currently busy. Please stay on the line for the next available representative.", label)
+	default:
+		return fmt.Sprintf("Thank you for calling %s.", label)
+	}
+}
+
+func (s *Server) resolveGreetingOrTone(promptID *int64, greetingPath, cacheKey, ttsText, defaultText string, freqHz float64, ms int) []byte {
 	if promptID != nil && *promptID > 0 {
 		if p, err := s.store.GetAudioPrompt(*promptID); err == nil {
 			if pcmu, loadErr := media.LoadWAVAsPCMU(p.FilePath); loadErr == nil {
@@ -63,11 +93,51 @@ func (s *Server) loadPromptOrTone(promptID *int64, freqHz float64, ms int) []byt
 			}
 		}
 	}
-	return media.GenerateBeepPCMU(freqHz, ms)
+	if greetingPath != "" {
+		if pcmu, loadErr := media.LoadWAVAsPCMU(greetingPath); loadErr == nil {
+			return pcmu
+		}
+	}
+	text := strings.TrimSpace(ttsText)
+	if text == "" {
+		text = strings.TrimSpace(defaultText)
+	}
+	if text != "" {
+		if pcmu, err := media.SynthesizeGreetingPCMU(cacheKey, text); err == nil && len(pcmu) > 0 {
+			return pcmu
+		} else if err != nil {
+			log.Printf("tts: synthesis failed (%s): %v", cacheKey, err)
+		}
+	}
+	if freqHz > 0 && ms > 0 {
+		return media.GenerateBeepPCMU(freqHz, ms)
+	}
+	return nil
 }
 
 func (s *Server) executeRingGroup(ctx context.Context, call *ActiveCall, fromNum string, rg *store.RingGroup, legALocalPort int) error {
+	call.appendRoute("Ring Group " + rg.Number)
+	if (rg.PromptID != nil && *rg.PromptID > 0) || strings.TrimSpace(rg.TTSText) != "" {
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err == nil {
+			if pcmu := s.resolveGreetingOrTone(rg.PromptID, "", "rg_"+rg.Number, rg.TTSText, defaultGreeting("ring_group", rg.Name, rg.Number), 0, 0); len(pcmu) > 0 {
+				playCtx, playCancel := context.WithTimeout(ctx, 15*time.Second)
+				call.Relay.PlayPCMU(playCtx, pcmu, false)
+				playCancel()
+			}
+		}
+	}
 	members := splitCSV(rg.Members)
+	var activeMembers []string
+	for _, m := range members {
+		if mExt, err := s.store.GetExtensionByNumber(m); err == nil {
+			fwd := parseExtensionForwarding(mExt)
+			if !activeStatusRule(mExt, fwd).AcceptRingGroups {
+				continue
+			}
+		}
+		activeMembers = append(activeMembers, m)
+	}
+	members = activeMembers
 	if len(members) == 0 {
 		return s.routeDestination(ctx, call, fromNum, rg.OverflowType, rg.OverflowID, legALocalPort)
 	}
@@ -117,6 +187,7 @@ func (s *Server) executeRingGroup(ctx context.Context, call *ActiveCall, fromNum
 }
 
 func (s *Server) executeIVR(ctx context.Context, call *ActiveCall, fromNum string, ivr *store.IVR, legALocalPort int) error {
+	call.appendRoute("IVR " + ivr.Number)
 	if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
 		return err
 	}
@@ -130,9 +201,15 @@ func (s *Server) executeIVR(ctx context.Context, call *ActiveCall, fromNum strin
 			}
 		}
 	})
-	defer call.Relay.SetLegAPacketHook(nil)
+	defer func() {
+		if call.Recorder != nil && call.RecordingActive {
+			call.Relay.SetLegAPacketHook(call.Recorder.PushLegA)
+		} else {
+			call.Relay.SetLegAPacketHook(nil)
+		}
+	}()
 
-	prompt := s.loadPromptOrTone(ivr.PromptID, 523.25, 600)
+	prompt := s.resolveGreetingOrTone(ivr.PromptID, "", "ivr_"+ivr.Number, ivr.TTSText, defaultGreeting("ivr", ivr.Name, ivr.Number), 523.25, 600)
 	playCtx, playCancel := context.WithCancel(ctx)
 	go call.Relay.PlayPCMU(playCtx, prompt, false)
 	defer playCancel()
@@ -149,10 +226,13 @@ func (s *Server) executeIVR(ctx context.Context, call *ActiveCall, fromNum strin
 	case d := <-digitCh:
 		playCancel()
 		if opt, ok := opts[d]; ok {
+			call.IVROption = d + " -> " + opt.DestType + ":" + opt.DestID
 			return s.routeDestination(ctx, call, fromNum, opt.DestType, opt.DestID, legALocalPort)
 		}
+		call.IVROption = d + " (invalid)"
 	case <-time.After(time.Duration(waitSec) * time.Second):
 		playCancel()
+		call.IVROption = "timeout"
 	case <-ctx.Done():
 		playCancel()
 		return ctx.Err()
@@ -165,6 +245,10 @@ func (s *Server) executeIVR(ctx context.Context, call *ActiveCall, fromNum strin
 }
 
 func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum string, q *store.CallQueue, legALocalPort int) error {
+	call.appendRoute("Queue " + q.Number)
+	if s.cfg.RecordCalls && q.RecordCalls {
+		s.ensureRecording(call, true)
+	}
 	if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
 		return err
 	}
@@ -175,6 +259,9 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 	// Listen for DTMF '1' so callers can opt into an automated queue callback.
 	callbackCh := make(chan struct{}, 1)
 	call.Relay.SetLegAPacketHook(func(pkt []byte) {
+		if call.Recorder != nil && call.RecordingActive {
+			call.Recorder.PushLegA(pkt)
+		}
 		if d, end, ok := media.ParseRFC2833DTMF(pkt); ok && end && d == "1" {
 			select {
 			case callbackCh <- struct{}{}:
@@ -182,9 +269,15 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 			}
 		}
 	})
-	defer call.Relay.SetLegAPacketHook(nil)
+	defer func() {
+		if call.Recorder != nil && call.RecordingActive {
+			call.Relay.SetLegAPacketHook(call.Recorder.PushLegA)
+		} else {
+			call.Relay.SetLegAPacketHook(nil)
+		}
+	}()
 
-	moh := s.loadPromptOrTone(q.MOHPromptID, 392.0, 800)
+	moh := s.resolveGreetingOrTone(q.MOHPromptID, "", "queue_"+q.Number, q.TTSText, defaultGreeting("queue", q.Name, q.Number), 392.0, 800)
 	mohCtx, mohCancel := context.WithCancel(ctx)
 	go call.Relay.PlayPCMU(mohCtx, moh, true)
 	defer mohCancel()
@@ -212,6 +305,12 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 
 		agent := agents[idx%len(agents)]
 		idx++
+		if aExt, err := s.store.GetExtensionByNumber(agent); err == nil {
+			fwd := parseExtensionForwarding(aExt)
+			if activeStatusRule(aExt, fwd).LogoutQueues {
+				continue
+			}
+		}
 		if !s.tracker.IsAgentAvailable(agent) {
 			time.Sleep(1 * time.Second)
 			continue
@@ -247,6 +346,20 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum string, boxID int64, legALocalPort int) error {
 	if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
 		return err
+	}
+
+	if box, bErr := s.store.GetVoicemailBox(boxID); bErr == nil {
+		var promptID *int64
+		gPath := box.GreetingPath
+		if box.GreetingMode == "prompt" && box.GreetingPromptID != nil && *box.GreetingPromptID > 0 {
+			promptID = box.GreetingPromptID
+			gPath = ""
+		}
+		if greeting := s.resolveGreetingOrTone(promptID, gPath, fmt.Sprintf("vm_%d", boxID), box.TTSText, defaultGreeting("voicemail", box.Name, ""), 0, 0); len(greeting) > 0 {
+			gCtx, gCancel := context.WithTimeout(ctx, 20*time.Second)
+			call.Relay.PlayPCMU(gCtx, greeting, false)
+			gCancel()
+		}
 	}
 
 	// Play short beep to signal recording start.
@@ -292,16 +405,41 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 			log.Printf("voicemail: write wav failed: %v", err)
 		} else {
 			dur := int(time.Since(start).Seconds())
-			_, _ = s.store.InsertVoicemailMessage(store.VoicemailMessage{
+			storedPath := filePath
+			s3Key := ""
+			s3URL := ""
+			if s.s3 != nil && s.s3.Enabled() {
+				now := time.Now()
+				key := fmt.Sprintf("voicemail/%d/%s_%s_%s.wav",
+					boxID,
+					now.Format("20060102"),
+					now.Format("150405"),
+					sanitizeS3Part(fromNum),
+				)
+				if upErr := s.s3.PutFile(context.Background(), key, filePath, "audio/wav"); upErr == nil {
+					s3Key = key
+					s3URL = s.s3.ObjectURL(key)
+					storedPath = ""
+				} else {
+					log.Printf("voicemail: s3 upload failed (box=%d): %v", boxID, upErr)
+					s.store.InsertEventLog("error", "s3", fmt.Sprintf("Voicemail upload failed (box=%d): %v", boxID, upErr))
+				}
+			}
+			msgID, _ := s.store.InsertVoicemailMessage(store.VoicemailMessage{
 				BoxID:       boxID,
 				FromNumber:  fromNum,
-				FilePath:    filePath,
+				FilePath:    storedPath,
+				S3Key:       s3Key,
+				S3URL:       s3URL,
 				DurationSec: dur,
 			})
 			log.Printf("voicemail: saved %ds message for box %d from %s", dur, boxID, fromNum)
 			if box, bErr := s.store.GetVoicemailBox(boxID); bErr == nil {
-				// Send SMTP email with WAV attachment if configured.
-				if box.EmailTo != "" {
+				emailMode := box.EmailMode
+				if emailMode == "" {
+					emailMode = "attach_delete"
+				}
+				if box.EmailTo != "" && emailMode != "none" {
 					smtpCfg := notify.SMTPConfig{
 						Host: s.cfg.SMTPHost,
 						Port: s.cfg.SMTPPort,
@@ -311,11 +449,23 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 					}
 					subj := fmt.Sprintf("New Voicemail from %s", fromNum)
 					body := fmt.Sprintf("You received a %ds voicemail in %s from %s.", dur, box.Name, fromNum)
-					go func() {
-						if err := notify.SendVoicemailEmail(smtpCfg, box.EmailTo, subj, body, filePath); err != nil {
-							log.Printf("voicemail: smtp send failed: %v", err)
+					attachPath := filePath
+					if emailMode == "notify_only" {
+						attachPath = ""
+					}
+					go func(removeLocal, deleteAfterSend bool, id int64) {
+						sendErr := notify.SendVoicemailEmail(smtpCfg, box.EmailTo, subj, body, attachPath)
+						if sendErr != nil {
+							log.Printf("voicemail: smtp send failed: %v", sendErr)
+						} else if deleteAfterSend && smtpCfg.Enabled() && id > 0 {
+							_ = s.store.DeleteVoicemailMessage(id, boxID)
 						}
-					}()
+						if removeLocal {
+							_ = os.Remove(filePath)
+						}
+					}(s3Key != "", emailMode == "attach_delete", msgID)
+				} else if s3Key != "" {
+					_ = os.Remove(filePath)
 				}
 				// Update MWI lamps for any extensions using this voicemail box.
 				if s.blf != nil {
@@ -340,6 +490,319 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 		}
 	}
 	return nil
+}
+
+func sanitizeS3Part(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "unknown"
+	}
+	return b.String()
+}
+
+func parseExtensionForwarding(ext *store.Extension) store.ExtensionForwardingConfig {
+	cfg := store.ExtensionForwardingConfig{
+		Available: store.ExtensionStatusRule{
+			NoAnswerTimeout:  20,
+			NoAnswerExtDest:  "voicemail",
+			NoAnswerIntDest:  "same",
+			BusyExtDest:      "voicemail",
+			BusyIntDest:      "same",
+			AcceptRingGroups: true,
+		},
+		Away: store.ExtensionStatusRule{
+			ExtDest:          "voicemail",
+			IntDest:          "same",
+			AcceptRingGroups: true,
+		},
+		DND: store.ExtensionStatusRule{
+			ExtDest:          "voicemail",
+			IntDest:          "same",
+			AcceptRingGroups: false,
+		},
+	}
+	if ext != nil && strings.TrimSpace(ext.ForwardingJSON) != "" {
+		_ = json.Unmarshal([]byte(ext.ForwardingJSON), &cfg)
+		if cfg.Available.NoAnswerTimeout <= 0 {
+			cfg.Available.NoAnswerTimeout = 20
+		}
+	}
+	return cfg
+}
+
+func activeStatusRule(ext *store.Extension, cfg store.ExtensionForwardingConfig) store.ExtensionStatusRule {
+	if ext == nil {
+		return cfg.Available
+	}
+	switch ext.PresenceStatus {
+	case "away", "lunch":
+		return cfg.Away
+	case "dnd", "business_trip":
+		return cfg.DND
+	default:
+		return cfg.Available
+	}
+}
+
+func (s *Server) isExtensionInOfficeHours(ext *store.Extension, now time.Time) bool {
+	var sched store.ExtensionScheduleConfig
+	if ext != nil && strings.TrimSpace(ext.ScheduleJSON) != "" {
+		_ = json.Unmarshal([]byte(ext.ScheduleJSON), &sched)
+	}
+	if sched.Mode == "specific" && len(sched.Days) > 0 {
+		return evaluateScheduleDays(sched.Days, now) == "open"
+	}
+	if ext != nil && ext.LocationID != nil && *ext.LocationID > 0 {
+		if loc, err := s.store.GetLocationByID(*ext.LocationID); err == nil && loc != nil {
+			return evaluateLocationState(loc, now) == "open"
+		}
+	}
+	// Default office hours: Mon-Fri 08:00-17:00
+	wd := now.Weekday()
+	if wd == time.Saturday || wd == time.Sunday {
+		return false
+	}
+	cur := now.Format("15:04")
+	return cur >= "08:00" && cur <= "17:00"
+}
+
+func evaluateScheduleDays(days map[string]store.DaySchedule, now time.Time) string {
+	dayKey := strings.ToLower(now.Weekday().String()[:3])
+	d, ok := days[dayKey]
+	if !ok || !d.Enabled {
+		return "closed"
+	}
+	cur := now.Format("15:04")
+	if (d.Open != "" && cur < d.Open) || (d.Close != "" && cur > d.Close) {
+		return "closed"
+	}
+	if d.BreakOpen != "" && d.BreakClose != "" && cur >= d.BreakOpen && cur <= d.BreakClose {
+		return "break"
+	}
+	return "open"
+}
+
+func evaluateLocationState(loc *store.Location, now time.Time) string {
+	if loc == nil {
+		return "open"
+	}
+	if loc.Timezone != "" {
+		if tz, err := time.LoadLocation(loc.Timezone); err == nil {
+			now = now.In(tz)
+		}
+	}
+	if strings.TrimSpace(loc.HolidaysJSON) != "" {
+		var holidays []store.LocationHoliday
+		if json.Unmarshal([]byte(loc.HolidaysJSON), &holidays) == nil {
+			for _, h := range holidays {
+				if holidayMatchesDate(h, now) {
+					return "holiday"
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(loc.ScheduleJSON) != "" {
+		var sched store.ExtensionScheduleConfig
+		if json.Unmarshal([]byte(loc.ScheduleJSON), &sched) == nil && len(sched.Days) > 0 {
+			return evaluateScheduleDays(sched.Days, now)
+		}
+	}
+	wd := now.Weekday()
+	if wd == time.Saturday || wd == time.Sunday {
+		return "closed"
+	}
+	cur := now.Format("15:04")
+	if cur >= "08:00" && cur <= "17:00" {
+		return "open"
+	}
+	return "closed"
+}
+
+func holidayMatchesDate(h store.LocationHoliday, t time.Time) bool {
+	switch h.Type {
+	case "yearly_date":
+		m, d := h.Month, h.Day
+		if (m == 0 || d == 0) && len(strings.TrimSpace(h.Date)) >= 10 {
+			if parsed, err := time.Parse("2006-01-02", strings.TrimSpace(h.Date)); err == nil {
+				m = int(parsed.Month())
+				d = parsed.Day()
+			}
+		}
+		return int(t.Month()) == m && t.Day() == d
+	case "yearly_nth":
+		if int(t.Month()) != h.Month || int(t.Weekday()) != h.Weekday {
+			return false
+		}
+		if h.Nth == -1 {
+			return t.AddDate(0, 0, 7).Month() != t.Month()
+		}
+		if h.Nth >= 1 && h.Nth <= 5 {
+			return ((t.Day()-1)/7 + 1) == h.Nth
+		}
+		return false
+	default: // "once" or legacy
+		return strings.TrimSpace(h.Date) == t.Format("2006-01-02")
+	}
+}
+
+func (s *Server) executeLocationRoute(ctx context.Context, call *ActiveCall, fromNum string, loc *store.Location, legALocalPort int) error {
+	state := evaluateLocationState(loc, time.Now())
+	call.appendRoute(fmt.Sprintf("Location %s (%s)", loc.Name, state))
+	if loc.ID > 0 {
+		call.LocationID = loc.ID
+		call.LocationName = loc.Name
+	}
+	var rcfg store.LocationRoutingConfig
+	if strings.TrimSpace(loc.RoutingJSON) != "" {
+		_ = json.Unmarshal([]byte(loc.RoutingJSON), &rcfg)
+	}
+	var dc store.LocationDestConfig
+	switch state {
+	case "holiday":
+		dc = rcfg.Holiday
+	case "break":
+		dc = rcfg.Break
+	case "closed":
+		dc = rcfg.Closed
+	default:
+		dc = rcfg.Open
+	}
+	if dc.PlayAnnouncement && ((dc.PromptID != nil && *dc.PromptID > 0) || strings.TrimSpace(dc.TTSText) != "") {
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err == nil {
+			if pcmu := s.resolveGreetingOrTone(dc.PromptID, "", fmt.Sprintf("loc_%d_%s", loc.ID, state), dc.TTSText, "", 0, 0); len(pcmu) > 0 {
+				pCtx, pCancel := context.WithTimeout(ctx, 20*time.Second)
+				call.Relay.PlayPCMU(pCtx, pcmu, false)
+				pCancel()
+			}
+		}
+	}
+	switch dc.DestType {
+	case "", "hangup":
+		return fmt.Errorf("location %s (%s) ended call", loc.Name, state)
+	case "external":
+		return s.connectLegB(ctx, call, fromNum, dc.DestID, legALocalPort)
+	default:
+		return s.routeDestination(ctx, call, fromNum, dc.DestType, dc.DestID, legALocalPort)
+	}
+}
+
+func (s *Server) exceptionTimeMatches(ex store.CallExceptionRule, ext *store.Extension, now time.Time) bool {
+	switch ex.During {
+	case "", "all_day":
+		return true
+	case "office_hours":
+		return s.isExtensionInOfficeHours(ext, now)
+	case "out_of_office":
+		return !s.isExtensionInOfficeHours(ext, now)
+	case "specific_hours":
+		cur := now.Format("15:04")
+		if ex.StartTime != "" && cur < ex.StartTime {
+			return false
+		}
+		if ex.EndTime != "" && cur > ex.EndTime {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) routeExtensionForwardTarget(ctx context.Context, call *ActiveCall, fromNum string, ext *store.Extension, destType, destTarget string, legALocalPort int) error {
+	switch destType {
+	case "voicemail":
+		if ext.VoicemailEnabled && ext.VoicemailBoxID != nil && *ext.VoicemailBoxID > 0 {
+			return s.executeVoicemail(ctx, call, fromNum, *ext.VoicemailBoxID, legALocalPort)
+		}
+		return fmt.Errorf("voicemail disabled for extension %s", ext.Number)
+	case "extension":
+		if destTarget != "" && destTarget != ext.Number {
+			return s.connectLegB(ctx, call, fromNum, destTarget, legALocalPort)
+		}
+	case "mobile":
+		if ext.MobileNumber != "" {
+			return s.connectLegB(ctx, call, fromNum, ext.MobileNumber, legALocalPort)
+		}
+	case "external":
+		if destTarget != "" {
+			return s.connectLegB(ctx, call, fromNum, destTarget, legALocalPort)
+		}
+	case "busy":
+		return fmt.Errorf("extension %s busy/rejected", ext.Number)
+	}
+	return fmt.Errorf("extension %s unavailable", ext.Number)
+}
+
+func resolveExtOrIntTarget(isExternal bool, extDest, extTarget, intDest, intTarget string) (string, string) {
+	if isExternal || intDest == "" || intDest == "same" {
+		return extDest, extTarget
+	}
+	return intDest, intTarget
+}
+
+func (s *Server) routeToExtension(ctx context.Context, call *ActiveCall, fromNum string, destExt *store.Extension, legALocalPort int) error {
+	fwd := parseExtensionForwarding(destExt)
+	now := time.Now()
+	for _, ex := range fwd.Exceptions {
+		if ex.CallerPattern != "" && matchPattern(ex.CallerPattern, fromNum) && s.exceptionTimeMatches(ex, destExt, now) {
+			return s.routeExtensionForwardTarget(ctx, call, fromNum, destExt, ex.DestType, ex.DestTarget, legALocalPort)
+		}
+	}
+
+	isExternal := call.Direction == "inbound" || len(fromNum) > 4
+	switch destExt.PresenceStatus {
+	case "away", "lunch":
+		dt, dtar := resolveExtOrIntTarget(isExternal, fwd.Away.ExtDest, fwd.Away.ExtTarget, fwd.Away.IntDest, fwd.Away.IntTarget)
+		return s.routeExtensionForwardTarget(ctx, call, fromNum, destExt, dt, dtar, legALocalPort)
+	case "dnd", "business_trip":
+		if destExt.ForwardBusy != "" && fwd.DND.ExtDest == "" {
+			return s.connectLegB(ctx, call, fromNum, destExt.ForwardBusy, legALocalPort)
+		}
+		dt, dtar := resolveExtOrIntTarget(isExternal, fwd.DND.ExtDest, fwd.DND.ExtTarget, fwd.DND.IntDest, fwd.DND.IntTarget)
+		return s.routeExtensionForwardTarget(ctx, call, fromNum, destExt, dt, dtar, legALocalPort)
+	}
+
+	timeout := time.Duration(fwd.Available.NoAnswerTimeout) * time.Second
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	ringCtx, ringCancel := context.WithTimeout(ctx, timeout)
+	defer ringCancel()
+
+	var err error
+	if fwd.Available.RingMobile && destExt.MobileNumber != "" {
+		resCh := make(chan error, 2)
+		go func() { resCh <- s.ringExtension(ringCtx, call, fromNum, destExt.Number, legALocalPort) }()
+		go func() { resCh <- s.connectLegB(ringCtx, call, fromNum, destExt.MobileNumber, legALocalPort) }()
+		err = <-resCh
+		if err != nil {
+			err = <-resCh
+		}
+		if err == nil {
+			ringCancel()
+		}
+	} else {
+		err = s.ringExtension(ringCtx, call, fromNum, destExt.Number, legALocalPort)
+	}
+
+	if err != nil && ctx.Err() == nil {
+		if destExt.ForwardNoAnswer != "" && fwd.Available.NoAnswerExtDest == "" {
+			return s.connectLegB(ctx, call, fromNum, destExt.ForwardNoAnswer, legALocalPort)
+		}
+		dt, dtar := resolveExtOrIntTarget(isExternal, fwd.Available.NoAnswerExtDest, fwd.Available.NoAnswerExtTarget, fwd.Available.NoAnswerIntDest, fwd.Available.NoAnswerIntTarget)
+		if dt != "" {
+			return s.routeExtensionForwardTarget(ctx, call, fromNum, destExt, dt, dtar, legALocalPort)
+		}
+		if destExt.VoicemailEnabled && destExt.VoicemailBoxID != nil && *destExt.VoicemailBoxID > 0 {
+			return s.executeVoicemail(ctx, call, fromNum, *destExt.VoicemailBoxID, legALocalPort)
+		}
+	}
+	return err
 }
 
 func writeWAV16(path string, sampleRate uint32, samples []int16) error {

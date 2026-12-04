@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"strconv"
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS voicemail_boxes (
 	pin TEXT NOT NULL DEFAULT '1234',
 	email_to TEXT NOT NULL DEFAULT '',
 	greeting_path TEXT NOT NULL DEFAULT '',
+	tts_text TEXT NOT NULL DEFAULT '',
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -102,6 +104,7 @@ CREATE TABLE IF NOT EXISTS extensions (
 	caller_id TEXT NOT NULL DEFAULT '',
 	max_contacts INTEGER NOT NULL DEFAULT 5,
 	voicemail_box_id INTEGER REFERENCES voicemail_boxes(id) ON DELETE SET NULL,
+	record_calls INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -176,7 +179,9 @@ CREATE TABLE IF NOT EXISTS ring_groups (
 	members TEXT NOT NULL DEFAULT '',
 	ring_timeout_sec INTEGER NOT NULL DEFAULT 25,
 	overflow_type TEXT NOT NULL DEFAULT 'voicemail',
-	overflow_id TEXT NOT NULL DEFAULT ''
+	overflow_id TEXT NOT NULL DEFAULT '',
+	prompt_id INTEGER REFERENCES audio_prompts(id) ON DELETE SET NULL,
+	tts_text TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS ivrs (
@@ -184,6 +189,7 @@ CREATE TABLE IF NOT EXISTS ivrs (
 	number TEXT NOT NULL UNIQUE,
 	name TEXT NOT NULL,
 	prompt_id INTEGER REFERENCES audio_prompts(id) ON DELETE SET NULL,
+	tts_text TEXT NOT NULL DEFAULT '',
 	timeout_sec INTEGER NOT NULL DEFAULT 10,
 	options_json TEXT NOT NULL DEFAULT '{}',
 	timeout_dest_type TEXT NOT NULL DEFAULT 'voicemail',
@@ -196,10 +202,12 @@ CREATE TABLE IF NOT EXISTS call_queues (
 	name TEXT NOT NULL,
 	strategy TEXT NOT NULL DEFAULT 'ring_all',
 	moh_prompt_id INTEGER REFERENCES audio_prompts(id) ON DELETE SET NULL,
+	tts_text TEXT NOT NULL DEFAULT '',
 	agents TEXT NOT NULL DEFAULT '',
 	max_wait_sec INTEGER NOT NULL DEFAULT 120,
 	overflow_type TEXT NOT NULL DEFAULT 'voicemail',
-	overflow_id TEXT NOT NULL DEFAULT ''
+	overflow_id TEXT NOT NULL DEFAULT '',
+	record_calls INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS voicemail_messages (
@@ -207,6 +215,8 @@ CREATE TABLE IF NOT EXISTS voicemail_messages (
 	box_id INTEGER NOT NULL REFERENCES voicemail_boxes(id) ON DELETE CASCADE,
 	from_number TEXT NOT NULL,
 	file_path TEXT NOT NULL,
+	s3_key TEXT NOT NULL DEFAULT '',
+	s3_url TEXT NOT NULL DEFAULT '',
 	duration_sec INTEGER NOT NULL DEFAULT 0,
 	heard INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -313,6 +323,7 @@ CREATE TABLE IF NOT EXISTS call_recordings (
 	to_number TEXT NOT NULL,
 	file_path TEXT NOT NULL,
 	s3_key TEXT NOT NULL DEFAULT '',
+	s3_url TEXT NOT NULL DEFAULT '',
 	duration_sec INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -334,6 +345,11 @@ CREATE TABLE IF NOT EXISTS cdrs (
 	direction TEXT NOT NULL,
 	from_number TEXT NOT NULL,
 	to_number TEXT NOT NULL,
+	did_called TEXT NOT NULL DEFAULT '',
+	route_path TEXT NOT NULL DEFAULT '',
+	ivr_option TEXT NOT NULL DEFAULT '',
+	answered_by TEXT NOT NULL DEFAULT '',
+	hangup_by TEXT NOT NULL DEFAULT '',
 	trunk_name TEXT NOT NULL DEFAULT '',
 	started_at DATETIME NOT NULL,
 	answered_at DATETIME,
@@ -342,6 +358,21 @@ CREATE TABLE IF NOT EXISTS cdrs (
 	disposition TEXT NOT NULL DEFAULT 'failed'
 );
 CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS dids (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	number TEXT NOT NULL UNIQUE,
+	label TEXT NOT NULL DEFAULT '',
+	trunk_id INTEGER REFERENCES trunks(id) ON DELETE SET NULL,
+	target_type TEXT NOT NULL DEFAULT '',
+	target_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS extension_dids (
+	extension_id INTEGER NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+	did_id INTEGER NOT NULL REFERENCES dids(id) ON DELETE CASCADE,
+	PRIMARY KEY (extension_id, did_id)
+);
 `
 	_, err := s.db.Exec(schema)
 	if err != nil {
@@ -375,10 +406,56 @@ CREATE INDEX IF NOT EXISTS idx_cdrs_started_at ON cdrs(started_at DESC);
 	_, _ = s.db.Exec(`ALTER TABLE phonebook_entries ADD COLUMN department TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE phonebook_entries ADD COLUMN mobile_number TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE phonebook_entries ADD COLUMN fax_number TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN record_calls INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE call_queues ADD COLUMN record_calls INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE cdrs ADD COLUMN did_called TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE cdrs ADD COLUMN route_path TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE cdrs ADD COLUMN ivr_option TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE cdrs ADD COLUMN answered_by TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE cdrs ADD COLUMN hangup_by TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE call_recordings ADD COLUMN s3_url TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE voicemail_messages ADD COLUMN s3_key TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE voicemail_messages ADD COLUMN s3_url TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE voicemail_boxes ADD COLUMN tts_text TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ring_groups ADD COLUMN prompt_id INTEGER REFERENCES audio_prompts(id) ON DELETE SET NULL`)
+	_, _ = s.db.Exec(`ALTER TABLE ring_groups ADD COLUMN tts_text TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ivrs ADD COLUMN tts_text TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE call_queues ADD COLUMN tts_text TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN forwarding_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN schedule_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN voicemail_enabled INTEGER NOT NULL DEFAULT 1`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN record_calls_mode TEXT NOT NULL DEFAULT 'off'`)
+	_, _ = s.db.Exec(`ALTER TABLE voicemail_boxes ADD COLUMN email_mode TEXT NOT NULL DEFAULT 'attach_delete'`)
+	_, _ = s.db.Exec(`ALTER TABLE voicemail_boxes ADD COLUMN greeting_mode TEXT NOT NULL DEFAULT 'tts'`)
+	_, _ = s.db.Exec(`ALTER TABLE voicemail_boxes ADD COLUMN greeting_prompt_id INTEGER REFERENCES audio_prompts(id) ON DELETE SET NULL`)
+	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN assigned_dids TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN schedule_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN holidays_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN routing_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE dids ADD COLUMN target_type TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE dids ADD COLUMN target_id TEXT NOT NULL DEFAULT ''`)
 	// Ensure at least one system_owner exists for initial login (1001).
 	var ownerCount int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM extensions WHERE role = 'system_owner'`).Scan(&ownerCount); err == nil && ownerCount == 0 {
 		_, _ = s.db.Exec(`UPDATE extensions SET role = 'system_owner' WHERE number = '1001'`)
+	}
+	// Backfill DIDs and extension assignments from existing concrete inbound routes.
+	if rows, rErr := s.db.Query(`SELECT did_pattern, name, destination_type, destination_id, trunk_id FROM inbound_routes`); rErr == nil {
+		type irRow struct {
+			did, name, dt, di string
+			tid               *int64
+		}
+		var list []irRow
+		for rows.Next() {
+			var r irRow
+			if err := rows.Scan(&r.did, &r.name, &r.dt, &r.di, &r.tid); err == nil {
+				list = append(list, r)
+			}
+		}
+		rows.Close()
+		for _, r := range list {
+			s.SyncDIDFromInboundRoute(r.did, r.name, r.dt, r.di, r.tid)
+		}
 	}
 	return nil
 }
@@ -430,22 +507,33 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	row := s.db.QueryRow(`
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
 		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
-		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy, e.enabled, e.created_at,
+		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy,
+		       e.forwarding_json, e.schedule_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
 		FROM extensions e
 		LEFT JOIN users u ON u.id = e.user_id
 		LEFT JOIN locations l ON l.id = e.location_id
 		WHERE e.number = ?`, number)
 	var ext Extension
-	var enabledInt int
+	var vmEnabledInt, recInt, enabledInt int
 	err := row.Scan(
 		&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
 		&ext.UserID, &ext.LocationID, &ext.SIPSecret,
-		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy, &enabledInt, &ext.CreatedAt,
+		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy,
+		&ext.ForwardingJSON, &ext.ScheduleJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
 		&ext.UserName, &ext.LocationName,
 	)
 	if err != nil {
 		return nil, err
+	}
+	ext.VoicemailEnabled = vmEnabledInt == 1
+	ext.RecordCalls = recInt == 1
+	if ext.RecordCallsMode == "" {
+		if ext.RecordCalls {
+			ext.RecordCallsMode = "all"
+		} else {
+			ext.RecordCallsMode = "off"
+		}
 	}
 	ext.Enabled = enabledInt == 1
 	return &ext, nil
@@ -456,7 +544,8 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 	rows, err := s.db.Query(`
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
 		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
-		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy, e.enabled, e.created_at,
+		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy,
+		       e.forwarding_json, e.schedule_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
 		FROM extensions e
 		LEFT JOIN users u ON u.id = e.user_id
@@ -470,14 +559,24 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 	var out []Extension
 	for rows.Next() {
 		var ext Extension
-		var enabledInt int
+		var vmEnabledInt, recInt, enabledInt int
 		if err := rows.Scan(
 			&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
 			&ext.UserID, &ext.LocationID, &ext.SIPSecret,
-			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy, &enabledInt, &ext.CreatedAt,
+			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy,
+			&ext.ForwardingJSON, &ext.ScheduleJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
 			&ext.UserName, &ext.LocationName,
 		); err != nil {
 			return nil, err
+		}
+		ext.VoicemailEnabled = vmEnabledInt == 1
+		ext.RecordCalls = recInt == 1
+		if ext.RecordCallsMode == "" {
+			if ext.RecordCalls {
+				ext.RecordCallsMode = "all"
+			} else {
+				ext.RecordCallsMode = "off"
+			}
 		}
 		ext.Enabled = enabledInt == 1
 		out = append(out, ext)
@@ -499,32 +598,37 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 	if ext.MaxContacts <= 0 {
 		ext.MaxContacts = 5
 	}
+	vmEnabled := 1
+	if !ext.VoicemailEnabled {
+		vmEnabled = 0
+	}
+	if ext.RecordCallsMode == "" {
+		if ext.RecordCalls {
+			ext.RecordCallsMode = "all"
+		} else {
+			ext.RecordCallsMode = "off"
+		}
+	}
+	rec := 0
+	if ext.RecordCallsMode == "all" || ext.RecordCallsMode == "external" {
+		rec = 1
+	}
 	enabled := 0
 	if ext.Enabled {
 		enabled = 1
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO extensions (number, first_name, last_name, email, mobile_number, assigned_did, outbound_cid, role, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO extensions (number, first_name, last_name, email, mobile_number, assigned_did, outbound_cid, role, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, forwarding_json, schedule_json, voicemail_enabled, record_calls_mode, record_calls, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ext.Number, ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID, ext.Role,
-		ext.UserID, ext.LocationID, ext.SIPSecret, ext.CallerID, ext.MaxContacts, ext.VoicemailBoxID, enabled)
+		ext.UserID, ext.LocationID, ext.SIPSecret, ext.CallerID, ext.MaxContacts, ext.VoicemailBoxID, ext.ForwardingJSON, ext.ScheduleJSON, vmEnabled, ext.RecordCallsMode, rec, enabled)
 	if err != nil {
 		return 0, err
 	}
 	id, _ := res.LastInsertId()
 	// Auto-create a personal voicemail box for new user extensions if none was explicitly selected.
 	if ext.VoicemailBoxID == nil {
-		vmName := fmt.Sprintf("Ext %s VM", ext.Number)
-		if ext.CallerID != "" {
-			vmName = fmt.Sprintf("%s (%s) VM", ext.CallerID, ext.Number)
-		}
-		if vmID, vmErr := s.CreateVoicemailBox(VoicemailBox{
-			Name:    vmName,
-			PIN:     "1234",
-			EmailTo: ext.Email,
-		}); vmErr == nil && vmID > 0 {
-			_, _ = s.db.Exec(`UPDATE extensions SET voicemail_box_id = ? WHERE id = ?`, vmID, id)
-		}
+		s.ensurePersonalVoicemailBox(id, ext.Number, ext.CallerID, ext.Email)
 	}
 	if ext.AssignedDID != "" {
 		_, _ = s.CreateInboundRoute(InboundRoute{
@@ -540,18 +644,74 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 	return id, nil
 }
 
+func random6DigitPIN() string {
+	b := make([]byte, 3)
+	if _, err := rand.Read(b); err != nil {
+		return "482910"
+	}
+	n := (int(b[0])<<16 | int(b[1])<<8 | int(b[2])) % 900000
+	return fmt.Sprintf("%06d", 100000+n)
+}
+
+func (s *Store) ensurePersonalVoicemailBox(extID int64, extNumber, callerID, email string) {
+	if extNumber == "" {
+		_ = s.db.QueryRow(`SELECT number FROM extensions WHERE id = ?`, extID).Scan(&extNumber)
+	}
+	if extNumber == "" {
+		return
+	}
+	vmName := fmt.Sprintf("Ext %s VM", extNumber)
+	if callerID != "" {
+		vmName = fmt.Sprintf("%s (%s) VM", callerID, extNumber)
+	}
+	if vmID, vmErr := s.CreateVoicemailBox(VoicemailBox{
+		Name:      vmName,
+		PIN:       random6DigitPIN(),
+		EmailTo:   email,
+		EmailMode: "attach_delete",
+	}); vmErr == nil && vmID > 0 {
+		_, _ = s.db.Exec(`UPDATE extensions SET voicemail_box_id = ? WHERE id = ?`, vmID, extID)
+		return
+	}
+	// If a box with that name already exists, link it.
+	var existingID int64
+	if err := s.db.QueryRow(`SELECT id FROM voicemail_boxes WHERE name = ?`, vmName).Scan(&existingID); err == nil && existingID > 0 {
+		_, _ = s.db.Exec(`UPDATE extensions SET voicemail_box_id = ? WHERE id = ?`, existingID, extID)
+	}
+}
+
 // UpdateExtension updates an existing user extension's profile, DID, and CID settings.
 func (s *Store) UpdateExtension(ext Extension) error {
 	if ext.CallerID == "" && (ext.FirstName != "" || ext.LastName != "") {
 		ext.CallerID = strings.TrimSpace(ext.FirstName + " " + ext.LastName)
 	}
+	if ext.RecordCallsMode == "" {
+		if ext.RecordCalls {
+			ext.RecordCallsMode = "all"
+		} else {
+			ext.RecordCallsMode = "off"
+		}
+	}
+	rec := 0
+	if ext.RecordCallsMode == "all" || ext.RecordCallsMode == "external" {
+		rec = 1
+	}
+	vmEnabled := 1
+	if !ext.VoicemailEnabled {
+		vmEnabled = 0
+	}
 	_, err := s.db.Exec(`
 		UPDATE extensions
 		SET first_name = ?, last_name = ?, email = ?, mobile_number = ?, assigned_did = ?, outbound_cid = ?, role = ?,
-		    location_id = ?, sip_secret = ?, caller_id = ?, voicemail_box_id = ?
+		    location_id = ?, sip_secret = ?, caller_id = ?, voicemail_box_id = ?,
+		    forwarding_json = ?, schedule_json = ?, voicemail_enabled = ?, record_calls_mode = ?, record_calls = ?
 		WHERE id = ?`,
 		ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID, ext.Role,
-		ext.LocationID, ext.SIPSecret, ext.CallerID, ext.VoicemailBoxID, ext.ID)
+		ext.LocationID, ext.SIPSecret, ext.CallerID, ext.VoicemailBoxID,
+		ext.ForwardingJSON, ext.ScheduleJSON, vmEnabled, ext.RecordCallsMode, rec, ext.ID)
+	if err == nil && ext.VoicemailBoxID == nil {
+		s.ensurePersonalVoicemailBox(ext.ID, ext.Number, ext.CallerID, ext.Email)
+	}
 	return err
 }
 
@@ -564,7 +724,7 @@ func (s *Store) DeleteExtension(id int64) error {
 
 // ListLocations returns all configured locations.
 func (s *Store) ListLocations() ([]Location, error) {
-	rows, err := s.db.Query(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid FROM locations ORDER BY name ASC`)
+	rows, err := s.db.Query(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, assigned_dids, schedule_json, holidays_json, routing_json FROM locations ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +732,7 @@ func (s *Store) ListLocations() ([]Location, error) {
 	var out []Location
 	for rows.Next() {
 		var l Location
-		if err := rows.Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID); err != nil {
+		if err := rows.Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -607,6 +767,29 @@ func (s *Store) NextAvailableSiteCode() (string, error) {
 	}
 }
 
+func (s *Store) validateUniqueSiteCode(excludeID int64, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return "", fmt.Errorf("site code %q must be a positive integer", raw)
+	}
+	rows, qErr := s.db.Query(`SELECT id, site_code FROM locations WHERE id != ?`, excludeID)
+	if qErr != nil {
+		return "", qErr
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var sc string
+		if rows.Scan(&id, &sc) == nil {
+			if existing, cErr := strconv.Atoi(strings.TrimSpace(sc)); cErr == nil && existing == n {
+				return "", fmt.Errorf("site code %d is already in use by another location", n)
+			}
+		}
+	}
+	return strconv.Itoa(n), nil
+}
+
 // CreateLocation inserts a new location, auto-assigning the lowest available site_code if blank.
 func (s *Store) CreateLocation(l Location) (int64, error) {
 	if l.Timezone == "" {
@@ -618,9 +801,15 @@ func (s *Store) CreateLocation(l Location) (int64, error) {
 			return 0, err
 		}
 		l.SiteCode = code
+	} else {
+		code, err := s.validateUniqueSiteCode(0, l.SiteCode)
+		if err != nil {
+			return 0, err
+		}
+		l.SiteCode = code
 	}
-	res, err := s.db.Exec(`INSERT INTO locations (name, site_code, timezone, default_caller_id, emergency_cid) VALUES (?, ?, ?, ?, ?)`,
-		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID)
+	res, err := s.db.Exec(`INSERT INTO locations (name, site_code, timezone, default_caller_id, emergency_cid, assigned_dids, schedule_json, holidays_json, routing_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID, l.AssignedDIDs, l.ScheduleJSON, l.HolidaysJSON, l.RoutingJSON)
 	if err != nil {
 		return 0, err
 	}
@@ -632,22 +821,33 @@ func (s *Store) UpdateLocation(l Location) error {
 	if l.Timezone == "" {
 		l.Timezone = "America/Chicago"
 	}
-	_, err := s.db.Exec(`UPDATE locations SET name = ?, site_code = ?, timezone = ?, default_caller_id = ?, emergency_cid = ? WHERE id = ?`,
-		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID, l.ID)
+	code, err := s.validateUniqueSiteCode(l.ID, l.SiteCode)
+	if err != nil {
+		return err
+	}
+	l.SiteCode = code
+	_, err = s.db.Exec(`UPDATE locations SET name = ?, site_code = ?, timezone = ?, default_caller_id = ?, emergency_cid = ?, assigned_dids = ?, schedule_json = ?, holidays_json = ?, routing_json = ? WHERE id = ?`,
+		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID, l.AssignedDIDs, l.ScheduleJSON, l.HolidaysJSON, l.RoutingJSON, l.ID)
 	return err
 }
 
 // UpdateVoicemailBox updates a standalone voicemail box.
 func (s *Store) UpdateVoicemailBox(v VoicemailBox) error {
-	_, err := s.db.Exec(`UPDATE voicemail_boxes SET name = ?, pin = ?, email_to = ? WHERE id = ?`,
-		v.Name, v.PIN, v.EmailTo, v.ID)
+	if v.EmailMode == "" {
+		v.EmailMode = "attach_delete"
+	}
+	if v.GreetingMode == "" {
+		v.GreetingMode = "tts"
+	}
+	_, err := s.db.Exec(`UPDATE voicemail_boxes SET name = ?, pin = ?, email_to = ?, email_mode = ?, greeting_mode = ?, greeting_prompt_id = ?, tts_text = ? WHERE id = ?`,
+		v.Name, v.PIN, v.EmailTo, v.EmailMode, v.GreetingMode, v.GreetingPromptID, v.TTSText, v.ID)
 	return err
 }
 
 
 // ListVoicemailBoxes returns all standalone voicemail boxes.
 func (s *Store) ListVoicemailBoxes() ([]VoicemailBox, error) {
-	rows, err := s.db.Query(`SELECT id, name, pin, email_to, greeting_path, created_at FROM voicemail_boxes ORDER BY name ASC`)
+	rows, err := s.db.Query(`SELECT id, name, pin, email_to, email_mode, greeting_path, greeting_mode, greeting_prompt_id, tts_text, created_at FROM voicemail_boxes ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -655,7 +855,7 @@ func (s *Store) ListVoicemailBoxes() ([]VoicemailBox, error) {
 	var out []VoicemailBox
 	for rows.Next() {
 		var v VoicemailBox
-		if err := rows.Scan(&v.ID, &v.Name, &v.PIN, &v.EmailTo, &v.GreetingPath, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.PIN, &v.EmailTo, &v.EmailMode, &v.GreetingPath, &v.GreetingMode, &v.GreetingPromptID, &v.TTSText, &v.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -666,10 +866,16 @@ func (s *Store) ListVoicemailBoxes() ([]VoicemailBox, error) {
 // CreateVoicemailBox creates a standalone voicemail box.
 func (s *Store) CreateVoicemailBox(v VoicemailBox) (int64, error) {
 	if v.PIN == "" {
-		v.PIN = "1234"
+		v.PIN = random6DigitPIN()
 	}
-	res, err := s.db.Exec(`INSERT INTO voicemail_boxes (name, pin, email_to, greeting_path) VALUES (?, ?, ?, ?)`,
-		v.Name, v.PIN, v.EmailTo, v.GreetingPath)
+	if v.EmailMode == "" {
+		v.EmailMode = "attach_delete"
+	}
+	if v.GreetingMode == "" {
+		v.GreetingMode = "tts"
+	}
+	res, err := s.db.Exec(`INSERT INTO voicemail_boxes (name, pin, email_to, email_mode, greeting_path, greeting_mode, greeting_prompt_id, tts_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.Name, v.PIN, v.EmailTo, v.EmailMode, v.GreetingPath, v.GreetingMode, v.GreetingPromptID, v.TTSText)
 	if err != nil {
 		return 0, err
 	}
@@ -874,9 +1080,9 @@ func (s *Store) InsertCDR(c CDR) error {
 		c.StartedAt = time.Now().UTC()
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO cdrs (call_id, direction, from_number, to_number, trunk_name, started_at, answered_at, ended_at, duration_sec, disposition)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.CallID, c.Direction, c.FromNumber, c.ToNumber, c.TrunkName, c.StartedAt, c.AnsweredAt, c.EndedAt, c.DurationSec, c.Disposition)
+		INSERT INTO cdrs (call_id, direction, from_number, to_number, did_called, route_path, ivr_option, answered_by, hangup_by, trunk_name, started_at, answered_at, ended_at, duration_sec, disposition)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.CallID, c.Direction, c.FromNumber, c.ToNumber, c.DIDCalled, c.RoutePath, c.IVROption, c.AnsweredBy, c.HangupBy, c.TrunkName, c.StartedAt, c.AnsweredAt, c.EndedAt, c.DurationSec, c.Disposition)
 	return err
 }
 
@@ -886,7 +1092,9 @@ func (s *Store) ListRecentCDRs(limit int) ([]CDR, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(`
-		SELECT id, call_id, direction, from_number, to_number, trunk_name, started_at, answered_at, ended_at, duration_sec, disposition
+		SELECT id, call_id, direction, from_number, to_number, did_called, route_path, ivr_option, answered_by, hangup_by,
+		       trunk_name, started_at, answered_at, ended_at, duration_sec, disposition,
+		       COALESCE((SELECT id FROM call_recordings cr WHERE cr.call_id = cdrs.call_id ORDER BY cr.id DESC LIMIT 1), 0)
 		FROM cdrs ORDER BY started_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -895,7 +1103,7 @@ func (s *Store) ListRecentCDRs(limit int) ([]CDR, error) {
 	var out []CDR
 	for rows.Next() {
 		var c CDR
-		if err := rows.Scan(&c.ID, &c.CallID, &c.Direction, &c.FromNumber, &c.ToNumber, &c.TrunkName, &c.StartedAt, &c.AnsweredAt, &c.EndedAt, &c.DurationSec, &c.Disposition); err != nil {
+		if err := rows.Scan(&c.ID, &c.CallID, &c.Direction, &c.FromNumber, &c.ToNumber, &c.DIDCalled, &c.RoutePath, &c.IVROption, &c.AnsweredBy, &c.HangupBy, &c.TrunkName, &c.StartedAt, &c.AnsweredAt, &c.EndedAt, &c.DurationSec, &c.Disposition, &c.RecordingID); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -942,6 +1150,30 @@ func (s *Store) CreateCountryRule(r CountryRuleRecord) (int64, error) {
 func (s *Store) DeleteCountryRule(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM country_rules WHERE id = ?`, id)
 	return err
+}
+
+// ReplaceAllowedCountryRules replaces all 'allow' country rules with the provided list.
+func (s *Store) ReplaceAllowedCountryRules(rules []CountryRuleRecord) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM country_rules WHERE action = 'allow'`); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	for _, r := range rules {
+		code := strings.TrimPrefix(strings.TrimSpace(r.CountryCode), "+")
+		if code == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO country_rules (country_code, action, description, enabled) VALUES (?, 'allow', ?, 1)`,
+			code, r.Description); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ListCIDBlacklist returns all blocked inbound caller ID patterns.

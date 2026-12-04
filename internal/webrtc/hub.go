@@ -18,23 +18,31 @@ import (
 
 // CallRouter bridges WebRTC calls into the B2BUA call engine without circular imports.
 type CallRouter interface {
-	DialFromWebRTC(ctx context.Context, fromExt, target string, relay *media.RelaySession, onHangup func()) (callID string, err error)
+	DialFromWebRTC(ctx context.Context, fromExt, target, fromDID string, relay *media.RelaySession, onHangup func()) (callID string, err error)
 	HangupCall(callID string)
 	RegisterWebRTC(ext string, isConnected bool)
+	ToggleCallRecording(callID string, start bool) (active bool, locked bool, err error)
+	GetCallRecordingState(callID string) (enabled bool, active bool, locked bool)
 }
 
 // SignalMessage is the lightweight JSON-over-WebSocket protocol for the browser softphone.
 type SignalMessage struct {
-	Type      string                     `json:"type"`
-	Extension string                     `json:"extension,omitempty"`
-	Secret    string                     `json:"secret,omitempty"`
-	Target    string                     `json:"target,omitempty"`
-	CallID    string                     `json:"call_id,omitempty"`
-	From      string                     `json:"from,omitempty"`
-	SDP       string                     `json:"sdp,omitempty"`
-	Candidate *webrtc.ICECandidateInit   `json:"candidate,omitempty"`
-	Digit     string                     `json:"digit,omitempty"`
-	Error     string                     `json:"error,omitempty"`
+	Type             string                   `json:"type"`
+	Extension        string                   `json:"extension,omitempty"`
+	Secret           string                   `json:"secret,omitempty"`
+	Target           string                   `json:"target,omitempty"`
+	FromDID          string                   `json:"from_did,omitempty"`
+	DIDs             []store.DID              `json:"dids,omitempty"`
+	CallID           string                   `json:"call_id,omitempty"`
+	From             string                   `json:"from,omitempty"`
+	SDP              string                   `json:"sdp,omitempty"`
+	Candidate        *webrtc.ICECandidateInit `json:"candidate,omitempty"`
+	Digit            string                   `json:"digit,omitempty"`
+	Error            string                   `json:"error,omitempty"`
+	RecordStart      bool                     `json:"record_start,omitempty"`
+	RecordingEnabled bool                     `json:"recording_enabled,omitempty"`
+	RecordingActive  bool                     `json:"recording_active,omitempty"`
+	RecordingLocked  bool                     `json:"recording_locked,omitempty"`
 }
 
 type clientConn struct {
@@ -137,14 +145,15 @@ func (h *Hub) handleMessage(c *clientConn, msg SignalMessage) {
 		if h.router != nil {
 			h.router.RegisterWebRTC(ext.Number, true)
 		}
-		_ = c.send(SignalMessage{Type: "registered", Extension: ext.Number})
+		dids, _ := h.store.ListDIDsForExtension(ext.Number)
+		_ = c.send(SignalMessage{Type: "registered", Extension: ext.Number, DIDs: dids})
 
 	case "call":
 		if c.ext == "" || h.router == nil {
 			_ = c.send(SignalMessage{Type: "error", Error: "not registered"})
 			return
 		}
-		go h.startOutboundWebRTCCall(c, msg.Target, msg.SDP)
+		go h.startOutboundWebRTCCall(c, msg.Target, msg.FromDID, msg.SDP)
 
 	case "answer":
 		if c.pendingAnswer != nil {
@@ -172,6 +181,25 @@ func (h *Hub) handleMessage(c *clientConn, msg SignalMessage) {
 			h.router.HangupCall(c.callID)
 		}
 		h.closePeerConnection(c)
+
+	case "record_toggle":
+		if c.callID == "" || h.router == nil {
+			_ = c.send(SignalMessage{Type: "error", Error: "no active call"})
+			return
+		}
+		active, locked, err := h.router.ToggleCallRecording(c.callID, msg.RecordStart)
+		errStr := ""
+		if err != nil {
+			errStr = err.Error()
+		}
+		_ = c.send(SignalMessage{
+			Type:             "recording_state",
+			CallID:           c.callID,
+			RecordingEnabled: err == nil || locked,
+			RecordingActive:  active,
+			RecordingLocked:  locked,
+			Error:            errStr,
+		})
 	}
 }
 
@@ -254,7 +282,7 @@ func (h *Hub) newPeerConnection(c *clientConn, relay *media.RelaySession, isLegA
 	return pc, nil
 }
 
-func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, offerSDP string) {
+func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, fromDID, offerSDP string) {
 	relay := media.NewRelaySession(h.pool)
 	pc, err := h.newPeerConnection(c, relay, true)
 	if err != nil {
@@ -284,7 +312,7 @@ func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, offerSDP string) {
 		return
 	}
 
-	callID, err := h.router.DialFromWebRTC(context.Background(), c.ext, target, relay, func() {
+	callID, err := h.router.DialFromWebRTC(context.Background(), c.ext, target, fromDID, relay, func() {
 		_ = c.send(SignalMessage{Type: "hangup", CallID: c.callID})
 		h.closePeerConnection(c)
 	})
@@ -349,6 +377,16 @@ func (h *Hub) OfferIncomingCall(ctx context.Context, ext, callID, from string, r
 			h.closePeerConnection(c)
 			return err
 		}
+		if h.router != nil {
+			enabled, active, locked := h.router.GetCallRecordingState(callID)
+			_ = c.send(SignalMessage{
+				Type:             "recording_state",
+				CallID:           callID,
+				RecordingEnabled: enabled,
+				RecordingActive:  active,
+				RecordingLocked:  locked,
+			})
+		}
 		return nil
 	case <-c.pendingReject:
 		h.closePeerConnection(c)
@@ -374,6 +412,16 @@ func (h *Hub) NotifyConnected(ext, callID string) {
 	}
 	if c.callID == callID {
 		_ = c.send(SignalMessage{Type: "connected", CallID: callID})
+		if h.router != nil {
+			enabled, active, locked := h.router.GetCallRecordingState(callID)
+			_ = c.send(SignalMessage{
+				Type:             "recording_state",
+				CallID:           callID,
+				RecordingEnabled: enabled,
+				RecordingActive:  active,
+				RecordingLocked:  locked,
+			})
+		}
 	}
 }
 

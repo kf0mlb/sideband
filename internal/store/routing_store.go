@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 )
 
@@ -97,7 +98,7 @@ func (s *Store) CreateAudioPrompt(p AudioPrompt) (int64, error) {
 
 // ListRingGroups returns all configured ring groups.
 func (s *Store) ListRingGroups() ([]RingGroup, error) {
-	rows, err := s.db.Query(`SELECT id, number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id FROM ring_groups ORDER BY number ASC`)
+	rows, err := s.db.Query(`SELECT id, number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id, prompt_id, tts_text FROM ring_groups ORDER BY number ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +106,7 @@ func (s *Store) ListRingGroups() ([]RingGroup, error) {
 	var out []RingGroup
 	for rows.Next() {
 		var rg RingGroup
-		if err := rows.Scan(&rg.ID, &rg.Number, &rg.Name, &rg.Strategy, &rg.Members, &rg.RingTimeoutSec, &rg.OverflowType, &rg.OverflowID); err != nil {
+		if err := rows.Scan(&rg.ID, &rg.Number, &rg.Name, &rg.Strategy, &rg.Members, &rg.RingTimeoutSec, &rg.OverflowType, &rg.OverflowID, &rg.PromptID, &rg.TTSText); err != nil {
 			return nil, err
 		}
 		out = append(out, rg)
@@ -116,8 +117,8 @@ func (s *Store) ListRingGroups() ([]RingGroup, error) {
 // GetRingGroupByNumber fetches a ring group by its dialable number.
 func (s *Store) GetRingGroupByNumber(number string) (*RingGroup, error) {
 	var rg RingGroup
-	err := s.db.QueryRow(`SELECT id, number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id FROM ring_groups WHERE number = ?`, number).
-		Scan(&rg.ID, &rg.Number, &rg.Name, &rg.Strategy, &rg.Members, &rg.RingTimeoutSec, &rg.OverflowType, &rg.OverflowID)
+	err := s.db.QueryRow(`SELECT id, number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id, prompt_id, tts_text FROM ring_groups WHERE number = ?`, number).
+		Scan(&rg.ID, &rg.Number, &rg.Name, &rg.Strategy, &rg.Members, &rg.RingTimeoutSec, &rg.OverflowType, &rg.OverflowID, &rg.PromptID, &rg.TTSText)
 	if err != nil {
 		return nil, err
 	}
@@ -126,22 +127,26 @@ func (s *Store) GetRingGroupByNumber(number string) (*RingGroup, error) {
 
 // UpdateRingGroup updates an existing ring group.
 func (s *Store) UpdateRingGroup(rg RingGroup) error {
-	_, err := s.db.Exec(`UPDATE ring_groups SET number = ?, name = ?, strategy = ?, members = ?, ring_timeout_sec = ?, overflow_type = ?, overflow_id = ? WHERE id = ?`,
-		rg.Number, rg.Name, rg.Strategy, rg.Members, rg.RingTimeoutSec, rg.OverflowType, rg.OverflowID, rg.ID)
+	_, err := s.db.Exec(`UPDATE ring_groups SET number = ?, name = ?, strategy = ?, members = ?, ring_timeout_sec = ?, overflow_type = ?, overflow_id = ?, prompt_id = ?, tts_text = ? WHERE id = ?`,
+		rg.Number, rg.Name, rg.Strategy, rg.Members, rg.RingTimeoutSec, rg.OverflowType, rg.OverflowID, rg.PromptID, rg.TTSText, rg.ID)
 	return err
 }
 
 // UpdateIVR updates an existing IVR menu.
 func (s *Store) UpdateIVR(ivr IVR) error {
-	_, err := s.db.Exec(`UPDATE ivrs SET number = ?, name = ?, timeout_sec = ?, options_json = ?, timeout_dest_type = ?, timeout_dest_id = ? WHERE id = ?`,
-		ivr.Number, ivr.Name, ivr.TimeoutSec, ivr.OptionsJSON, ivr.TimeoutDestType, ivr.TimeoutDestID, ivr.ID)
+	_, err := s.db.Exec(`UPDATE ivrs SET number = ?, name = ?, prompt_id = ?, tts_text = ?, timeout_sec = ?, options_json = ?, timeout_dest_type = ?, timeout_dest_id = ? WHERE id = ?`,
+		ivr.Number, ivr.Name, ivr.PromptID, ivr.TTSText, ivr.TimeoutSec, ivr.OptionsJSON, ivr.TimeoutDestType, ivr.TimeoutDestID, ivr.ID)
 	return err
 }
 
 // UpdateCallQueue updates an existing call queue.
 func (s *Store) UpdateCallQueue(q CallQueue) error {
-	_, err := s.db.Exec(`UPDATE call_queues SET number = ?, name = ?, strategy = ?, agents = ?, max_wait_sec = ?, overflow_type = ?, overflow_id = ? WHERE id = ?`,
-		q.Number, q.Name, q.Strategy, q.Agents, q.MaxWaitSec, q.OverflowType, q.OverflowID, q.ID)
+	rec := 0
+	if q.RecordCalls {
+		rec = 1
+	}
+	_, err := s.db.Exec(`UPDATE call_queues SET number = ?, name = ?, strategy = ?, moh_prompt_id = ?, tts_text = ?, agents = ?, max_wait_sec = ?, overflow_type = ?, overflow_id = ?, record_calls = ? WHERE id = ?`,
+		q.Number, q.Name, q.Strategy, q.MOHPromptID, q.TTSText, q.Agents, q.MaxWaitSec, q.OverflowType, q.OverflowID, rec, q.ID)
 	return err
 }
 
@@ -181,8 +186,8 @@ func (s *Store) CreateRingGroup(rg RingGroup) (int64, error) {
 	if rg.OverflowType == "" {
 		rg.OverflowType = "voicemail"
 	}
-	res, err := s.db.Exec(`INSERT INTO ring_groups (number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		rg.Number, rg.Name, rg.Strategy, rg.Members, rg.RingTimeoutSec, rg.OverflowType, rg.OverflowID)
+	res, err := s.db.Exec(`INSERT INTO ring_groups (number, name, strategy, members, ring_timeout_sec, overflow_type, overflow_id, prompt_id, tts_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rg.Number, rg.Name, rg.Strategy, rg.Members, rg.RingTimeoutSec, rg.OverflowType, rg.OverflowID, rg.PromptID, rg.TTSText)
 	if err != nil {
 		return 0, err
 	}
@@ -191,7 +196,7 @@ func (s *Store) CreateRingGroup(rg RingGroup) (int64, error) {
 
 // ListIVRs returns all configured IVR menus.
 func (s *Store) ListIVRs() ([]IVR, error) {
-	rows, err := s.db.Query(`SELECT id, number, name, prompt_id, timeout_sec, options_json, timeout_dest_type, timeout_dest_id FROM ivrs ORDER BY number ASC`)
+	rows, err := s.db.Query(`SELECT id, number, name, prompt_id, tts_text, timeout_sec, options_json, timeout_dest_type, timeout_dest_id FROM ivrs ORDER BY number ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +204,7 @@ func (s *Store) ListIVRs() ([]IVR, error) {
 	var out []IVR
 	for rows.Next() {
 		var ivr IVR
-		if err := rows.Scan(&ivr.ID, &ivr.Number, &ivr.Name, &ivr.PromptID, &ivr.TimeoutSec, &ivr.OptionsJSON, &ivr.TimeoutDestType, &ivr.TimeoutDestID); err != nil {
+		if err := rows.Scan(&ivr.ID, &ivr.Number, &ivr.Name, &ivr.PromptID, &ivr.TTSText, &ivr.TimeoutSec, &ivr.OptionsJSON, &ivr.TimeoutDestType, &ivr.TimeoutDestID); err != nil {
 			return nil, err
 		}
 		out = append(out, ivr)
@@ -210,8 +215,8 @@ func (s *Store) ListIVRs() ([]IVR, error) {
 // GetIVRByNumber fetches an IVR by its dialable number.
 func (s *Store) GetIVRByNumber(number string) (*IVR, error) {
 	var ivr IVR
-	err := s.db.QueryRow(`SELECT id, number, name, prompt_id, timeout_sec, options_json, timeout_dest_type, timeout_dest_id FROM ivrs WHERE number = ?`, number).
-		Scan(&ivr.ID, &ivr.Number, &ivr.Name, &ivr.PromptID, &ivr.TimeoutSec, &ivr.OptionsJSON, &ivr.TimeoutDestType, &ivr.TimeoutDestID)
+	err := s.db.QueryRow(`SELECT id, number, name, prompt_id, tts_text, timeout_sec, options_json, timeout_dest_type, timeout_dest_id FROM ivrs WHERE number = ?`, number).
+		Scan(&ivr.ID, &ivr.Number, &ivr.Name, &ivr.PromptID, &ivr.TTSText, &ivr.TimeoutSec, &ivr.OptionsJSON, &ivr.TimeoutDestType, &ivr.TimeoutDestID)
 	if err != nil {
 		return nil, err
 	}
@@ -229,8 +234,8 @@ func (s *Store) CreateIVR(ivr IVR) (int64, error) {
 	if ivr.TimeoutDestType == "" {
 		ivr.TimeoutDestType = "voicemail"
 	}
-	res, err := s.db.Exec(`INSERT INTO ivrs (number, name, prompt_id, timeout_sec, options_json, timeout_dest_type, timeout_dest_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		ivr.Number, ivr.Name, ivr.PromptID, ivr.TimeoutSec, ivr.OptionsJSON, ivr.TimeoutDestType, ivr.TimeoutDestID)
+	res, err := s.db.Exec(`INSERT INTO ivrs (number, name, prompt_id, tts_text, timeout_sec, options_json, timeout_dest_type, timeout_dest_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		ivr.Number, ivr.Name, ivr.PromptID, ivr.TTSText, ivr.TimeoutSec, ivr.OptionsJSON, ivr.TimeoutDestType, ivr.TimeoutDestID)
 	if err != nil {
 		return 0, err
 	}
@@ -239,7 +244,7 @@ func (s *Store) CreateIVR(ivr IVR) (int64, error) {
 
 // ListCallQueues returns all call queues.
 func (s *Store) ListCallQueues() ([]CallQueue, error) {
-	rows, err := s.db.Query(`SELECT id, number, name, strategy, moh_prompt_id, agents, max_wait_sec, overflow_type, overflow_id FROM call_queues ORDER BY number ASC`)
+	rows, err := s.db.Query(`SELECT id, number, name, strategy, moh_prompt_id, tts_text, agents, max_wait_sec, overflow_type, overflow_id, record_calls FROM call_queues ORDER BY number ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -247,9 +252,11 @@ func (s *Store) ListCallQueues() ([]CallQueue, error) {
 	var out []CallQueue
 	for rows.Next() {
 		var q CallQueue
-		if err := rows.Scan(&q.ID, &q.Number, &q.Name, &q.Strategy, &q.MOHPromptID, &q.Agents, &q.MaxWaitSec, &q.OverflowType, &q.OverflowID); err != nil {
+		var recInt int
+		if err := rows.Scan(&q.ID, &q.Number, &q.Name, &q.Strategy, &q.MOHPromptID, &q.TTSText, &q.Agents, &q.MaxWaitSec, &q.OverflowType, &q.OverflowID, &recInt); err != nil {
 			return nil, err
 		}
+		q.RecordCalls = recInt == 1
 		out = append(out, q)
 	}
 	return out, rows.Err()
@@ -258,11 +265,13 @@ func (s *Store) ListCallQueues() ([]CallQueue, error) {
 // GetCallQueueByNumber fetches a call queue by its dialable number.
 func (s *Store) GetCallQueueByNumber(number string) (*CallQueue, error) {
 	var q CallQueue
-	err := s.db.QueryRow(`SELECT id, number, name, strategy, moh_prompt_id, agents, max_wait_sec, overflow_type, overflow_id FROM call_queues WHERE number = ?`, number).
-		Scan(&q.ID, &q.Number, &q.Name, &q.Strategy, &q.MOHPromptID, &q.Agents, &q.MaxWaitSec, &q.OverflowType, &q.OverflowID)
+	var recInt int
+	err := s.db.QueryRow(`SELECT id, number, name, strategy, moh_prompt_id, tts_text, agents, max_wait_sec, overflow_type, overflow_id, record_calls FROM call_queues WHERE number = ?`, number).
+		Scan(&q.ID, &q.Number, &q.Name, &q.Strategy, &q.MOHPromptID, &q.TTSText, &q.Agents, &q.MaxWaitSec, &q.OverflowType, &q.OverflowID, &recInt)
 	if err != nil {
 		return nil, err
 	}
+	q.RecordCalls = recInt == 1
 	return &q, nil
 }
 
@@ -277,8 +286,12 @@ func (s *Store) CreateCallQueue(q CallQueue) (int64, error) {
 	if q.OverflowType == "" {
 		q.OverflowType = "voicemail"
 	}
-	res, err := s.db.Exec(`INSERT INTO call_queues (number, name, strategy, moh_prompt_id, agents, max_wait_sec, overflow_type, overflow_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		q.Number, q.Name, q.Strategy, q.MOHPromptID, q.Agents, q.MaxWaitSec, q.OverflowType, q.OverflowID)
+	rec := 0
+	if q.RecordCalls {
+		rec = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO call_queues (number, name, strategy, moh_prompt_id, tts_text, agents, max_wait_sec, overflow_type, overflow_id, record_calls) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		q.Number, q.Name, q.Strategy, q.MOHPromptID, q.TTSText, q.Agents, q.MaxWaitSec, q.OverflowType, q.OverflowID, rec)
 	if err != nil {
 		return 0, err
 	}
@@ -287,8 +300,8 @@ func (s *Store) CreateCallQueue(q CallQueue) (int64, error) {
 
 // InsertVoicemailMessage records a saved voicemail message.
 func (s *Store) InsertVoicemailMessage(m VoicemailMessage) (int64, error) {
-	res, err := s.db.Exec(`INSERT INTO voicemail_messages (box_id, from_number, file_path, duration_sec, heard) VALUES (?, ?, ?, ?, ?)`,
-		m.BoxID, m.FromNumber, m.FilePath, m.DurationSec, 0)
+	res, err := s.db.Exec(`INSERT INTO voicemail_messages (box_id, from_number, file_path, s3_key, s3_url, duration_sec, heard) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		m.BoxID, m.FromNumber, m.FilePath, m.S3Key, m.S3URL, m.DurationSec, 0)
 	if err != nil {
 		return 0, err
 	}
@@ -298,8 +311,8 @@ func (s *Store) InsertVoicemailMessage(m VoicemailMessage) (int64, error) {
 // GetVoicemailBox fetches a standalone or personal voicemail box by ID.
 func (s *Store) GetVoicemailBox(id int64) (*VoicemailBox, error) {
 	var v VoicemailBox
-	err := s.db.QueryRow(`SELECT id, name, pin, email_to, greeting_path, created_at FROM voicemail_boxes WHERE id = ?`, id).
-		Scan(&v.ID, &v.Name, &v.PIN, &v.EmailTo, &v.GreetingPath, &v.CreatedAt)
+	err := s.db.QueryRow(`SELECT id, name, pin, email_to, email_mode, greeting_path, greeting_mode, greeting_prompt_id, tts_text, created_at FROM voicemail_boxes WHERE id = ?`, id).
+		Scan(&v.ID, &v.Name, &v.PIN, &v.EmailTo, &v.EmailMode, &v.GreetingPath, &v.GreetingMode, &v.GreetingPromptID, &v.TTSText, &v.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +327,7 @@ func (s *Store) MarkVoicemailHeard(boxID int64) error {
 
 // ListVoicemailMessages returns messages for a standalone voicemail box.
 func (s *Store) ListVoicemailMessages(boxID int64) ([]VoicemailMessage, error) {
-	rows, err := s.db.Query(`SELECT id, box_id, from_number, file_path, duration_sec, heard, created_at FROM voicemail_messages WHERE box_id = ? ORDER BY created_at DESC`, boxID)
+	rows, err := s.db.Query(`SELECT id, box_id, from_number, file_path, s3_key, s3_url, duration_sec, heard, created_at FROM voicemail_messages WHERE box_id = ? ORDER BY created_at DESC`, boxID)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +336,7 @@ func (s *Store) ListVoicemailMessages(boxID int64) ([]VoicemailMessage, error) {
 	for rows.Next() {
 		var m VoicemailMessage
 		var heardInt int
-		if err := rows.Scan(&m.ID, &m.BoxID, &m.FromNumber, &m.FilePath, &m.DurationSec, &heardInt, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.BoxID, &m.FromNumber, &m.FilePath, &m.S3Key, &m.S3URL, &m.DurationSec, &heardInt, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		m.Heard = heardInt == 1
@@ -431,8 +444,8 @@ func (s *Store) CreateConferenceRoom(number, name string) (int64, error) {
 // GetLocationByID fetches a location by ID.
 func (s *Store) GetLocationByID(id int64) (*Location, error) {
 	var l Location
-	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid FROM locations WHERE id = ?`, id).
-		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID)
+	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, assigned_dids, schedule_json, holidays_json, routing_json FROM locations WHERE id = ?`, id).
+		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -442,12 +455,32 @@ func (s *Store) GetLocationByID(id int64) (*Location, error) {
 // GetLocationBySiteCode fetches a location by its short numeric site code.
 func (s *Store) GetLocationBySiteCode(code string) (*Location, error) {
 	var l Location
-	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid FROM locations WHERE site_code = ?`, code).
-		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID)
+	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, assigned_dids, schedule_json, holidays_json, routing_json FROM locations WHERE site_code = ?`, code).
+		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON)
 	if err != nil {
 		return nil, err
 	}
 	return &l, nil
+}
+
+// GetLocationByDID finds the first location whose AssignedDIDs list contains the given DID.
+func (s *Store) GetLocationByDID(did string) (*Location, error) {
+	target := strings.TrimPrefix(strings.TrimSpace(did), "+")
+	if target == "" {
+		return nil, nil
+	}
+	locs, err := s.ListLocations()
+	if err != nil {
+		return nil, err
+	}
+	for i := range locs {
+		for _, part := range strings.Split(locs[i].AssignedDIDs, ",") {
+			if strings.TrimPrefix(strings.TrimSpace(part), "+") == target {
+				return &locs[i], nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 // SetExtensionLocations replaces the extra accessible locations for a centralized receptionist extension.

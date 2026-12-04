@@ -29,7 +29,9 @@ func TestIndexTemplateRendersFullHTML(t *testing.T) {
 		"DefaultTab":   "team",
 		"AllRoles":     security.AllRoles(),
 		"MyCalls":      []store.CDR{{FromNumber: "1001", ToNumber: "1002", Direction: "outbound", Disposition: "answered", StartedAt: time.Now()}},
+		"MyDIDs":       []store.DID{},
 		"MyVoicemails": []store.VoicemailMessage{},
+		"MyVMBox":      (*store.VoicemailBox)(nil),
 		"MyVMPIN":      "1234",
 		"Can": map[string]bool{
 			"CallOps":        true,
@@ -46,6 +48,8 @@ func TestIndexTemplateRendersFullHTML(t *testing.T) {
 		"NextSiteCode":      "02",
 		"VoicemailBoxes":    []store.VoicemailBox{},
 		"Trunks":            []store.Trunk{},
+		"DIDs":              []store.DID{},
+		"AudioPrompts":      []store.AudioPrompt{},
 		"InboundRoutes":     []store.InboundRoute{},
 		"OutboundRoutes":    []store.OutboundRoute{},
 		"CountryRules":      nil,

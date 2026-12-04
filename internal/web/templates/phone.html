@@ -33,6 +33,11 @@
     </div>
 
     <div id="dialBox" style="display:none">
+      <div id="didBar" style="display:none; margin-bottom:0.5rem">
+        <label style="display:block;font-size:0.72rem;color:var(--muted);margin-bottom:0.2rem">Outbound Caller ID (DID)</label>
+        <select id="fromDidSelect" style="width:100%;padding:0.42rem 0.55rem;border-radius:6px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-size:0.84rem;display:none" onchange="localStorage.setItem('sideband_from_did_' + (document.getElementById('ext').value||''), this.value)"></select>
+        <div id="fromDidSingle" style="display:none;font-size:0.82rem;color:var(--text);padding:0.35rem 0.55rem;border:1px solid var(--border);border-radius:6px;background:var(--input-bg)"></div>
+      </div>
       <input id="target" placeholder="Dial extension or number..." />
       <div class="dialpad">
         <button onclick="press('1')">1</button><button onclick="press('2')">2</button><button onclick="press('3')">3</button>
@@ -43,6 +48,7 @@
       <div class="row">
         <button class="ok" id="callBtn" onclick="startCall()">Call</button>
         <button class="danger" id="hangupBtn" onclick="hangupCall()" style="display:none">Hangup</button>
+        <button id="recordBtn" onclick="toggleRecording()" style="display:none; background:#334155; color:#fff">Record</button>
       </div>
     </div>
 
@@ -203,6 +209,7 @@
         if (msg.type === 'registered') {
           document.getElementById('authBox').style.display = 'none';
           document.getElementById('dialBox').style.display = 'block';
+          renderDIDSelector(msg.extension, msg.dids || []);
           startParkedPoller(msg.extension);
           reportHeight();
           setLog('Registered as ' + msg.extension);
@@ -215,6 +222,12 @@
         } else if (msg.type === 'connected') {
           stopTones();
           setLog('Connected');
+        } else if (msg.type === 'recording_state') {
+          recEnabled = !!msg.recording_enabled;
+          recActive = !!msg.recording_active;
+          recLocked = !!msg.recording_locked;
+          updateRecordBtn();
+          if (msg.error) setLog(msg.error);
         } else if (msg.type === 'incoming_call') {
           pendingOffer = msg;
           pendingCandidates = [];
@@ -301,7 +314,8 @@
       await setupPC();
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      ws.send(JSON.stringify({ type: 'call', target, sdp: offer.sdp }));
+      const fromDid = getSelectedDID();
+      ws.send(JSON.stringify({ type: 'call', target, from_did: fromDid, sdp: offer.sdp }));
       document.getElementById('callBtn').style.display = 'none';
       document.getElementById('hangupBtn').style.display = 'block';
       setLog('Calling ' + target + '...');
@@ -338,13 +352,85 @@
       cleanupCall();
     }
 
+    let activeDIDs = [];
+    function renderDIDSelector(ext, dids) {
+      activeDIDs = Array.isArray(dids) ? dids : [];
+      const bar = document.getElementById('didBar');
+      const sel = document.getElementById('fromDidSelect');
+      const single = document.getElementById('fromDidSingle');
+      if (!bar || !sel || !single) return;
+      if (activeDIDs.length === 0) {
+        bar.style.display = 'none';
+        return;
+      }
+      bar.style.display = 'block';
+      if (activeDIDs.length === 1) {
+        const d = activeDIDs[0];
+        single.textContent = d.number + (d.label ? ' (' + d.label + ')' : '');
+        single.style.display = 'block';
+        sel.style.display = 'none';
+      } else {
+        sel.innerHTML = '';
+        activeDIDs.forEach(d => {
+          const opt = document.createElement('option');
+          opt.value = d.number;
+          opt.textContent = d.number + (d.label ? ' — ' + d.label : '') + (d.trunk_name ? ' [' + d.trunk_name + ']' : '');
+          sel.appendChild(opt);
+        });
+        const saved = localStorage.getItem('sideband_from_did_' + (ext || ''));
+        if (saved && activeDIDs.some(d => d.number === saved)) {
+          sel.value = saved;
+        }
+        sel.style.display = 'block';
+        single.style.display = 'none';
+      }
+    }
+    function getSelectedDID() {
+      if (activeDIDs.length === 1) return activeDIDs[0].number;
+      const sel = document.getElementById('fromDidSelect');
+      return (sel && sel.style.display !== 'none') ? sel.value : '';
+    }
+
+    let recEnabled = false, recActive = false, recLocked = false;
+    function updateRecordBtn() {
+      const btn = document.getElementById('recordBtn');
+      if (!btn) return;
+      if (!recEnabled || document.getElementById('hangupBtn').style.display === 'none') {
+        btn.style.display = 'none';
+        return;
+      }
+      btn.style.display = 'block';
+      if (recLocked) {
+        btn.textContent = 'Recording (Policy)';
+        btn.disabled = true;
+        btn.style.background = '#b91c1c';
+        btn.style.opacity = '0.85';
+      } else if (recActive) {
+        btn.textContent = 'Stop Rec';
+        btn.disabled = false;
+        btn.style.background = '#dc2626';
+        btn.style.opacity = '1';
+      } else {
+        btn.textContent = 'Record';
+        btn.disabled = false;
+        btn.style.background = '#334155';
+        btn.style.opacity = '1';
+      }
+    }
+    function toggleRecording() {
+      if (!ws || !recEnabled || recLocked) return;
+      ws.send(JSON.stringify({ type: 'record_toggle', record_start: !recActive }));
+    }
+
     function cleanupCall() {
       stopTones();
       pendingCandidates = [];
+      recEnabled = false; recActive = false; recLocked = false;
       if (pc) { pc.close(); pc = null; }
       if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
       document.getElementById('callBtn').style.display = 'block';
       document.getElementById('hangupBtn').style.display = 'none';
+      updateRecordBtn();
       document.getElementById('incomingBox').style.display = 'none';
     }
 

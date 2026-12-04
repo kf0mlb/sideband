@@ -4,31 +4,53 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sideband — VoIP Quality &amp; Connectivity Diagnostic</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>document.documentElement.dataset.theme = localStorage.getItem('sideband_theme') || 'dark';</script>
   <style>
-    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#eab308; --danger:#ef4444; }
+    :root, [data-theme="dark"] {
+      --bg:#04232e; --card:#073b4c; --input-bg:#04232e; --border:#0e5268;
+      --secondary-bg:#0d4b5f; --text:#f1f5f9; --muted:#94b8c4;
+      --accent:#2cb4df; --accent-solid:#118ab2; --accent-text:#ffffff;
+      --ok:#06d6a0; --ok-bg:rgba(6,214,160,0.16);
+      --warn:#ffd166; --warn-bg:rgba(255,209,102,0.16);
+      --danger:#ef476f; --danger-bg:rgba(239,71,111,0.18);
+    }
+    [data-theme="light"] {
+      --bg:#f4f8fa; --card:#ffffff; --input-bg:#f8fbfc; --border:#c8dce3;
+      --secondary-bg:#dce9ee; --text:#073b4c; --muted:#4a6b78;
+      --accent:#0d7496; --accent-solid:#118ab2; --accent-text:#ffffff;
+      --ok:#059e76; --ok-bg:rgba(5,158,118,0.12);
+      --warn:#c98a00; --warn-bg:rgba(201,138,0,0.14);
+      --danger:#d62851; --danger-bg:rgba(214,40,81,0.12);
+    }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; padding:1rem; }
-    .panel { width:100%; max-width:680px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.5rem; box-shadow:0 20px 50px rgba(0,0,0,0.45); }
-    h1 { margin:0 0 0.35rem; font-size:1.25rem; color:var(--accent); }
+    body { margin:0; font-family:system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); display:flex; justify-content:center; align-items:center; min-height:100vh; padding:1rem; }
+    .panel { width:100%; max-width:680px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.5rem; box-shadow:0 20px 50px rgba(0,0,0,0.35); }
+    .brand-title { display:flex; align-items:center; gap:0.65rem; margin:0 0 0.35rem; }
+    .brand-title img { width:28px; height:28px; border-radius:7px; flex-shrink:0; }
+    h1 { margin:0; font-size:1.2rem; color:var(--accent); }
     p { margin:0 0 1.25rem; color:var(--muted); font-size:0.9rem; }
     .metrics { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:0.75rem; margin-bottom:1.25rem; }
-    .metric { background:#0f172a; border:1px solid var(--border); border-radius:8px; padding:0.75rem; }
+    .metric { background:var(--input-bg); border:1px solid var(--border); border-radius:8px; padding:0.75rem; }
     .metric .label { font-size:0.75rem; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em; }
     .metric .val { font-size:1.35rem; font-weight:700; margin-top:0.25rem; }
     .checks { display:flex; flex-direction:column; gap:0.5rem; margin-bottom:1.25rem; }
-    .check { display:flex; justify-content:space-between; align-items:center; padding:0.55rem 0.85rem; background:#0f172a; border:1px solid var(--border); border-radius:8px; font-size:0.88rem; }
-    .pill { font-size:0.75rem; padding:0.2rem 0.55rem; border-radius:999px; background:#334155; color:var(--muted); font-weight:700; }
-    .pill.ok { background:#166534; color:#bbf7d0; }
-    .pill.warn { background:#854d0e; color:#fef08a; }
-    .pill.fail { background:#7f1d1d; color:#fecaca; }
+    .check { display:flex; justify-content:space-between; align-items:center; padding:0.55rem 0.85rem; background:var(--input-bg); border:1px solid var(--border); border-radius:8px; font-size:0.88rem; }
+    .pill { font-size:0.75rem; padding:0.2rem 0.55rem; border-radius:999px; background:var(--secondary-bg); color:var(--muted); font-weight:700; }
+    .pill.ok { background:var(--ok-bg); color:var(--ok); }
+    .pill.warn { background:var(--warn-bg); color:var(--warn); }
+    .pill.fail { background:var(--danger-bg); color:var(--danger); }
     .row { display:flex; gap:0.5rem; }
-    button { flex:1; padding:0.7rem; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:var(--accent); color:#0f172a; font-size:0.95rem; }
+    button { flex:1; padding:0.7rem; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:var(--accent-solid); color:var(--accent-text); font-size:0.95rem; }
     button.danger { background:var(--danger); color:#fff; }
   </style>
 </head>
 <body>
   <div class="panel">
-    <h1>Sideband VoIP Quality &amp; Network Diagnostic</h1>
+    <div class="brand-title">
+      <img src="/static/logo.svg" alt="Sideband PBX" />
+      <h1>Sideband VoIP Quality &amp; Network Diagnostic</h1>
+    </div>
     <p>Measures WebSocket RTT, PBX speedtest (Up/Down Mbps), STUN/TURN ICE path, jitter, packet loss, audio bitrate, and estimated MOS.</p>
 
     <div class="metrics">

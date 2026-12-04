@@ -9,9 +9,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,28 +35,49 @@ import (
 
 // ActiveCall represents a live B2BUA call bridging two legs (SIP or WebRTC).
 type ActiveCall struct {
-	ID           string
-	Direction    string
-	FromNumber   string
-	ToNumber     string
-	TrunkName    string
-	LocationID   int64
-	LocationName string
-	StartedAt    time.Time
-	AnsweredAt   *time.Time
+	ID              string
+	Direction       string
+	FromNumber      string
+	ToNumber        string
+	FromDID         string
+	DIDCalled       string
+	RoutePath       string
+	IVROption       string
+	AnsweredBy      string
+	HangupBy        string
+	TrunkName       string
+	LocationID      int64
+	LocationName    string
+	StartedAt       time.Time
+	AnsweredAt      *time.Time
 
-	Relay       *media.RelaySession
-	Recorder    *media.CallRecorder
-	LegAServer     *sipgo.DialogServerSession
-	LegBClient     *sipgo.DialogClientSession
-	LegAWebRTC     string // extension if Leg A is WebRTC
-	LegBWebRTC     string // extension if Leg B is WebRTC
-	LegASDESInline string // non-empty if Leg A offered SDES-SRTP
-	OnEndWebRTC    func()
-	CancelFunc  context.CancelFunc
+	Relay           *media.RelaySession
+	Recorder        *media.CallRecorder
+	RecordingActive bool
+	RecordingLocked bool
+	LegAServer      *sipgo.DialogServerSession
+	LegBClient      *sipgo.DialogClientSession
+	LegAWebRTC      string // extension if Leg A is WebRTC
+	LegBWebRTC      string // extension if Leg B is WebRTC
+	LegASDESInline  string // non-empty if Leg A offered SDES-SRTP
+	OnEndWebRTC     func()
+	CancelFunc      context.CancelFunc
 
 	mu     sync.Mutex
 	closed bool
+}
+
+func (c *ActiveCall) appendRoute(step string) {
+	if step == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.RoutePath == "" {
+		c.RoutePath = step
+	} else if !strings.Contains(c.RoutePath, step) {
+		c.RoutePath += " -> " + step
+	}
 }
 
 // ActiveCallSummary is a JSON-friendly snapshot for the Admin UI.
@@ -314,6 +337,7 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 	user, ok := s.registrar.VerifyDigest(authHdr.Value(), string(req.Method), ext.SIPSecret)
 	if !ok || user != ext.Number {
 		s.limiter.RecordFailure(srcIP)
+		s.store.InsertEventLog("warn", "auth", fmt.Sprintf("SIP registration auth failed for %s from %s", extNum, srcIP))
 		s.sendChallenge(req, tx, 401, "Unauthorized")
 		return
 	}
@@ -334,6 +358,7 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 			contactURI = "*"
 		}
 		s.registrar.Unregister(ext.Number, contactURI)
+		s.store.InsertEventLog("info", "sip", fmt.Sprintf("Unregistered SIP ext %s (%s)", ext.Number, srcIP))
 	} else {
 		uaStr := ""
 		if uaHdr := req.GetHeader("User-Agent"); uaHdr != nil {
@@ -347,6 +372,7 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 			UserAgent:  uaStr,
 			ExpiresAt:  time.Now().Add(time.Duration(expires) * time.Second),
 		}, ext.MaxContacts)
+		s.store.InsertEventLog("info", "sip", fmt.Sprintf("Registered SIP ext %s (%s, %s)", ext.Number, strings.ToUpper(req.Transport()), srcIP))
 	}
 
 	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
@@ -497,6 +523,7 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 	go func() {
 		defer close(done)
 		if isTrunkCall {
+			call.DIDCalled = toNum
 			var routeLocID int64
 			fromNum, toNum, routeLocID = s.applyInboundCIDAndDID(fromNum, toNum, call.TrunkName)
 			call.FromNumber = fromNum
@@ -509,9 +536,19 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 			}
 		}
 
-		err := s.connectLegB(callCtx, call, fromNum, toNum, legALocalPort)
+		var err error
+		if isTrunkCall && call.DIDCalled != "" {
+			if loc, lErr := s.store.GetLocationByDID(call.DIDCalled); lErr == nil && loc != nil {
+				err = s.executeLocationRoute(callCtx, call, fromNum, loc, legALocalPort)
+			} else {
+				err = s.connectLegB(callCtx, call, fromNum, toNum, legALocalPort)
+			}
+		} else {
+			err = s.connectLegB(callCtx, call, fromNum, toNum, legALocalPort)
+		}
 		if err != nil {
 			log.Printf("call %s (%s -> %s) failed: %v", call.ID, fromNum, toNum, err)
+			s.store.InsertEventLog("warn", "call", fmt.Sprintf("Call failed (%s -> %s): %v", fromNum, toNum, err))
 			_ = legA.Respond(486, "Busy / Unavailable", nil)
 			s.endCall(call, "missed")
 		}
@@ -535,25 +572,7 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 
 	// 1. Check if destination is an internal extension (SIP + WebRTC forking).
 	if destExt, err := s.store.GetExtensionByNumber(toNum); err == nil && destExt.Enabled {
-		if destExt.PresenceStatus == "dnd" {
-			if destExt.ForwardBusy != "" {
-				return s.connectLegB(ctx, call, fromNum, destExt.ForwardBusy, legALocalPort)
-			}
-			if destExt.VoicemailBoxID != nil && *destExt.VoicemailBoxID > 0 {
-				return s.executeVoicemail(ctx, call, fromNum, *destExt.VoicemailBoxID, legALocalPort)
-			}
-			return fmt.Errorf("extension %s is on DND", toNum)
-		}
-		err := s.ringExtension(ctx, call, fromNum, destExt.Number, legALocalPort)
-		if err != nil && ctx.Err() == nil {
-			if destExt.ForwardNoAnswer != "" {
-				return s.connectLegB(ctx, call, fromNum, destExt.ForwardNoAnswer, legALocalPort)
-			}
-			if destExt.VoicemailBoxID != nil && *destExt.VoicemailBoxID > 0 {
-				return s.executeVoicemail(ctx, call, fromNum, *destExt.VoicemailBoxID, legALocalPort)
-			}
-		}
-		return err
+		return s.routeToExtension(ctx, call, fromNum, destExt, legALocalPort)
 	}
 
 	// 2. Check Ring Groups, IVRs, and Call Queues.
@@ -589,6 +608,35 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 				continue
 			}
 			trunk, ok := trunkByID[r.TrunkID]
+			pinnedByDID := false
+			// Resolve active outbound DID for this extension and pin to the DID's trunk if configured.
+			selectedDID := strings.TrimSpace(call.FromDID)
+			allowedDIDs, _ := s.store.ListDIDsForExtension(fromNum)
+			if selectedDID != "" {
+				allowed := false
+				for _, d := range allowedDIDs {
+					if strings.TrimPrefix(d.Number, "+") == strings.TrimPrefix(selectedDID, "+") {
+						selectedDID = d.Number
+						allowed = true
+						break
+					}
+				}
+				if !allowed {
+					return fmt.Errorf("outbound DID %s is not assigned to extension %s", selectedDID, fromNum)
+				}
+			} else if len(allowedDIDs) > 0 {
+				selectedDID = allowedDIDs[0].Number
+			}
+			if selectedDID != "" {
+				call.FromDID = selectedDID
+				if didRec, dErr := s.store.GetDIDByNumber(selectedDID); dErr == nil && didRec != nil && didRec.TrunkID != nil && *didRec.TrunkID > 0 {
+					if dt, dok := trunkByID[*didRec.TrunkID]; dok {
+						trunk = dt
+						ok = true
+						pinnedByDID = true
+					}
+				}
+			}
 			if !ok || !trunk.Enabled {
 				continue
 			}
@@ -603,8 +651,11 @@ func (s *Server) connectLegB(ctx context.Context, call *ActiveCall, fromNum, toN
 			}
 			call.Direction = "outbound"
 			call.TrunkName = trunk.Name
+			if fromExt, extErr := s.store.GetExtensionByNumber(fromNum); extErr == nil && shouldEnforceRecording(fromExt, call) {
+				s.ensureRecording(call, true)
+			}
 			err := s.dialSIPTrunk(ctx, call, fromNum, normalized, trunk, legALocalPort)
-			if err != nil && r.FailoverTrunkID != nil && *r.FailoverTrunkID > 0 {
+			if err != nil && !pinnedByDID && r.FailoverTrunkID != nil && *r.FailoverTrunkID > 0 {
 				if fbTrunk, ok := trunkByID[*r.FailoverTrunkID]; ok && fbTrunk.Enabled {
 					call.TrunkName = fbTrunk.Name
 					return s.dialSIPTrunk(ctx, call, fromNum, normalized, fbTrunk, legALocalPort)
@@ -713,6 +764,12 @@ func (s *Server) ringExtensionWithHeaders(ctx context.Context, call *ActiveCall,
 		forkCancel()
 		now := time.Now().UTC()
 		call.AnsweredAt = &now
+		call.AnsweredBy = targetExt
+		if s.cfg.RecordCalls {
+			if destExt, extErr := s.store.GetExtensionByNumber(targetExt); extErr == nil && shouldEnforceRecording(destExt, call) {
+				s.ensureRecording(call, true)
+			}
+		}
 		if s.blf != nil {
 			s.blf.PublishState(targetExt, BLFBusy)
 		}
@@ -775,16 +832,18 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 		recipient.UriParams.Add("transport", trunk.Transport)
 	}
 
-	cidUser := ""
+	cidUser := call.FromDID
 	cidName := ""
 	if ext, err := s.store.GetExtensionByNumber(fromNum); err == nil {
-		if ext.OutboundCID != "" {
-			cidUser = ext.OutboundCID
-		} else if ext.AssignedDID != "" {
-			cidUser = ext.AssignedDID
-		} else if ext.LocationID != nil {
-			if loc, lErr := s.store.GetLocationByID(*ext.LocationID); lErr == nil && loc.DefaultCallerID != "" {
-				cidUser = loc.DefaultCallerID
+		if cidUser == "" {
+			if ext.OutboundCID != "" {
+				cidUser = ext.OutboundCID
+			} else if ext.AssignedDID != "" {
+				cidUser = ext.AssignedDID
+			} else if ext.LocationID != nil {
+				if loc, lErr := s.store.GetLocationByID(*ext.LocationID); lErr == nil && loc.DefaultCallerID != "" {
+					cidUser = loc.DefaultCallerID
+				}
 			}
 		}
 		if ext.CallerID != "" {
@@ -806,6 +865,7 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 		call.ID, fromNum, cidUser, dialNum, trunk.Host, trunk.Port, trunk.Transport)
 	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, fromHdr)
 	if err != nil {
+		s.store.InsertEventLog("error", "trunk", fmt.Sprintf("Trunk %s invite failed (%s -> %s): %v", trunk.Name, cidUser, dialNum, err))
 		return err
 	}
 	err = sess.WaitAnswer(ctx, sipgo.AnswerOptions{
@@ -813,6 +873,7 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 		Password: trunk.Password,
 	})
 	if err != nil {
+		s.store.InsertEventLog("warn", "trunk", fmt.Sprintf("Trunk %s call failed (%s -> %s): %v", trunk.Name, cidUser, dialNum, err))
 		_ = sess.Close()
 		return err
 	}
@@ -832,6 +893,7 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 
 	now := time.Now().UTC()
 	call.AnsweredAt = &now
+	call.AnsweredBy = dialNum
 	call.LegBClient = sess
 	s.mu.Lock()
 	s.dialogToCall[sess.ID] = call
@@ -848,13 +910,14 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 }
 
 // DialFromWebRTC implements webrtc.CallRouter for browser-originated calls.
-func (s *Server) DialFromWebRTC(ctx context.Context, fromExt, target string, relay *media.RelaySession, onHangup func()) (string, error) {
+func (s *Server) DialFromWebRTC(ctx context.Context, fromExt, target, fromDID string, relay *media.RelaySession, onHangup func()) (string, error) {
 	callCtx, cancel := context.WithCancel(ctx)
 	call := &ActiveCall{
 		ID:          uuid.NewString(),
 		Direction:   "internal",
 		FromNumber:  fromExt,
 		ToNumber:    target,
+		FromDID:     fromDID,
 		StartedAt:   time.Now().UTC(),
 		Relay:       relay,
 		LegAWebRTC:  fromExt,
@@ -866,6 +929,7 @@ func (s *Server) DialFromWebRTC(ctx context.Context, fromExt, target string, rel
 	go func() {
 		if err := s.connectLegB(callCtx, call, fromExt, target, 0); err != nil {
 			log.Printf("webrtc call %s failed: %v", call.ID, err)
+			s.store.InsertEventLog("warn", "call", fmt.Sprintf("WebRTC call failed (%s -> %s): %v", fromExt, target, err))
 			s.endCall(call, "missed")
 			return
 		}
@@ -882,8 +946,67 @@ func (s *Server) HangupCall(callID string) {
 	call, ok := s.activeCalls[callID]
 	s.mu.RUnlock()
 	if ok {
+		call.mu.Lock()
+		if call.HangupBy == "" {
+			if call.LegBWebRTC != "" {
+				call.HangupBy = "callee"
+			} else if call.LegAWebRTC != "" {
+				call.HangupBy = "caller"
+			}
+		}
+		call.mu.Unlock()
 		s.endCall(call, "answered")
 	}
+}
+
+// ToggleCallRecording starts or stops on-demand call recording for an active call.
+func (s *Server) ToggleCallRecording(callID string, start bool) (active bool, locked bool, err error) {
+	if !s.cfg.RecordCalls || s.s3 == nil || !s.s3.Enabled() {
+		return false, false, fmt.Errorf("call recording requires system recording and S3 storage to be enabled")
+	}
+	s.mu.RLock()
+	call, ok := s.activeCalls[callID]
+	s.mu.RUnlock()
+	if !ok {
+		return false, false, fmt.Errorf("active call not found")
+	}
+	call.mu.Lock()
+	defer call.mu.Unlock()
+	if call.RecordingLocked {
+		return call.RecordingActive, true, nil
+	}
+	if call.Relay == nil {
+		return false, false, fmt.Errorf("media relay unavailable")
+	}
+	if start {
+		if call.Recorder == nil {
+			call.Recorder = media.NewCallRecorder()
+		}
+		call.Relay.SetLegAPacketHook(call.Recorder.PushLegA)
+		call.Relay.SetLegBPacketHook(call.Recorder.PushLegB)
+		call.RecordingActive = true
+	} else {
+		call.Relay.SetLegAPacketHook(nil)
+		call.Relay.SetLegBPacketHook(nil)
+		call.RecordingActive = false
+	}
+	return call.RecordingActive, false, nil
+}
+
+// GetCallRecordingState returns whether system recording is enabled and the call's current recording state.
+func (s *Server) GetCallRecordingState(callID string) (enabled bool, active bool, locked bool) {
+	if !s.cfg.RecordCalls || s.s3 == nil || !s.s3.Enabled() {
+		return false, false, false
+	}
+	s.mu.RLock()
+	call, ok := s.activeCalls[callID]
+	s.mu.RUnlock()
+	if !ok {
+		return true, false, false
+	}
+	call.mu.Lock()
+	defer call.mu.Unlock()
+	return true, call.RecordingActive, call.RecordingLocked
 }
 
 // RegisterWebRTC implements webrtc.CallRouter to mirror WebRTC presence in the Registrar.
@@ -898,8 +1021,10 @@ func (s *Server) RegisterWebRTC(ext string, isConnected bool) {
 			IsWebRTC:   true,
 			ExpiresAt:  time.Now().Add(24 * time.Hour),
 		}, 10)
+		s.store.InsertEventLog("info", "webrtc", fmt.Sprintf("WebRTC softphone connected for ext %s", ext))
 	} else {
 		s.registrar.Unregister(ext, "webrtc:"+ext)
+		s.store.InsertEventLog("info", "webrtc", fmt.Sprintf("WebRTC softphone disconnected for ext %s", ext))
 	}
 }
 
@@ -934,8 +1059,18 @@ func (s *Server) handleBye(req *sip.Request, tx sip.ServerTransaction) {
 	}
 
 	if call.LegAServer != nil && call.LegAServer.ID == dialogID {
+		call.mu.Lock()
+		if call.HangupBy == "" {
+			call.HangupBy = "caller"
+		}
+		call.mu.Unlock()
 		_ = call.LegAServer.ReadBye(req, tx)
 	} else if call.LegBClient != nil && call.LegBClient.ID == dialogID {
+		call.mu.Lock()
+		if call.HangupBy == "" {
+			call.HangupBy = "callee"
+		}
+		call.mu.Unlock()
 		_ = call.LegBClient.ReadBye(req, tx)
 	}
 	s.endCall(call, "answered")
@@ -1007,7 +1142,18 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 			call.Relay.PlayPCMU(ctx, beep, false)
 			return true, nil
 		}
-		if pcmu, err := media.LoadWAVAsPCMU(msgs[0].FilePath); err == nil {
+		var pcmu []byte
+		if msgs[0].S3Key != "" && s.s3 != nil && s.s3.Enabled() {
+			if body, _, _, gErr := s.s3.GetObject(ctx, msgs[0].S3Key); gErr == nil {
+				if wavBytes, rErr := io.ReadAll(body); rErr == nil {
+					pcmu, _ = media.WAVBytesToPCMU(wavBytes)
+				}
+				_ = body.Close()
+			}
+		} else if msgs[0].FilePath != "" {
+			pcmu, _ = media.LoadWAVAsPCMU(msgs[0].FilePath)
+		}
+		if len(pcmu) > 0 {
 			call.Relay.PlayPCMU(ctx, pcmu, false)
 		}
 		_ = s.store.MarkVoicemailHeard(*ext.VoicemailBoxID)
@@ -1072,6 +1218,63 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 		}
 		return true, nil
 
+	case code == "*98":
+		// Record personal voicemail greeting and attach as an AudioPrompt.
+		ext, err := s.store.GetExtensionByNumber(fromNum)
+		if err != nil || ext.VoicemailBoxID == nil {
+			return true, fmt.Errorf("no voicemail box assigned to %s", fromNum)
+		}
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+			return true, err
+		}
+		if prompt, pErr := media.SynthesizeGreetingPCMU("vm_rec_prompt", "Please record your voicemail greeting after the tone. Hang up when finished."); pErr == nil && len(prompt) > 0 {
+			pCtx, pCancel := context.WithTimeout(ctx, 10*time.Second)
+			call.Relay.PlayPCMU(pCtx, prompt, false)
+			pCancel()
+		}
+		call.Relay.PlayPCMU(ctx, media.GenerateBeepPCMU(880, 400), false)
+
+		var gMu sync.Mutex
+		var pcmSamples []int16
+		call.Relay.SetLegAPacketHook(func(pkt []byte) {
+			if len(pkt) <= 12 || (pkt[1]&0x7F) != 0 {
+				return
+			}
+			gMu.Lock()
+			for _, b := range pkt[12:] {
+				pcmSamples = append(pcmSamples, media.ULawToLinear16(b))
+			}
+			gMu.Unlock()
+		})
+		select {
+		case <-ctx.Done():
+		case <-time.After(60 * time.Second):
+		}
+		call.Relay.SetLegAPacketHook(nil)
+
+		gMu.Lock()
+		samples := pcmSamples
+		gMu.Unlock()
+		if len(samples) > 0 {
+			_ = os.MkdirAll("prompts", 0o755)
+			filePath := filepath.Join("prompts", fmt.Sprintf("vm_greeting_%s_%d.wav", fromNum, time.Now().Unix()))
+			if wErr := writeWAV16(filePath, 8000, samples); wErr == nil {
+				pName := fmt.Sprintf("Ext %s Greeting (%s)", fromNum, time.Now().Format("01-02 15:04"))
+				if promptID, cErr := s.store.CreateAudioPrompt(store.AudioPrompt{
+					Name:     pName,
+					FilePath: filePath,
+					Kind:     "prompt",
+				}); cErr == nil && promptID > 0 {
+					if box, bErr := s.store.GetVoicemailBox(*ext.VoicemailBoxID); bErr == nil {
+						box.GreetingMode = "prompt"
+						box.GreetingPromptID = &promptID
+						_ = s.store.UpdateVoicemailBox(*box)
+					}
+				}
+			}
+		}
+		return true, nil
+
 	case code == "*45":
 		// Toggle Queue Agent Login/Logout
 		if s.tracker.IsAgentAvailable(fromNum) {
@@ -1121,12 +1324,52 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 	return false, nil
 }
 
+func (s *Server) ensureRecording(call *ActiveCall, locked bool) {
+	if !s.cfg.RecordCalls || s.s3 == nil || !s.s3.Enabled() || call.Relay == nil {
+		return
+	}
+	call.mu.Lock()
+	defer call.mu.Unlock()
+	if locked {
+		call.RecordingLocked = true
+	}
+	if call.Recorder == nil {
+		call.Recorder = media.NewCallRecorder()
+	}
+	if !call.RecordingActive {
+		call.Relay.SetLegAPacketHook(call.Recorder.PushLegA)
+		call.Relay.SetLegBPacketHook(call.Recorder.PushLegB)
+		call.RecordingActive = true
+	}
+}
+
+func shouldEnforceRecording(ext *store.Extension, call *ActiveCall) bool {
+	if ext == nil || call == nil {
+		return false
+	}
+	mode := ext.RecordCallsMode
+	if mode == "" {
+		if ext.RecordCalls {
+			mode = "all"
+		} else {
+			mode = "off"
+		}
+	}
+	switch mode {
+	case "all":
+		return true
+	case "external":
+		return call.Direction == "outbound" || call.Direction == "inbound"
+	default:
+		return false
+	}
+}
+
 func (s *Server) trackCall(call *ActiveCall, dialogID string) {
 	if s.cfg.RecordCalls && call.Relay != nil {
-		rec := media.NewCallRecorder()
-		call.Recorder = rec
-		call.Relay.SetLegAPacketHook(rec.PushLegA)
-		call.Relay.SetLegBPacketHook(rec.PushLegB)
+		if fromExt, err := s.store.GetExtensionByNumber(call.FromNumber); err == nil && shouldEnforceRecording(fromExt, call) {
+			s.ensureRecording(call, true)
+		}
 	}
 	s.mu.Lock()
 	s.activeCalls[call.ID] = call
@@ -1178,19 +1421,35 @@ func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
 			if err != nil || dur == 0 {
 				return
 			}
+			storedPath := path
 			s3Key := ""
-			if s.s3 != nil && s.cfg.S3Bucket != "" && s.cfg.S3Endpoint != "" {
-				key := "recordings/" + filepath.Base(path)
+			s3URL := ""
+			if s.s3 != nil && s.s3.Enabled() {
+				now := time.Now()
+				key := fmt.Sprintf("recordings/%s/%s_%s_%s_%s.wav",
+					sanitizeS3Part(to),
+					now.Format("20060102"),
+					now.Format("150405"),
+					sanitizeS3Part(from),
+					sanitizeS3Part(to),
+				)
 				if upErr := s.s3.PutFile(context.Background(), key, path, "audio/wav"); upErr == nil {
 					s3Key = key
+					s3URL = s.s3.ObjectURL(key)
+					_ = os.Remove(path)
+					storedPath = ""
+				} else {
+					log.Printf("sip: s3 recording upload failed (call=%s): %v", cID, upErr)
+					s.store.InsertEventLog("error", "s3", fmt.Sprintf("Recording upload failed (call=%s): %v", cID, upErr))
 				}
 			}
 			_ = s.store.InsertCallRecording(store.CallRecording{
 				CallID:      cID,
 				FromNumber:  from,
 				ToNumber:    to,
-				FilePath:    path,
+				FilePath:    storedPath,
 				S3Key:       s3Key,
+				S3URL:       s3URL,
 				DurationSec: dur,
 			})
 		}(call.Recorder, call.ID, call.FromNumber, call.ToNumber, recPath)
@@ -1217,11 +1476,19 @@ func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
 		dur = int(ended.Sub(*call.AnsweredAt).Seconds())
 		disp = "answered"
 	}
+	if call.HangupBy == "" {
+		call.HangupBy = "system"
+	}
 	_ = s.store.InsertCDR(store.CDR{
 		CallID:      call.ID,
 		Direction:   call.Direction,
 		FromNumber:  call.FromNumber,
 		ToNumber:    call.ToNumber,
+		DIDCalled:   call.DIDCalled,
+		RoutePath:   call.RoutePath,
+		IVROption:   call.IVROption,
+		AnsweredBy:  call.AnsweredBy,
+		HangupBy:    call.HangupBy,
 		TrunkName:   call.TrunkName,
 		StartedAt:   call.StartedAt,
 		AnsweredAt:  call.AnsweredAt,
@@ -1376,7 +1643,11 @@ func (s *Server) checkOutboundCountryAllowed(e164 string) error {
 			})
 		}
 	}
-	return dialplan.CheckCountryAllowed(e164, rules)
+	if err := dialplan.CheckCountryAllowed(e164, rules); err != nil {
+		s.store.InsertEventLog("warn", "filter", fmt.Sprintf("Blocked outbound call to %s: %v", e164, err))
+		return err
+	}
+	return nil
 }
 
 func (s *Server) respondLegASDP(call *ActiveCall, sdp []byte) error {

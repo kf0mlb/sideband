@@ -65,6 +65,11 @@ func LoadWAVAsPCMU(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return WAVBytesToPCMU(data)
+}
+
+// WAVBytesToPCMU converts standard PCM WAV bytes to 8kHz G.711 u-law.
+func WAVBytesToPCMU(data []byte) ([]byte, error) {
 	if len(data) < 44 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
 		return nil, fmt.Errorf("not a valid WAV file")
 	}
