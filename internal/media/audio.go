@@ -2,11 +2,12 @@ package media
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"math"
-	"math/rand"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -46,6 +47,74 @@ func ULawToLinear16(u byte) int16 {
 		return int16(-sample)
 	}
 	return int16(sample)
+}
+
+// Linear16ToALaw encodes a 16-bit signed linear PCM sample to 8-bit G.711 A-law (ITU-T G.711).
+func Linear16ToALaw(sample int16) byte {
+	pcm := int(sample)
+	mask := byte(0xD5)
+	if pcm < 0 {
+		pcm = -pcm - 1
+		mask = 0x55
+	}
+	if pcm > 32767 {
+		pcm = 32767
+	}
+	var seg int
+	if pcm >= 256 {
+		seg = 7
+		for val := pcm >> 8; val > 1 && seg > 1; val >>= 1 {
+			seg--
+		}
+		seg = 8 - seg
+	}
+	var aval byte
+	if seg == 0 {
+		aval = byte(pcm >> 4)
+	} else {
+		aval = byte((seg << 4) | ((pcm >> (seg + 3)) & 0x0F))
+	}
+	return aval ^ mask
+}
+
+// ALawToLinear16 decodes an 8-bit G.711 A-law sample to 16-bit signed linear PCM.
+func ALawToLinear16(aVal byte) int16 {
+	a := aVal ^ 0x55
+	t := int(a&0x0F) << 4
+	seg := int((a & 0x70) >> 4)
+	switch seg {
+	case 0:
+		t += 8
+	case 1:
+		t += 0x108
+	default:
+		t += 0x108
+		t <<= uint(seg - 1)
+	}
+	if (a & 0x80) != 0 {
+		return int16(t)
+	}
+	return int16(-t)
+}
+
+// DecodeAudioPayload decodes PCMU (PT=0) or PCMA (PT=8) RTP payload into 16-bit linear PCM samples.
+func DecodeAudioPayload(pt byte, payload []byte) ([]int16, bool) {
+	switch pt {
+	case 0:
+		out := make([]int16, len(payload))
+		for i, b := range payload {
+			out[i] = ULawToLinear16(b)
+		}
+		return out, true
+	case 8:
+		out := make([]int16, len(payload))
+		for i, b := range payload {
+			out[i] = ALawToLinear16(b)
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }
 
 // GenerateBeepPCMU synthesizes an 8kHz G.711 u-law sine tone.
@@ -117,22 +186,95 @@ func WAVBytesToPCMU(data []byte) ([]byte, error) {
 	return out, nil
 }
 
+// RTPPayload validates an RFC 3550 RTPv2 header (version, CSRC list, header extension,
+// and padding) and returns the 7-bit payload type and unpadded payload slice.
+func RTPPayload(pkt []byte) (pt byte, payload []byte, ok bool) {
+	if len(pkt) < 12 {
+		return 0, nil, false
+	}
+	if (pkt[0] >> 6) != 2 {
+		return 0, nil, false
+	}
+	cc := int(pkt[0] & 0x0F)
+	hdrLen := 12 + cc*4
+	if len(pkt) < hdrLen {
+		return 0, nil, false
+	}
+	if (pkt[0] & 0x10) != 0 { // X (extension) bit
+		if len(pkt) < hdrLen+4 {
+			return 0, nil, false
+		}
+		extWords := int(binary.BigEndian.Uint16(pkt[hdrLen+2 : hdrLen+4]))
+		hdrLen += 4 + extWords*4
+		if len(pkt) < hdrLen {
+			return 0, nil, false
+		}
+	}
+	end := len(pkt)
+	if (pkt[0] & 0x20) != 0 { // P (padding) bit
+		padLen := int(pkt[end-1])
+		if padLen == 0 || padLen > end-hdrLen {
+			return 0, nil, false
+		}
+		end -= padLen
+	}
+	return pkt[1] & 0x7F, pkt[hdrLen:end], true
+}
+
 // ParseRFC2833DTMF extracts a DTMF digit from an RTP telephone-event packet (PT=101).
 func ParseRFC2833DTMF(pkt []byte) (digit string, endOfEvent bool, ok bool) {
-	if len(pkt) < 16 {
+	return ParseRFC4733DTMF(pkt, 101)
+}
+
+// ParseRFC4733DTMF extracts a DTMF digit from an RTP telephone-event packet for expectedPT.
+func ParseRFC4733DTMF(pkt []byte, expectedPT byte) (digit string, endOfEvent bool, ok bool) {
+	if expectedPT == 0 {
+		expectedPT = 101
+	}
+	pt, payload, valid := RTPPayload(pkt)
+	if !valid || pt != expectedPT || len(payload) < 4 {
 		return "", false, false
 	}
-	pt := pkt[1] & 0x7F
-	if pt != 101 {
-		return "", false, false
-	}
-	event := pkt[12]
-	end := (pkt[13] & 0x80) != 0
-	const digits = "0123456789*#ABCD"
+	event := payload[0]
+	end := (payload[1] & 0x80) != 0
+	const digits = "0123456789*#ABCD!"
 	if int(event) >= len(digits) {
 		return "", false, false
 	}
 	return string(digits[event]), end, true
+}
+
+// DTMFDeduplicator suppresses redundant RFC 4733 §2.5.1.4 end-of-event retransmissions
+// that share the same RTP timestamp.
+type DTMFDeduplicator struct {
+	mu      sync.Mutex
+	hasLast bool
+	lastTS  uint32
+	lastDig string
+}
+
+// Accept returns (digit, true) only once per distinct DTMF end-of-event.
+func (d *DTMFDeduplicator) Accept(pkt []byte, expectedPT byte) (string, bool) {
+	digit, end, ok := ParseRFC4733DTMF(pkt, expectedPT)
+	if !ok || !end || len(pkt) < 8 {
+		return "", false
+	}
+	ts := binary.BigEndian.Uint32(pkt[4:8])
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.hasLast && d.lastTS == ts && d.lastDig == digit {
+		return "", false
+	}
+	d.hasLast = true
+	d.lastTS = ts
+	d.lastDig = digit
+	return digit, true
+}
+
+func cryptoRandUint32() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return binary.BigEndian.Uint32(b[:])
 }
 
 // PlayPCMU streams 8kHz PCMU audio frames in 20ms (160-byte) RTP packets into Leg A.
@@ -140,9 +282,9 @@ func (s *RelaySession) PlayPCMU(ctx context.Context, pcmu []byte, loop bool) {
 	if len(pcmu) == 0 || s.closed.Load() {
 		return
 	}
-	ssrc := rand.Uint32()
-	seq := uint16(rand.Intn(65535))
-	ts := rand.Uint32()
+	ssrc := cryptoRandUint32()
+	seq := uint16(cryptoRandUint32())
+	ts := cryptoRandUint32()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 

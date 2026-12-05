@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +56,8 @@ type clientConn struct {
 	// pendingIncoming holds an incoming call waiting for the browser user to answer.
 	pendingAnswer chan string
 	pendingReject chan struct{}
+	remoteDescSet bool
+	pendingICE    []webrtc.ICECandidateInit
 }
 
 func (c *clientConn) send(msg SignalMessage) error {
@@ -88,9 +91,25 @@ func NewHub(st *store.Store, pool *media.PortPool, iceURLs []string, turnUser, t
 		turnPass: turnPass,
 		clients:  make(map[string]*clientConn),
 		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
+			CheckOrigin: checkWSOrigin,
 		},
 	}
+}
+
+func checkWSOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	// Match Origin host against Request Host or allow loopback for local dev.
+	host := r.Host
+	if strings.Contains(origin, "://"+host) {
+		return true
+	}
+	return strings.HasPrefix(origin, "http://localhost") ||
+		strings.HasPrefix(origin, "https://localhost") ||
+		strings.HasPrefix(origin, "http://127.0.0.1") ||
+		strings.HasPrefix(origin, "https://127.0.0.1")
 }
 
 // SetRouter wires the B2BUA CallRouter after initialization.
@@ -113,7 +132,32 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := &clientConn{ws: ws}
+	_ = ws.SetReadDeadline(time.Now().Add(65 * time.Second))
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(65 * time.Second))
+	})
+
+	stopPing := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				client.mu.Lock()
+				err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+				client.mu.Unlock()
+				if err != nil {
+					return
+				}
+			case <-stopPing:
+				return
+			}
+		}
+	}()
+
 	defer func() {
+		close(stopPing)
 		h.cleanupClient(client)
 		_ = ws.Close()
 	}()
@@ -123,6 +167,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		if err := ws.ReadJSON(&msg); err != nil {
 			return
 		}
+		_ = ws.SetReadDeadline(time.Now().Add(65 * time.Second))
 		h.handleMessage(client, msg)
 	}
 }
@@ -172,8 +217,17 @@ func (h *Hub) handleMessage(c *clientConn, msg SignalMessage) {
 		}
 
 	case "ice_candidate":
-		if c.pc != nil && msg.Candidate != nil {
-			_ = c.pc.AddICECandidate(*msg.Candidate)
+		if msg.Candidate != nil {
+			c.mu.Lock()
+			pc := c.pc
+			ready := c.remoteDescSet
+			if pc == nil || !ready {
+				c.pendingICE = append(c.pendingICE, *msg.Candidate)
+				c.mu.Unlock()
+			} else {
+				c.mu.Unlock()
+				_ = pc.AddICECandidate(*msg.Candidate)
+			}
 		}
 
 	case "hangup":
@@ -277,9 +331,24 @@ func (h *Hub) newPeerConnection(c *clientConn, relay *media.RelaySession, isLegA
 		_ = c.send(SignalMessage{Type: "ice_candidate", Candidate: &init})
 	})
 
+	c.mu.Lock()
 	c.pc = pc
 	c.relay = relay
+	c.remoteDescSet = false
+	c.pendingICE = nil
+	c.mu.Unlock()
 	return pc, nil
+}
+
+func (h *Hub) flushPendingICE(c *clientConn, pc *webrtc.PeerConnection) {
+	c.mu.Lock()
+	c.remoteDescSet = true
+	queued := c.pendingICE
+	c.pendingICE = nil
+	c.mu.Unlock()
+	for _, cand := range queued {
+		_ = pc.AddICECandidate(cand)
+	}
 }
 
 func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, fromDID, offerSDP string) {
@@ -299,6 +368,7 @@ func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, fromDID, offerSDP s
 		h.closePeerConnection(c)
 		return
 	}
+	h.flushPendingICE(c, pc)
 
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
@@ -377,6 +447,7 @@ func (h *Hub) OfferIncomingCall(ctx context.Context, ext, callID, from string, r
 			h.closePeerConnection(c)
 			return err
 		}
+		h.flushPendingICE(c, pc)
 		if h.router != nil {
 			enabled, active, locked := h.router.GetCallRecordingState(callID)
 			_ = c.send(SignalMessage{

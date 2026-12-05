@@ -82,19 +82,21 @@ type RelaySession struct {
 	pool *PortPool
 
 	mu          sync.RWMutex
-	legAConn    *net.UDPConn
-	legAPort    int
-	legARemote  *net.UDPAddr
-	legAWebRTC  func([]byte) error
-	legAKind    LegKind
-	legATxSRTP  *srtp.Context
-	legARxSRTP  *srtp.Context
+	legAConn     *net.UDPConn
+	legARTCPConn *net.UDPConn
+	legAPort     int
+	legARemote   *net.UDPAddr
+	legAWebRTC   func([]byte) error
+	legAKind     LegKind
+	legATxSRTP   *srtp.Context
+	legARxSRTP   *srtp.Context
 
-	legBConn    *net.UDPConn
-	legBPort    int
-	legBRemote  *net.UDPAddr
-	legBWebRTC  func([]byte) error
-	legBKind    LegKind
+	legBConn         *net.UDPConn
+	legBRTCPConn     *net.UDPConn
+	legBPort         int
+	legBRemote       *net.UDPAddr
+	legBWebRTC       func([]byte) error
+	legBKind         LegKind
 	legBTxSRTP       *srtp.Context
 	legBRxSRTP       *srtp.Context
 	legBExpectsSRTP  atomic.Bool
@@ -112,38 +114,62 @@ func NewRelaySession(pool *PortPool) *RelaySession {
 	return &RelaySession{pool: pool}
 }
 
-// OpenSIPLegA allocates an RTP UDP socket for Leg A and starts reading packets.
+// OpenSIPLegA allocates an RTP UDP socket (and odd-port RTCP socket per RFC 3550 §11) for Leg A.
 func (s *RelaySession) OpenSIPLegA(initialRemote *net.UDPAddr) (int, error) {
 	port, conn, err := s.pool.Alloc()
 	if err != nil {
 		return 0, err
 	}
+	rtcpConn, _ := net.ListenUDP("udp4", &net.UDPAddr{Port: port + 1})
 	s.mu.Lock()
 	s.legAKind = LegSIP
 	s.legAPort = port
 	s.legAConn = conn
+	s.legARTCPConn = rtcpConn
 	s.legARemote = initialRemote
 	s.mu.Unlock()
 
 	go s.readUDPLoop(conn, true)
+	if rtcpConn != nil {
+		go s.readRTCPLoop(rtcpConn, true)
+	}
 	return port, nil
 }
 
-// OpenSIPLegB allocates an RTP UDP socket for Leg B and starts reading packets.
+// OpenSIPLegB allocates an RTP UDP socket (and odd-port RTCP socket per RFC 3550 §11) for Leg B.
 func (s *RelaySession) OpenSIPLegB(initialRemote *net.UDPAddr) (int, error) {
 	port, conn, err := s.pool.Alloc()
 	if err != nil {
 		return 0, err
 	}
+	rtcpConn, _ := net.ListenUDP("udp4", &net.UDPAddr{Port: port + 1})
 	s.mu.Lock()
 	s.legBKind = LegSIP
 	s.legBPort = port
 	s.legBConn = conn
+	s.legBRTCPConn = rtcpConn
 	s.legBRemote = initialRemote
 	s.mu.Unlock()
 
 	go s.readUDPLoop(conn, false)
+	if rtcpConn != nil {
+		go s.readRTCPLoop(rtcpConn, false)
+	}
 	return port, nil
+}
+
+// LegAPort returns the allocated local RTP port for Leg A.
+func (s *RelaySession) LegAPort() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.legAPort
+}
+
+// LegBPort returns the allocated local RTP port for Leg B.
+func (s *RelaySession) LegBPort() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.legBPort
 }
 
 // SetLegARemote updates Leg A's destination RTP address (from SDP answer/offer).
@@ -340,7 +366,60 @@ func (s *RelaySession) forward(toLegA bool, pkt []byte) {
 	}
 }
 
-// Close tears down both RTP sockets and releases their ports.
+func (s *RelaySession) readRTCPLoop(conn *net.UDPConn, isLegA bool) {
+	buf := make([]byte, 2048)
+	for {
+		n, _, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		if s.closed.Load() {
+			return
+		}
+		pkt := make([]byte, n)
+		copy(pkt, buf[:n])
+
+		s.mu.RLock()
+		var rxSRTP, txSRTP *srtp.Context
+		var dstConn *net.UDPConn
+		var dstRemote *net.UDPAddr
+		if isLegA {
+			rxSRTP = s.legARxSRTP
+			txSRTP = s.legBTxSRTP
+			dstConn = s.legBRTCPConn
+			if s.legBRemote != nil {
+				dstRemote = &net.UDPAddr{IP: s.legBRemote.IP, Port: s.legBRemote.Port + 1}
+			}
+		} else {
+			rxSRTP = s.legBRxSRTP
+			txSRTP = s.legATxSRTP
+			dstConn = s.legARTCPConn
+			if s.legARemote != nil {
+				dstRemote = &net.UDPAddr{IP: s.legARemote.IP, Port: s.legARemote.Port + 1}
+			}
+		}
+		s.mu.RUnlock()
+
+		if rxSRTP != nil {
+			if plain, decErr := rxSRTP.DecryptRTCP(nil, pkt, nil); decErr == nil {
+				pkt = plain
+			} else {
+				continue
+			}
+		}
+		if dstConn != nil && dstRemote != nil {
+			out := pkt
+			if txSRTP != nil {
+				if cipher, encErr := txSRTP.EncryptRTCP(nil, pkt, nil); encErr == nil {
+					out = cipher
+				}
+			}
+			_, _ = dstConn.WriteToUDP(out, dstRemote)
+		}
+	}
+}
+
+// Close tears down both RTP/RTCP sockets and releases their ports.
 func (s *RelaySession) Close() {
 	if !s.closed.CompareAndSwap(false, true) {
 		return
@@ -350,53 +429,149 @@ func (s *RelaySession) Close() {
 		_ = s.legAConn.Close()
 		s.pool.Release(s.legAPort)
 	}
+	if s.legARTCPConn != nil {
+		_ = s.legARTCPConn.Close()
+	}
 	if s.legBConn != nil {
 		_ = s.legBConn.Close()
 		s.pool.Release(s.legBPort)
 	}
+	if s.legBRTCPConn != nil {
+		_ = s.legBRTCPConn.Close()
+	}
 	s.mu.Unlock()
+}
+
+// SDPMediaOffer represents parsed audio media details from an SDP offer (RFC 4566 / RFC 3264).
+type SDPMediaOffer struct {
+	IP        string
+	Port      int
+	Proto     string
+	Payloads  []string
+	RTPMap    map[string]string
+	Direction string // "sendrecv", "sendonly", "recvonly", "inactive"
+	DTMFPT    int    // negotiated telephone-event PT (0 if not offered)
 }
 
 // ParseSDPAudio extracts the connection IP and audio port from an SDP payload.
 func ParseSDPAudio(sdp []byte) (ip string, port int, err error) {
-	lines := strings.Split(string(sdp), "\n")
-	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "c=IN IP4 ") {
-			ip = strings.TrimSpace(strings.TrimPrefix(line, "c=IN IP4 "))
-		} else if strings.HasPrefix(line, "m=audio ") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				p, convErr := strconv.Atoi(fields[1])
-				if convErr == nil {
-					port = p
-				}
-			}
-		}
+	offer, err := ParseSDPAudioOffer(sdp)
+	if err != nil {
+		return "", 0, err
 	}
-	if ip == "" || port <= 0 {
-		return "", 0, fmt.Errorf("invalid audio SDP: ip=%q port=%d", ip, port)
-	}
-	return ip, port, nil
+	return offer.IP, offer.Port, nil
 }
 
-// BuildSDPAudio generates a clean G.711 (PCMU/PCMA) + RFC 2833 DTMF SDP body.
+// ParseSDPAudioOffer parses the first audio m= line, connection address (media-level
+// overriding session-level per RFC 4566), rtpmap, direction, and telephone-event PT.
+func ParseSDPAudioOffer(sdp []byte) (SDPMediaOffer, error) {
+	offer := SDPMediaOffer{
+		RTPMap:    make(map[string]string),
+		Direction: "sendrecv",
+	}
+	sessionIP := ""
+	mediaIP := ""
+	inAudio := false
+	seenMedia := false
+
+	for _, raw := range strings.Split(string(sdp), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "m=") {
+			if strings.HasPrefix(line, "m=audio ") && !seenMedia {
+				inAudio = true
+				seenMedia = true
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					if p, convErr := strconv.Atoi(fields[1]); convErr == nil {
+						offer.Port = p
+					}
+				}
+				if len(fields) >= 3 {
+					offer.Proto = fields[2]
+				}
+				if len(fields) >= 4 {
+					offer.Payloads = append(offer.Payloads, fields[3:]...)
+				}
+			} else {
+				inAudio = false
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "c=IN IP4 ") || strings.HasPrefix(line, "c=IN IP6 ") {
+			addr := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "c=IN IP4 "), "c=IN IP6 "))
+			if idx := strings.IndexByte(addr, '/'); idx >= 0 {
+				addr = addr[:idx]
+			}
+			if inAudio {
+				mediaIP = addr
+			} else if !seenMedia {
+				sessionIP = addr
+			}
+			continue
+		}
+		if !inAudio {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "a=rtpmap:"):
+			rest := strings.TrimPrefix(line, "a=rtpmap:")
+			parts := strings.SplitN(rest, " ", 2)
+			if len(parts) == 2 {
+				pt := strings.TrimSpace(parts[0])
+				enc := strings.TrimSpace(parts[1])
+				offer.RTPMap[pt] = enc
+				if strings.HasPrefix(strings.ToLower(enc), "telephone-event/") {
+					if n, err := strconv.Atoi(pt); err == nil {
+						offer.DTMFPT = n
+					}
+				}
+			}
+		case line == "a=sendonly" || line == "a=recvonly" || line == "a=inactive" || line == "a=sendrecv":
+			offer.Direction = strings.TrimPrefix(line, "a=")
+		}
+	}
+
+	offer.IP = mediaIP
+	if offer.IP == "" {
+		offer.IP = sessionIP
+	}
+	if offer.IP == "" || offer.Port <= 0 {
+		return offer, fmt.Errorf("invalid audio SDP: ip=%q port=%d", offer.IP, offer.Port)
+	}
+	return offer, nil
+}
+
+// BuildSDPAudio generates a clean G.711 (PCMU/PCMA) + RFC 4733 DTMF SDP body.
 func BuildSDPAudio(advertiseIP string, rtpPort int, sessionID int64) []byte {
 	return BuildSDPAudioWithCodecs(advertiseIP, rtpPort, sessionID, []string{"PCMU", "PCMA"})
 }
 
 // BuildSDPAudioWithCodecs generates an SDP body with the specified codec preference order.
 func BuildSDPAudioWithCodecs(advertiseIP string, rtpPort int, sessionID int64, codecs []string) []byte {
+	return BuildSDPAudioAnswer(advertiseIP, rtpPort, sessionID, codecs, nil)
+}
+
+// BuildSDPAudioAnswer generates an RFC 3264 §6.1 SDP answer matching the offer's
+// codecs, telephone-event payload type, and direction attribute when an offer is provided.
+func BuildSDPAudioAnswer(advertiseIP string, rtpPort int, sessionID int64, codecs []string, offer *SDPMediaOffer) []byte {
 	if len(codecs) == 0 {
 		codecs = []string{"PCMU", "PCMA"}
 	}
+	allowed := make(map[string]bool)
+	for _, raw := range codecs {
+		allowed[strings.ToUpper(strings.TrimSpace(raw))] = true
+	}
+
 	var pts []string
 	var rtpmaps strings.Builder
 	seen := make(map[string]bool)
-	for _, raw := range codecs {
-		c := strings.ToUpper(strings.TrimSpace(raw))
+
+	addCodec := func(c string) {
 		if seen[c] {
-			continue
+			return
 		}
 		seen[c] = true
 		switch c {
@@ -411,11 +586,63 @@ func BuildSDPAudioWithCodecs(advertiseIP string, rtpPort int, sessionID int64, c
 			rtpmaps.WriteString("a=rtpmap:9 G722/8000\r\n")
 		}
 	}
-	if len(pts) == 0 {
-		pts = []string{"0", "8"}
-		rtpmaps.WriteString("a=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\n")
+
+	if offer != nil && len(offer.Payloads) > 0 {
+		// Intersect in offerer's preference order per RFC 3264 §6.1.
+		for _, pt := range offer.Payloads {
+			codecName := ""
+			if enc, ok := offer.RTPMap[pt]; ok {
+				codecName = strings.ToUpper(strings.SplitN(enc, "/", 2)[0])
+			} else {
+				switch pt {
+				case "0":
+					codecName = "PCMU"
+				case "8":
+					codecName = "PCMA"
+				case "9":
+					codecName = "G722"
+				}
+			}
+			if codecName != "" && allowed[codecName] {
+				addCodec(codecName)
+			}
+		}
+	} else {
+		for _, raw := range codecs {
+			addCodec(strings.ToUpper(strings.TrimSpace(raw)))
+		}
 	}
-	pts = append(pts, "101")
+
+	if len(pts) == 0 {
+		addCodec("PCMU")
+		addCodec("PCMA")
+	}
+
+	dtmfPT := "101"
+	includeDTMF := true
+	if offer != nil {
+		if offer.DTMFPT > 0 {
+			dtmfPT = strconv.Itoa(offer.DTMFPT)
+		} else if len(offer.RTPMap) > 0 {
+			includeDTMF = false
+		}
+	}
+	if includeDTMF {
+		pts = append(pts, dtmfPT)
+		rtpmaps.WriteString(fmt.Sprintf("a=rtpmap:%s telephone-event/8000\r\na=fmtp:%s 0-16\r\n", dtmfPT, dtmfPT))
+	}
+
+	dir := "sendrecv"
+	if offer != nil {
+		switch offer.Direction {
+		case "sendonly":
+			dir = "recvonly"
+		case "recvonly":
+			dir = "sendonly"
+		case "inactive":
+			dir = "inactive"
+		}
+	}
 
 	sdp := fmt.Sprintf(
 		"v=0\r\n"+
@@ -425,11 +652,9 @@ func BuildSDPAudioWithCodecs(advertiseIP string, rtpPort int, sessionID int64, c
 			"t=0 0\r\n"+
 			"m=audio %d RTP/AVP %s\r\n"+
 			"%s"+
-			"a=rtpmap:101 telephone-event/8000\r\n"+
-			"a=fmtp:101 0-16\r\n"+
 			"a=ptime:20\r\n"+
-			"a=sendrecv\r\n",
-		sessionID, sessionID, advertiseIP, advertiseIP, rtpPort, strings.Join(pts, " "), rtpmaps.String(),
+			"a=%s\r\n",
+		sessionID, sessionID, advertiseIP, advertiseIP, rtpPort, strings.Join(pts, " "), rtpmaps.String(), dir,
 	)
 	return []byte(sdp)
 }

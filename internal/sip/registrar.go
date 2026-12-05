@@ -3,8 +3,11 @@ package sip
 import (
 	"crypto/md5"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,18 +24,24 @@ type ContactBinding struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
+type nonceState struct {
+	expiresAt time.Time
+	maxNC     uint32
+	opaque    string
+}
+
 // Registrar manages multi-device SIP and WebRTC registrations in memory.
 type Registrar struct {
 	mu       sync.RWMutex
 	bindings map[string][]ContactBinding
-	nonces   map[string]time.Time
+	nonces   map[string]*nonceState
 }
 
 // NewRegistrar creates an in-memory Registrar and starts background expiration cleanup.
 func NewRegistrar() *Registrar {
 	r := &Registrar{
 		bindings: make(map[string][]ContactBinding),
-		nonces:   make(map[string]time.Time),
+		nonces:   make(map[string]*nonceState),
 	}
 	go r.reapLoop()
 	return r
@@ -57,8 +66,8 @@ func (r *Registrar) reapLoop() {
 				r.bindings[ext] = kept
 			}
 		}
-		for nonce, exp := range r.nonces {
-			if now.After(exp) {
+		for nonce, st := range r.nonces {
+			if now.After(st.expiresAt) {
 				delete(r.nonces, nonce)
 			}
 		}
@@ -147,13 +156,19 @@ func (r *Registrar) IssueNonce() string {
 	_, _ = rand.Read(buf)
 	nonce := hex.EncodeToString(buf)
 	r.mu.Lock()
-	r.nonces[nonce] = time.Now().Add(2 * time.Minute)
+	r.nonces[nonce] = &nonceState{expiresAt: time.Now().Add(2 * time.Minute)}
 	r.mu.Unlock()
 	return nonce
 }
 
 // VerifyDigest checks an RFC 2617 MD5 Digest Authorization header against password.
 func (r *Registrar) VerifyDigest(authHeader, method, password string) (username string, ok bool) {
+	return r.VerifyDigestRequest(authHeader, method, "", "", password)
+}
+
+// VerifyDigestRequest checks an RFC 2617/3261 MD5 Digest header against password,
+// enforcing nonce expiry, nc monotonicity (replay protection), qop="auth", and optional realm/URI matching.
+func (r *Registrar) VerifyDigestRequest(authHeader, method, requestURI, expectedRealm, password string) (username string, ok bool) {
 	params := parseDigestParams(authHeader)
 	user := params["username"]
 	realm := params["realm"]
@@ -163,30 +178,91 @@ func (r *Registrar) VerifyDigest(authHeader, method, password string) (username 
 	if user == "" || realm == "" || nonce == "" || uri == "" || resp == "" {
 		return user, false
 	}
-
-	r.mu.RLock()
-	exp, validNonce := r.nonces[nonce]
-	r.mu.RUnlock()
-	if !validNonce || time.Now().After(exp) {
+	if expectedRealm != "" && realm != expectedRealm {
+		return user, false
+	}
+	if requestURI != "" && !digestURIMatches(uri, requestURI) {
+		return user, false
+	}
+	alg := strings.ToUpper(strings.TrimSpace(params["algorithm"]))
+	var hashFn func(string) string
+	switch alg {
+	case "", "MD5":
+		hashFn = md5Hex
+	case "SHA-256":
+		hashFn = sha256Hex
+	default:
 		return user, false
 	}
 
-	ha1 := md5Hex(fmt.Sprintf("%s:%s:%s", user, realm, password))
-	ha2 := md5Hex(fmt.Sprintf("%s:%s", method, uri))
+	ha1 := hashFn(fmt.Sprintf("%s:%s:%s", user, realm, password))
+	ha2 := hashFn(fmt.Sprintf("%s:%s", method, uri))
 
+	qop := params["qop"]
 	var expected string
-	if qop := params["qop"]; qop != "" {
+	var ncVal uint64
+	if qop != "" {
+		if !strings.EqualFold(qop, "auth") {
+			return user, false
+		}
 		nc := params["nc"]
 		cnonce := params["cnonce"]
-		expected = md5Hex(fmt.Sprintf("%s:%s:%s:%s:%s:%s", ha1, nonce, nc, cnonce, qop, ha2))
+		if nc == "" || cnonce == "" {
+			return user, false
+		}
+		parsedNC, err := strconv.ParseUint(nc, 16, 32)
+		if err != nil || parsedNC == 0 {
+			return user, false
+		}
+		ncVal = parsedNC
+		expected = hashFn(fmt.Sprintf("%s:%s:%s:%s:%s:%s", ha1, nonce, nc, cnonce, qop, ha2))
 	} else {
-		expected = md5Hex(fmt.Sprintf("%s:%s:%s", ha1, nonce, ha2))
+		expected = hashFn(fmt.Sprintf("%s:%s:%s", ha1, nonce, ha2))
 	}
-	return user, strings.EqualFold(expected, resp)
+	if !strings.EqualFold(expected, resp) {
+		return user, false
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st, validNonce := r.nonces[nonce]
+	if !validNonce || time.Now().After(st.expiresAt) {
+		return user, false
+	}
+	if st.opaque != "" && params["opaque"] != st.opaque {
+		return user, false
+	}
+	if qop != "" {
+		if uint32(ncVal) <= st.maxNC {
+			return user, false
+		}
+		st.maxNC = uint32(ncVal)
+	} else {
+		// Single-use nonce when qop is omitted (RFC 2617 legacy mode).
+		delete(r.nonces, nonce)
+	}
+	return user, true
+}
+
+func digestURIMatches(digestURI, reqURI string) bool {
+	if digestURI == reqURI {
+		return true
+	}
+	u1, err1 := url.Parse(digestURI)
+	u2, err2 := url.Parse(reqURI)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return strings.EqualFold(u1.Scheme, u2.Scheme) && strings.EqualFold(u1.Opaque, u2.Opaque) && strings.EqualFold(u1.Host, u2.Host)
 }
 
 func md5Hex(s string) string {
 	sum := md5.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
 

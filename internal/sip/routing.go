@@ -193,8 +193,13 @@ func (s *Server) executeIVR(ctx context.Context, call *ActiveCall, fromNum strin
 	}
 
 	digitCh := make(chan string, 4)
+	var dtmfDedup media.DTMFDeduplicator
+	dtmfPT := byte(101)
+	if call.LegAOffer != nil && call.LegAOffer.DTMFPT > 0 {
+		dtmfPT = byte(call.LegAOffer.DTMFPT)
+	}
 	call.Relay.SetLegAPacketHook(func(pkt []byte) {
-		if d, end, ok := media.ParseRFC2833DTMF(pkt); ok && end {
+		if d, ok := dtmfDedup.Accept(pkt, dtmfPT); ok {
 			select {
 			case digitCh <- d:
 			default:

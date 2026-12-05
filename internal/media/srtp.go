@@ -37,31 +37,65 @@ func NewSRTPContext(keySalt []byte) (*srtp.Context, error) {
 
 // ParseSDESCryptoFromSDP extracts the first AES_CM_128_HMAC_SHA1_80 inline key from an SDP body.
 func ParseSDESCryptoFromSDP(sdp []byte) ([]byte, error) {
+	_, key, err := ParseSDESCryptoOffer(sdp)
+	return key, err
+}
+
+// ParseSDESCryptoOffer extracts the tag and 30-byte master key+salt for AES_CM_128_HMAC_SHA1_80 per RFC 4568.
+func ParseSDESCryptoOffer(sdp []byte) (tag string, key []byte, err error) {
 	for _, raw := range strings.Split(string(sdp), "\n") {
 		line := strings.TrimSpace(raw)
 		if !strings.HasPrefix(line, "a=crypto:") {
 			continue
 		}
-		idx := strings.Index(line, "inline:")
-		if idx < 0 {
+		fields := strings.Fields(strings.TrimPrefix(line, "a=crypto:"))
+		if len(fields) < 3 {
 			continue
 		}
-		b64 := strings.TrimSpace(line[idx+len("inline:"):])
-		if sp := strings.IndexAny(b64, " \t|;"); sp >= 0 {
-			b64 = b64[:sp]
+		cTag := fields[0]
+		suite := fields[1]
+		if suite != "AES_CM_128_HMAC_SHA1_80" {
+			continue
 		}
-		decoded, err := base64.StdEncoding.DecodeString(b64)
-		if err == nil && len(decoded) >= 30 {
-			return decoded[:30], nil
+		for _, param := range fields[2:] {
+			if !strings.HasPrefix(param, "inline:") {
+				continue
+			}
+			inlineVal := strings.TrimPrefix(param, "inline:")
+			segments := strings.Split(inlineVal, "|")
+			b64 := segments[0]
+			// RFC 4568 §6.1: Validate optional lifetime / MKI parameters; reject MKI if required since pion/srtp uses MKI=0.
+			hasUnsupportedMKI := false
+			for _, seg := range segments[1:] {
+				if strings.Contains(seg, ":") {
+					hasUnsupportedMKI = true
+					break
+				}
+			}
+			if hasUnsupportedMKI {
+				continue
+			}
+			decoded, decErr := base64.StdEncoding.DecodeString(b64)
+			if decErr == nil && len(decoded) >= 30 {
+				return cTag, decoded[:30], nil
+			}
 		}
 	}
-	return nil, fmt.Errorf("no SDES inline crypto key found in SDP")
+	return "", nil, fmt.Errorf("no AES_CM_128_HMAC_SHA1_80 SDES inline crypto key found in SDP")
 }
 
 // BuildSDESAudioSDP generates an RTP/SAVP SDP with a=crypto:1 AES_CM_128_HMAC_SHA1_80.
 func BuildSDESAudioSDP(advertiseIP string, rtpPort int, sessionID int64, codecs []string, inlineB64 string) []byte {
-	avp := string(BuildSDPAudioWithCodecs(advertiseIP, rtpPort, sessionID, codecs))
+	return BuildSDESAudioSDPAnswer(advertiseIP, rtpPort, sessionID, codecs, inlineB64, "1", nil)
+}
+
+// BuildSDESAudioSDPAnswer generates an RTP/SAVP SDP answer matching the offer and crypto tag.
+func BuildSDESAudioSDPAnswer(advertiseIP string, rtpPort int, sessionID int64, codecs []string, inlineB64, cryptoTag string, offer *SDPMediaOffer) []byte {
+	if cryptoTag == "" {
+		cryptoTag = "1"
+	}
+	avp := string(BuildSDPAudioAnswer(advertiseIP, rtpPort, sessionID, codecs, offer))
 	avp = strings.Replace(avp, "RTP/AVP", "RTP/SAVP", 1)
-	avp += fmt.Sprintf("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:%s\r\n", inlineB64)
+	avp += fmt.Sprintf("a=crypto:%s AES_CM_128_HMAC_SHA1_80 inline:%s\r\n", cryptoTag, inlineB64)
 	return []byte(avp)
 }

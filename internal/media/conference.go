@@ -22,20 +22,22 @@ type ConferenceParticipant struct {
 	ssrc   uint32
 }
 
-// PushRTP decodes an incoming 20ms PCMU RTP packet into the participant's mixing buffer.
+// PushRTP decodes an incoming 20ms PCMU/PCMA RTP packet into the participant's mixing buffer.
 func (p *ConferenceParticipant) PushRTP(pkt []byte) {
-	if len(pkt) <= 12 || (pkt[1]&0x7F) != 0 {
+	pt, payload, ok := RTPPayload(pkt)
+	if !ok {
 		return
 	}
-	payload := pkt[12:]
-	n := len(payload)
+	samples, decOK := DecodeAudioPayload(pt, payload)
+	if !decOK {
+		return
+	}
+	n := len(samples)
 	if n > frameSamples {
 		n = frameSamples
 	}
 	p.mu.Lock()
-	for i := 0; i < n; i++ {
-		p.buf[i] = ULawToLinear16(payload[i])
-	}
+	copy(p.buf[:n], samples[:n])
 	for i := n; i < frameSamples; i++ {
 		p.buf[i] = 0
 	}

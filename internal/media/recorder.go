@@ -20,30 +20,36 @@ func NewCallRecorder() *CallRecorder {
 	return &CallRecorder{}
 }
 
-// PushLegA appends PCMU RTP payload from Leg A.
+// PushLegA appends PCMU/PCMA RTP payload from Leg A.
 func (r *CallRecorder) PushLegA(pkt []byte) {
-	if len(pkt) <= 12 || (pkt[1]&0x7F) != 0 {
+	pt, payload, ok := RTPPayload(pkt)
+	if !ok {
+		return
+	}
+	samples, decOK := DecodeAudioPayload(pt, payload)
+	if !decOK {
 		return
 	}
 	r.mu.Lock()
 	if !r.stopped {
-		for _, b := range pkt[12:] {
-			r.samplesA = append(r.samplesA, ULawToLinear16(b))
-		}
+		r.samplesA = append(r.samplesA, samples...)
 	}
 	r.mu.Unlock()
 }
 
-// PushLegB appends PCMU RTP payload from Leg B.
+// PushLegB appends PCMU/PCMA RTP payload from Leg B.
 func (r *CallRecorder) PushLegB(pkt []byte) {
-	if len(pkt) <= 12 || (pkt[1]&0x7F) != 0 {
+	pt, payload, ok := RTPPayload(pkt)
+	if !ok {
+		return
+	}
+	samples, decOK := DecodeAudioPayload(pt, payload)
+	if !decOK {
 		return
 	}
 	r.mu.Lock()
 	if !r.stopped {
-		for _, b := range pkt[12:] {
-			r.samplesB = append(r.samplesB, ULawToLinear16(b))
-		}
+		r.samplesB = append(r.samplesB, samples...)
 	}
 	r.mu.Unlock()
 }

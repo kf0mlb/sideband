@@ -60,6 +60,8 @@ type ActiveCall struct {
 	LegAWebRTC      string // extension if Leg A is WebRTC
 	LegBWebRTC      string // extension if Leg B is WebRTC
 	LegASDESInline  string // non-empty if Leg A offered SDES-SRTP
+	LegASDESTag     string // matched a=crypto tag from Leg A offer
+	LegAOffer       *media.SDPMediaOffer
 	OnEndWebRTC     func()
 	CancelFunc      context.CancelFunc
 
@@ -279,6 +281,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 func (s *Server) registerHandlers() {
 	s.srv.OnOptions(func(req *sip.Request, tx sip.ServerTransaction) {
 		res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+		res.AppendHeader(sip.NewHeader("Allow", "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER, REFER, SUBSCRIBE, NOTIFY, UPDATE, PRACK"))
+		res.AppendHeader(sip.NewHeader("Accept", "application/sdp"))
+		res.AppendHeader(sip.NewHeader("Supported", "replaces, timer"))
 		_ = tx.Respond(res)
 	})
 
@@ -288,6 +293,8 @@ func (s *Server) registerHandlers() {
 	s.srv.OnBye(s.handleBye)
 	s.srv.OnCancel(s.handleCancel)
 	s.srv.OnRefer(s.handleRefer)
+	s.srv.OnUpdate(s.handleUpdate)
+	s.srv.OnPrack(s.handlePrack)
 	s.srv.OnSubscribe(s.blf.HandleSubscribe)
 }
 
@@ -334,7 +341,7 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 		s.sendChallenge(req, tx, 401, "Unauthorized")
 		return
 	}
-	user, ok := s.registrar.VerifyDigest(authHdr.Value(), string(req.Method), ext.SIPSecret)
+	user, ok := s.registrar.VerifyDigestRequest(authHdr.Value(), string(req.Method), req.Recipient.String(), s.cfg.SIPRealm, ext.SIPSecret)
 	if !ok || user != ext.Number {
 		s.limiter.RecordFailure(srcIP)
 		s.store.InsertEventLog("warn", "auth", fmt.Sprintf("SIP registration auth failed for %s from %s", extNum, srcIP))
@@ -342,9 +349,11 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 
+	const minRegisterExpires = 30
+	const maxRegisterExpires = 3600
 	expires := 300
 	if expHdr := req.GetHeader("Expires"); expHdr != nil {
-		if n, err := strconv.Atoi(strings.TrimSpace(expHdr.Value())); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(expHdr.Value())); err == nil && n >= 0 {
 			expires = n
 		}
 	}
@@ -352,7 +361,25 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 	contactURI := ""
 	if c := req.Contact(); c != nil {
 		contactURI = c.Address.String()
+		// RFC 3261 §10.3: Contact ;expires parameter takes precedence over Expires header.
+		if c.Params != nil {
+			if pExp, ok := c.Params.Get("expires"); ok {
+				if n, err := strconv.Atoi(strings.TrimSpace(pExp)); err == nil && n >= 0 {
+					expires = n
+				}
+			}
+		}
 	}
+	if expires > 0 && expires < minRegisterExpires {
+		res := sip.NewResponseFromRequest(req, 423, "Interval Too Brief", nil)
+		res.AppendHeader(sip.NewHeader("Min-Expires", strconv.Itoa(minRegisterExpires)))
+		_ = tx.Respond(res)
+		return
+	}
+	if expires > maxRegisterExpires {
+		expires = maxRegisterExpires
+	}
+
 	if expires == 0 {
 		if contactURI == "" {
 			contactURI = "*"
@@ -367,7 +394,7 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 		s.registrar.Register(ContactBinding{
 			Extension:  ext.Number,
 			ContactURI: contactURI,
-			SourceAddr: req.Source(),
+			SourceAddr: resolveSourceAddr(req),
 			Transport:  strings.ToLower(req.Transport()),
 			UserAgent:  uaStr,
 			ExpiresAt:  time.Now().Add(time.Duration(expires) * time.Second),
@@ -376,7 +403,15 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 	}
 
 	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+	res.AppendHeader(sip.NewHeader("Date", time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT")))
 	res.AppendHeader(sip.NewHeader("Expires", strconv.Itoa(expires)))
+	for _, b := range s.registrar.Lookup(ext.Number) {
+		rem := int(time.Until(b.ExpiresAt).Seconds())
+		if rem < 1 {
+			rem = 1
+		}
+		res.AppendHeader(sip.NewHeader("Contact", fmt.Sprintf("<%s>;expires=%d", b.ContactURI, rem)))
+	}
 	_ = tx.Respond(res)
 }
 
@@ -405,10 +440,32 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 
+	// RFC 3261 §14: In-dialog re-INVITE (To header has a tag).
+	if to.Params != nil {
+		if _, hasToTag := to.Params.Get("tag"); hasToTag {
+			call, dlgID := s.lookupCallByRequest(req)
+			if call == nil {
+				_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
+				return
+			}
+			s.handleReInvite(req, tx, call, dlgID)
+			return
+		}
+	}
+
 	fromNum := from.Address.User
 	toNum := req.Recipient.User
 	if toNum == "" {
 		toNum = to.Address.User
+	}
+
+	// RFC 3325: Extract P-Asserted-Identity on inbound calls if From is anonymous or empty.
+	if strings.EqualFold(fromNum, "anonymous") || fromNum == "" {
+		if pai := req.GetHeader("P-Asserted-Identity"); pai != nil {
+			if u := extractSIPUser(pai.Value()); u != "" {
+				fromNum = u
+			}
+		}
 	}
 
 	// Check if caller is an internal extension or an external trunk.
@@ -453,7 +510,7 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 			s.sendChallenge(req, tx, 407, "Proxy Authentication Required")
 			return
 		}
-		user, ok := s.registrar.VerifyDigest(authHdr.Value(), string(req.Method), callerExt.SIPSecret)
+		user, ok := s.registrar.VerifyDigestRequest(authHdr.Value(), string(req.Method), req.Recipient.String(), s.cfg.SIPRealm, callerExt.SIPSecret)
 		if !ok || user != callerExt.Number {
 			s.limiter.RecordFailure(srcIP)
 			s.sendChallenge(req, tx, 407, "Proxy Authentication Required")
@@ -467,14 +524,14 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		log.Printf("sip: ReadInvite failed: %v", err)
 		return
 	}
-	_ = legA.Respond(180, "Ringing", nil)
 
-	remoteIP, remotePort, err := media.ParseSDPAudio(req.Body())
+	offerA, err := media.ParseSDPAudioOffer(req.Body())
 	if err != nil {
 		_ = legA.Respond(488, "Not Acceptable Here", nil)
 		return
 	}
-	legARemoteAddr := &net.UDPAddr{IP: net.ParseIP(remoteIP), Port: remotePort}
+	_ = legA.Respond(180, "Ringing", nil)
+	legARemoteAddr := &net.UDPAddr{IP: net.ParseIP(offerA.IP), Port: offerA.Port}
 
 	relay := media.NewRelaySession(s.pool)
 	legALocalPort, err := relay.OpenSIPLegA(legARemoteAddr)
@@ -484,13 +541,15 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	legASDESInline := ""
-	if remoteKey, kErr := media.ParseSDESCryptoFromSDP(req.Body()); kErr == nil {
+	legASDESTag := ""
+	if cTag, remoteKey, kErr := media.ParseSDESCryptoOffer(req.Body()); kErr == nil {
 		if sdesKey, gErr := media.GenerateSDESKey(); gErr == nil {
 			txCtx, _ := media.NewSRTPContext(sdesKey.RawKeySalt)
 			rxCtx, _ := media.NewSRTPContext(remoteKey)
 			if txCtx != nil && rxCtx != nil {
 				relay.SetLegASRTP(txCtx, rxCtx)
 				legASDESInline = sdesKey.InlineB64
+				legASDESTag = cTag
 			}
 		}
 	}
@@ -503,17 +562,19 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		locName = callerExt.LocationName
 	}
 	call := &ActiveCall{
-		ID:           uuid.NewString(),
-		Direction:    direction,
-		FromNumber:   fromNum,
-		ToNumber:     toNum,
-		TrunkName:    trunkName,
-		LocationID:   locID,
-		LocationName: locName,
-		StartedAt:    time.Now().UTC(),
+		ID:             uuid.NewString(),
+		Direction:      direction,
+		FromNumber:     fromNum,
+		ToNumber:       toNum,
+		TrunkName:      trunkName,
+		LocationID:     locID,
+		LocationName:   locName,
+		StartedAt:      time.Now().UTC(),
 		Relay:          relay,
 		LegAServer:     legA,
 		LegASDESInline: legASDESInline,
+		LegASDESTag:    legASDESTag,
+		LegAOffer:      &offerA,
 		CancelFunc:     cancel,
 	}
 
@@ -822,10 +883,11 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	if domain == "" {
 		domain = trunk.Host
 	}
+	targetHost, targetPort := resolveSIPTarget(trunk.Host, trunk.Port, trunk.Transport)
 	recipient := sip.Uri{
 		User: dialNum,
-		Host: trunk.Host,
-		Port: trunk.Port,
+		Host: targetHost,
+		Port: targetPort,
 	}
 	if trunk.Transport == "tcp" || trunk.Transport == "tls" {
 		recipient.UriParams = sip.NewParams()
@@ -861,9 +923,10 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	}
 
 	fromHdr := newFromHeader(cidName, cidUser, domain)
+	paiHdr := sip.NewHeader("P-Asserted-Identity", fmt.Sprintf("<sip:%s@%s>", cidUser, domain))
 	log.Printf("sip: outbound trunk invite call=%s from=%s cid=%s to=%s host=%s:%d transport=%s",
 		call.ID, fromNum, cidUser, dialNum, trunk.Host, trunk.Port, trunk.Transport)
-	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, fromHdr)
+	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, fromHdr, paiHdr)
 	if err != nil {
 		s.store.InsertEventLog("error", "trunk", fmt.Sprintf("Trunk %s invite failed (%s -> %s): %v", trunk.Name, cidUser, dialNum, err))
 		return err
@@ -898,13 +961,10 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	s.mu.Lock()
 	s.dialogToCall[sess.ID] = call
 	s.mu.Unlock()
-	s.mu.Lock()
-	s.dialogToCall[sess.ID] = call
-	s.mu.Unlock()
 
 	if call.LegAServer != nil {
-		sdpA := media.BuildSDPAudio(s.advertiseIP(), legALocalPort, time.Now().Unix())
-		return call.LegAServer.RespondSDP(sdpA)
+		sdpA := s.buildLegASDP(call, legALocalPort)
+		return s.respondLegASDP(call, sdpA)
 	}
 	return nil
 }
@@ -1084,6 +1144,128 @@ func (s *Server) handleCancel(req *sip.Request, tx sip.ServerTransaction) {
 	}
 }
 
+// handleReInvite processes an RFC 3261 §14 in-dialog re-INVITE (hold/resume, codec/port update).
+func (s *Server) handleReInvite(req *sip.Request, tx sip.ServerTransaction, call *ActiveCall, dlgID string) {
+	isLegA := call.LegAServer != nil && call.LegAServer.ID == dlgID
+	var ansSDP []byte
+	if len(req.Body()) > 0 {
+		offer, err := media.ParseSDPAudioOffer(req.Body())
+		if err != nil {
+			_ = tx.Respond(sip.NewResponseFromRequest(req, 488, "Not Acceptable Here", nil))
+			return
+		}
+		if call.Relay != nil {
+			remoteAddr := &net.UDPAddr{IP: net.ParseIP(offer.IP), Port: offer.Port}
+			if isLegA {
+				call.Relay.SetLegARemote(remoteAddr)
+				call.LegAOffer = &offer
+				ansSDP = s.buildLegASDP(call, call.Relay.LegAPort())
+			} else {
+				call.Relay.SetLegBRemote(remoteAddr)
+				ansSDP = media.BuildSDPAudioAnswer(s.advertiseIP(), call.Relay.LegBPort(), time.Now().Unix(), s.cfg.Codecs, &offer)
+			}
+		}
+	} else if call.Relay != nil {
+		if isLegA {
+			ansSDP = s.buildLegASDP(call, call.Relay.LegAPort())
+		} else {
+			ansSDP = media.BuildSDPAudioAnswer(s.advertiseIP(), call.Relay.LegBPort(), time.Now().Unix(), s.cfg.Codecs, nil)
+		}
+	}
+	res := sip.NewResponseFromRequest(req, 200, "OK", ansSDP)
+	if len(ansSDP) > 0 {
+		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	}
+	s.applySessionTimerHeaders(req, res)
+	_ = tx.Respond(res)
+}
+
+// handleUpdate processes an RFC 3311 in-dialog UPDATE request.
+func (s *Server) handleUpdate(req *sip.Request, tx sip.ServerTransaction) {
+	call, dlgID := s.lookupCallByRequest(req)
+	if call == nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
+		return
+	}
+	isLegA := call.LegAServer != nil && call.LegAServer.ID == dlgID
+	var ansSDP []byte
+	if len(req.Body()) > 0 {
+		offer, err := media.ParseSDPAudioOffer(req.Body())
+		if err != nil {
+			_ = tx.Respond(sip.NewResponseFromRequest(req, 488, "Not Acceptable Here", nil))
+			return
+		}
+		if call.Relay != nil {
+			remoteAddr := &net.UDPAddr{IP: net.ParseIP(offer.IP), Port: offer.Port}
+			if isLegA {
+				call.Relay.SetLegARemote(remoteAddr)
+				call.LegAOffer = &offer
+				ansSDP = s.buildLegASDP(call, call.Relay.LegAPort())
+			} else {
+				call.Relay.SetLegBRemote(remoteAddr)
+				ansSDP = media.BuildSDPAudioAnswer(s.advertiseIP(), call.Relay.LegBPort(), time.Now().Unix(), s.cfg.Codecs, &offer)
+			}
+		}
+	}
+	res := sip.NewResponseFromRequest(req, 200, "OK", ansSDP)
+	if len(ansSDP) > 0 {
+		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	}
+	s.applySessionTimerHeaders(req, res)
+	_ = tx.Respond(res)
+}
+
+// handlePrack processes an RFC 3262 PRACK request for reliable provisional responses.
+func (s *Server) handlePrack(req *sip.Request, tx sip.ServerTransaction) {
+	call, _ := s.lookupCallByRequest(req)
+	if call == nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
+		return
+	}
+	_ = tx.Respond(sip.NewResponseFromRequest(req, 200, "OK", nil))
+}
+
+// applySessionTimerHeaders negotiates RFC 4028 Session-Expires on 200 OK responses.
+func (s *Server) applySessionTimerHeaders(req *sip.Request, res *sip.Response) {
+	seHdr := req.GetHeader("Session-Expires")
+	if seHdr == nil {
+		return
+	}
+	val := strings.TrimSpace(seHdr.Value())
+	seSecs := 1800
+	if semi := strings.IndexByte(val, ';'); semi >= 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(val[:semi])); err == nil && n > 0 {
+			seSecs = n
+		}
+	} else if n, err := strconv.Atoi(val); err == nil && n > 0 {
+		seSecs = n
+	}
+	if seSecs < 90 {
+		seSecs = 90
+	}
+	res.AppendHeader(sip.NewHeader("Supported", "timer"))
+	res.AppendHeader(sip.NewHeader("Require", "timer"))
+	res.AppendHeader(sip.NewHeader("Session-Expires", fmt.Sprintf("%d;refresher=uas", seSecs)))
+}
+
+func extractSIPUser(hdrVal string) string {
+	start := strings.Index(hdrVal, "sip:")
+	if start < 0 {
+		start = strings.Index(hdrVal, "sips:")
+		if start < 0 {
+			return ""
+		}
+		start += 5
+	} else {
+		start += 4
+	}
+	rest := hdrVal[start:]
+	if at := strings.IndexByte(rest, '@'); at >= 0 {
+		return strings.TrimSpace(rest[:at])
+	}
+	return ""
+}
+
 func (s *Server) handleRefer(req *sip.Request, tx sip.ServerTransaction) {
 	referTo := req.GetHeader("Refer-To")
 	if referTo == nil {
@@ -1095,17 +1277,33 @@ func (s *Server) handleRefer(req *sip.Request, tx sip.ServerTransaction) {
 		_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
 		return
 	}
-	_ = tx.Respond(sip.NewResponseFromRequest(req, 202, "Accepted", nil))
+	res202 := sip.NewResponseFromRequest(req, 202, "Accepted", nil)
+	sendReferNotify := true
+	if rs := req.GetHeader("Refer-Sub"); rs != nil && strings.EqualFold(strings.TrimSpace(rs.Value()), "false") {
+		sendReferNotify = false
+		res202.AppendHeader(sip.NewHeader("Refer-Sub", "false"))
+	}
+	_ = tx.Respond(res202)
+
+	if sendReferNotify {
+		s.sendReferNotify(req, "active", "SIP/2.0 100 Trying\r\n")
+	}
 
 	target := strings.Trim(referTo.Value(), "<>")
 	// Check for Attended Transfer (Replaces=call-id...)
 	if strings.Contains(target, "Replaces=") {
 		s.handleAttendedTransfer(call, target)
+		if sendReferNotify {
+			s.sendReferNotify(req, "terminated;reason=noresource", "SIP/2.0 200 OK\r\n")
+		}
 		return
 	}
 
 	var targetURI sip.Uri
 	if err := sip.ParseUri(target, &targetURI); err != nil || targetURI.User == "" {
+		if sendReferNotify {
+			s.sendReferNotify(req, "terminated;reason=noresource", "SIP/2.0 400 Bad Request\r\n")
+		}
 		return
 	}
 
@@ -1114,6 +1312,9 @@ func (s *Server) handleRefer(req *sip.Request, tx sip.ServerTransaction) {
 		if targetURI.User == "*70" || targetURI.User == "700" {
 			orbit := s.parkCall(call)
 			log.Printf("sip: parked call %s at orbit %s", call.ID, orbit)
+			if sendReferNotify {
+				s.sendReferNotify(req, "terminated;reason=noresource", "SIP/2.0 200 OK\r\n")
+			}
 			return
 		}
 		log.Printf("sip: blind transfer call %s -> %s", call.ID, targetURI.User)
@@ -1122,8 +1323,55 @@ func (s *Server) handleRefer(req *sip.Request, tx sip.ServerTransaction) {
 			_ = call.LegBClient.Close()
 			call.LegBClient = nil
 		}
-		_ = s.connectLegB(context.Background(), call, call.FromNumber, targetURI.User, 0)
+		err := s.connectLegB(context.Background(), call, call.FromNumber, targetURI.User, 0)
+		if sendReferNotify {
+			if err != nil {
+				s.sendReferNotify(req, "terminated;reason=noresource", "SIP/2.0 503 Service Unavailable\r\n")
+			} else {
+				s.sendReferNotify(req, "terminated;reason=noresource", "SIP/2.0 200 OK\r\n")
+			}
+		}
 	}()
+}
+
+// sendReferNotify sends an RFC 3515 §2.4.4 NOTIFY (Event: refer, message/sipfrag) to the referrer.
+func (s *Server) sendReferNotify(referReq *sip.Request, subState, sipFrag string) {
+	if s.client == nil || referReq == nil {
+		return
+	}
+	var targetURI sip.Uri
+	if c := referReq.Contact(); c != nil {
+		targetURI = c.Address
+	} else if f := referReq.From(); f != nil {
+		targetURI = f.Address
+	}
+	if src := referReq.Source(); src != "" {
+		if h, pStr, err := net.SplitHostPort(src); err == nil {
+			targetURI.Host = h
+			if p, err := strconv.Atoi(pStr); err == nil {
+				targetURI.Port = p
+			}
+		}
+	}
+	notifyReq := sip.NewRequest(sip.NOTIFY, targetURI)
+	if t := referReq.To(); t != nil {
+		notifyReq.AppendHeader(&sip.FromHeader{Address: t.Address, Params: t.Params})
+	}
+	if f := referReq.From(); f != nil {
+		notifyReq.AppendHeader(&sip.ToHeader{Address: f.Address, Params: f.Params})
+	}
+	if cid := referReq.CallID(); cid != nil {
+		c := sip.CallIDHeader(cid.Value())
+		notifyReq.AppendHeader(&c)
+	}
+	notifyReq.AppendHeader(sip.NewHeader("Event", "refer"))
+	notifyReq.AppendHeader(sip.NewHeader("Subscription-State", subState))
+	notifyReq.AppendHeader(sip.NewHeader("Content-Type", "message/sipfrag;version=2.0"))
+	notifyReq.SetBody([]byte(sipFrag))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = s.client.Do(ctx, notifyReq)
 }
 
 func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, code string, legALocalPort int) (bool, error) {
@@ -1541,6 +1789,16 @@ func (s *Server) matchTrunkBySource(srcIP string) *store.Trunk {
 				}
 			}
 		}
+		// RFC 3263: Check DNS SRV targets for the trunk's transport.
+		if srvHost, _ := resolveSIPTarget(t.Host, t.Port, t.Transport); srvHost != "" && srvHost != t.Host {
+			if ips, err := net.LookupHost(srvHost); err == nil {
+				for _, ip := range ips {
+					if ip == srcIP {
+						return t
+					}
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -1658,6 +1916,9 @@ func (s *Server) respondLegASDP(call *ActiveCall, sdp []byte) error {
 	contactUri := sip.Uri{User: "sideband", Host: s.advertiseIP(), Port: 5060}
 	tr := strings.ToLower(call.LegAServer.InviteRequest.Transport())
 	if tr == "tls" {
+		if strings.EqualFold(call.LegAServer.InviteRequest.Recipient.Scheme, "sips") {
+			contactUri.Scheme = "sips"
+		}
 		if s.cfg.ACMEDomain != "" {
 			contactUri.Host = s.cfg.ACMEDomain
 		}
@@ -1669,14 +1930,69 @@ func (s *Server) respondLegASDP(call *ActiveCall, sdp []byte) error {
 		contactUri.UriParams.Add("transport", "tcp")
 	}
 	res.AppendHeader(&sip.ContactHeader{Address: contactUri})
+	s.applySessionTimerHeaders(call.LegAServer.InviteRequest, res)
 	return call.LegAServer.WriteResponse(res)
 }
 
-func (s *Server) buildLegASDP(call *ActiveCall, legALocalPort int) []byte {
-	if call != nil && call.LegASDESInline != "" {
-		return media.BuildSDESAudioSDP(s.advertiseIP(), legALocalPort, time.Now().Unix(), s.cfg.Codecs, call.LegASDESInline)
+// resolveSIPTarget performs RFC 3263 DNS SRV lookup for non-IP SIP trunk hosts.
+func resolveSIPTarget(host string, port int, transport string) (string, int) {
+	if net.ParseIP(host) != nil {
+		return host, port
 	}
-	return media.BuildSDPAudioWithCodecs(s.advertiseIP(), legALocalPort, time.Now().Unix(), s.cfg.Codecs)
+	service := "sip"
+	proto := "udp"
+	switch strings.ToLower(transport) {
+	case "tcp":
+		proto = "tcp"
+	case "tls":
+		service = "sips"
+		proto = "tcp"
+	}
+	_, addrs, err := net.LookupSRV(service, proto, host)
+	if err != nil && service == "sips" {
+		_, addrs, err = net.LookupSRV("sip", "tcp", host)
+	}
+	if err == nil && len(addrs) > 0 {
+		target := strings.TrimSuffix(addrs[0].Target, ".")
+		if target != "" {
+			if port == 0 || port == 5060 || port == 5061 {
+				return target, int(addrs[0].Port)
+			}
+			return target, port
+		}
+	}
+	return host, port
+}
+
+// resolveSourceAddr honors RFC 3581 Via received/rport parameters when present.
+func resolveSourceAddr(req *sip.Request) string {
+	src := req.Source()
+	via := req.Via()
+	if via == nil || via.Params == nil {
+		return src
+	}
+	host, portStr, _ := net.SplitHostPort(src)
+	if recv, ok := via.Params.Get("received"); ok && recv != "" {
+		host = recv
+	}
+	if rport, ok := via.Params.Get("rport"); ok && rport != "" {
+		portStr = rport
+	}
+	if host != "" && portStr != "" {
+		return net.JoinHostPort(host, portStr)
+	}
+	return src
+}
+
+func (s *Server) buildLegASDP(call *ActiveCall, legALocalPort int) []byte {
+	var offer *media.SDPMediaOffer
+	if call != nil {
+		offer = call.LegAOffer
+	}
+	if call != nil && call.LegASDESInline != "" {
+		return media.BuildSDESAudioSDPAnswer(s.advertiseIP(), legALocalPort, time.Now().Unix(), s.cfg.Codecs, call.LegASDESInline, call.LegASDESTag, offer)
+	}
+	return media.BuildSDPAudioAnswer(s.advertiseIP(), legALocalPort, time.Now().Unix(), s.cfg.Codecs, offer)
 }
 
 var (
@@ -1720,7 +2036,10 @@ func (s *Server) loadOrGenerateTLS() (*tls.Config, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &tls.Config{Certificates: []tls.Certificate{cert}}, nil
+		return &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+		}, nil
 	}
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1739,6 +2058,7 @@ func (s *Server) loadOrGenerateTLS() (*tls.Config, error) {
 		return nil, err
 	}
 	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
 		Certificates: []tls.Certificate{{
 			Certificate: [][]byte{der},
 			PrivateKey:  priv,

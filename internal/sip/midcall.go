@@ -263,8 +263,13 @@ func (s *Server) joinPINProtectedConference(ctx context.Context, call *ActiveCal
 	beepCancel()
 
 	digitCh := make(chan string, 16)
+	var dtmfDedup media.DTMFDeduplicator
+	dtmfPT := byte(101)
+	if call.LegAOffer != nil && call.LegAOffer.DTMFPT > 0 {
+		dtmfPT = byte(call.LegAOffer.DTMFPT)
+	}
 	call.Relay.SetLegAPacketHook(func(pkt []byte) {
-		if d, end, ok := media.ParseRFC2833DTMF(pkt); ok && end {
+		if d, ok := dtmfDedup.Accept(pkt, dtmfPT); ok {
 			select {
 			case digitCh <- d:
 			default:
@@ -353,21 +358,55 @@ func (s *Server) whisperOrBarge(ctx context.Context, supervisor *ActiveCall, tar
 }
 
 func (s *Server) handleAttendedTransfer(callA *ActiveCall, referTo string) {
-	// Extract Replaces=<call-id>;... from Refer-To URI query.
+	// Extract Replaces=<call-id>;to-tag=...;from-tag=... from Refer-To URI query (RFC 3891 §3).
 	idx := strings.Index(referTo, "Replaces=")
 	if idx < 0 {
 		return
 	}
 	raw := referTo[idx+len("Replaces="):]
-	if semi := strings.IndexAny(raw, ";&>"); semi >= 0 {
-		raw = raw[:semi]
+	if end := strings.IndexAny(raw, "&>"); end >= 0 {
+		raw = raw[:end]
 	}
-	replacesCallID, _ := url.QueryUnescape(raw)
+	decoded, _ := url.QueryUnescape(raw)
+	parts := strings.Split(decoded, ";")
+	replacesCallID := strings.TrimSpace(parts[0])
+	var toTag, fromTag string
+	for _, p := range parts[1:] {
+		kv := strings.SplitN(strings.TrimSpace(p), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		switch strings.ToLower(kv[0]) {
+		case "to-tag":
+			toTag = kv[1]
+		case "from-tag":
+			fromTag = kv[1]
+		}
+	}
 
 	s.mu.RLock()
 	var callB *ActiveCall
 	for _, c := range s.activeCalls {
-		if c.ID != callA.ID && (c.ID == replacesCallID || (c.LegAServer != nil && strings.Contains(c.LegAServer.ID, replacesCallID))) {
+		if c.ID == callA.ID {
+			continue
+		}
+		if c.ID == replacesCallID {
+			callB = c
+			break
+		}
+		matchDialog := func(dlgID string) bool {
+			if dlgID == "" || !strings.Contains(dlgID, replacesCallID) {
+				return false
+			}
+			if toTag != "" && !strings.Contains(dlgID, toTag) {
+				return false
+			}
+			if fromTag != "" && !strings.Contains(dlgID, fromTag) {
+				return false
+			}
+			return true
+		}
+		if (c.LegAServer != nil && matchDialog(c.LegAServer.ID)) || (c.LegBClient != nil && matchDialog(c.LegBClient.ID)) {
 			callB = c
 			break
 		}
@@ -386,4 +425,13 @@ func (s *Server) handleAttendedTransfer(callA *ActiveCall, referTo string) {
 	callB.Relay.SetLegBPacketHook(func(pkt []byte) {
 		callA.Relay.SendToLegB(pkt)
 	})
+	// RFC 3515 / 3891: Tear down transferor's Leg A dialogs so the transferring phone clears.
+	go func() {
+		if callA.LegAServer != nil {
+			_ = callA.LegAServer.Bye(context.Background())
+		}
+		if callB.LegAServer != nil {
+			_ = callB.LegAServer.Bye(context.Background())
+		}
+	}()
 }
