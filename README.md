@@ -49,6 +49,7 @@ Sideband stores settings in `sideband.toml` (auto-created on first launch and ed
 
 ## Documentation
 * [Technical Requirements & Expectations](docs/requirements.md)
+* [RFC & Standards Compliance Matrix](docs/rfc-compliance.md)
 * [Hardware Profiles & Sizing Reference](docs/hardware-profiles.md)
 * [Firewall & Port Reference](docs/firewall-ports.md)
 * [Architecture Overview](docs/architecture.md)

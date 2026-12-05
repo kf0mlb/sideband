@@ -54,3 +54,8 @@
   * Group-filtered user-to-extension sync (auto-create users, exclude Servicing/specific Entra groups + manual exclusion overrides)
   * Microsoft Teams presence sync
 * [ ] **Faxing:** Inbound/outbound faxing via programmable Fax API (e.g., Twilio Fax) to consolidate legacy fax vendors
+
+---
+
+## Cross-Cutting Goal: IETF RFC & Standards Compliance
+* [ ] Ensure every protocol, media format, and network technology with a published RFC meets specification (see [RFC Compliance Matrix](rfc-compliance.md) for audited status and prioritized gaps).
