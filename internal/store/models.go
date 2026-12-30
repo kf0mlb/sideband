@@ -82,8 +82,11 @@ type Extension struct {
 	Role           string    `json:"role"` // system_owner, system_admin, location_admin, supervisor, receptionist, user
 	UserID         *int64    `json:"user_id"`
 	LocationID     *int64    `json:"location_id"`
-	SIPSecret      string    `json:"sip_secret"`
-	CallerID       string    `json:"caller_id"`
+	SIPSecret       string    `json:"sip_secret"`
+	WebPasswordHash string    `json:"-"`
+	TOTPSecret      string    `json:"-"`
+	TOTPEnabled     bool      `json:"totp_enabled"`
+	CallerID        string    `json:"caller_id"`
 	MaxContacts     int       `json:"max_contacts"`
 	VoicemailBoxID  *int64    `json:"voicemail_box_id"`
 	PresenceStatus   string    `json:"presence_status"` // available, away, dnd

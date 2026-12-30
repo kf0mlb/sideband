@@ -16,7 +16,7 @@
 * [x] **Twilio Elastic SIP Trunking** + **Yealink SBC / Router-Mode** trunk support *(Note: Sideband's built-in STUN/TURN + TLS/SRTP + symmetric RTP also allows remote Yealink phones to register directly without a local SBC)*
 * [x] Outbound routes & rules, **E.164 normalization**, and **allowed/blocked country codes**
 * [x] **Inbound CID rules** & **inbound CID blacklist/rejection**
-* [x] **Codec selection & ordering** (G.711 PCMU/PCMA, G.722, and Linux `cgo` `libopus` bridge)
+* [x] **Codec selection & ordering** (G.711 PCMU/PCMA, G.722 pass-through; *Opus & G.722 transcoding tracked in Priority 3 below*)
 * [x] Network configuration (static public IP vs. STUN discovery, interface binding)
 
 ## Milestone 2: Call Routing, Audio & Mid-Call Features
@@ -58,4 +58,35 @@
 ---
 
 ## Cross-Cutting Goal: IETF RFC & Standards Compliance
-* [ ] Ensure every protocol, media format, and network technology with a published RFC meets specification (see [RFC Compliance Matrix](rfc-compliance.md) for audited status and prioritized gaps).
+* [x] Ensure core protocols, media formats, and network technologies with a published RFC meet specification (see [RFC Compliance Matrix](rfc-compliance.md) — remaining partial item: `RFC 3551` G.722 transcoding)
+
+---
+
+## Prioritized Remediation & Feature Backlog
+
+### Priority 1: Security & Auth Hardening
+* [x] Wrap unauthenticated mutating/data web routes (`/phones/create`, `/phones/delete`, `/templates/phone/create`, `/templates/email/create`, `/phonebook/create`, `/phonebook/delete`, `/api/status`, `/api/parked`, `/api/parked/pickup`, `/api/phonebook`) with `requireAuth` / `requirePerm`
+* [x] Separate hashed web passwords (`bcrypt`/`argon2`) from `SIPSecret` and use constant-time comparison
+* [x] Add HTTP `/login` brute-force rate limiting
+* [x] Set `Secure: true` on `sideband_session` cookie when HTTPS/ACME is active
+* [x] Add 2FA/MFA (TOTP / WebAuthn) for web login
+
+### Priority 2: Core Call Handling & Logic Fixes
+* [ ] **Emergency 911:** Detect emergency patterns, override outbound trunk CID with `Location.EmergencyCID`, and send admin/receptionist emergency alerts
+* [ ] **Hold Music (MOH):** Play MOH to the held party on SIP `re-INVITE` / `UPDATE` (`sendonly`/`inactive`)
+* [ ] **Early Media:** Relay `183 Session Progress` SDP/RTP from Leg B to Leg A
+* [ ] **Call Queues & Callbacks:** Implement `ring_all` strategy in `executeCallQueue`, fix `tryNextCallback` two-leg bridging, and use negotiated `call.LegAOffer.DTMFPT` for callback DTMF opt-in
+* [ ] **Voicemail & Email Templates:** Add `*97` PIN prompt, DTMF menu (next/prev/delete/save), and multi-message playback; support `PCMA`/`G.722` in `executeVoicemail`; wire `EmailTemplate` rendering (`voicemail`, `missed_call`, `system_alert`)
+* [ ] **Hot-Desking Outbound:** Use the logged-in hot-desk user's extension/CID for outbound calls from a hot-desked phone
+* [ ] **Additional PBX Dial Features:** Directed call pickup (`*8`/`*20<ext>`), paging/intercom, dialable speed-dial codes, unconditional forward toggle (`*72`/`*73`), and voicemail transcription
+
+### Priority 3: Media & Codecs (Circle Back)
+* [ ] Implement `libopus` (`cgo` on Linux) / Opus codec negotiation & bridging
+* [ ] Add `G.722` ↔ `PCMU`/`PCMA` transcoding for IVR prompts, voicemail recording, call recording, and conference mixing
+* [ ] Add stereo dual-channel (Leg A/B) call recording and compressed formats (MP3 / Opus / Ogg)
+
+### Priority 4: Provisioning, Integrations & Operations (Later)
+* [ ] Add vendor phone templates (Poly, Grandstream, Cisco, Snom, Fanvil), PnP/RPS, and SIP `NOTIFY check-sync` remote reboot/re-provision
+* [ ] Add CRM integrations, outbound call-event webhooks, and API-key authenticated REST API
+* [ ] Add mobile softphone push notifications (APNs / FCM)
+* [ ] Add multi-node clustering / HA failover / shared state store

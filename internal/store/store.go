@@ -428,6 +428,9 @@ CREATE TABLE IF NOT EXISTS extension_dids (
 	_, _ = s.db.Exec(`ALTER TABLE voicemail_boxes ADD COLUMN email_mode TEXT NOT NULL DEFAULT 'attach_delete'`)
 	_, _ = s.db.Exec(`ALTER TABLE voicemail_boxes ADD COLUMN greeting_mode TEXT NOT NULL DEFAULT 'tts'`)
 	_, _ = s.db.Exec(`ALTER TABLE voicemail_boxes ADD COLUMN greeting_prompt_id INTEGER REFERENCES audio_prompts(id) ON DELETE SET NULL`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN web_password_hash TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN assigned_dids TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN schedule_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN holidays_json TEXT NOT NULL DEFAULT ''`)
@@ -506,7 +509,7 @@ func (s *Store) seedDefaults() error {
 func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	row := s.db.QueryRow(`
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
-		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
+		       e.user_id, e.location_id, e.sip_secret, e.web_password_hash, e.totp_secret, e.totp_enabled, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy,
 		       e.forwarding_json, e.schedule_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
@@ -515,10 +518,10 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 		LEFT JOIN locations l ON l.id = e.location_id
 		WHERE e.number = ?`, number)
 	var ext Extension
-	var vmEnabledInt, recInt, enabledInt int
+	var totpEnabledInt, vmEnabledInt, recInt, enabledInt int
 	err := row.Scan(
 		&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
-		&ext.UserID, &ext.LocationID, &ext.SIPSecret,
+		&ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.WebPasswordHash, &ext.TOTPSecret, &totpEnabledInt,
 		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy,
 		&ext.ForwardingJSON, &ext.ScheduleJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
 		&ext.UserName, &ext.LocationName,
@@ -526,6 +529,7 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	if err != nil {
 		return nil, err
 	}
+	ext.TOTPEnabled = totpEnabledInt == 1
 	ext.VoicemailEnabled = vmEnabledInt == 1
 	ext.RecordCalls = recInt == 1
 	if ext.RecordCallsMode == "" {
@@ -539,11 +543,27 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	return &ext, nil
 }
 
+// SetExtensionWebPassword updates the bcrypt-hashed web login password for an extension.
+func (s *Store) SetExtensionWebPassword(number, hash string) error {
+	_, err := s.db.Exec(`UPDATE extensions SET web_password_hash = ? WHERE number = ?`, hash, number)
+	return err
+}
+
+// SetExtensionTOTP updates the TOTP secret and enabled state for an extension.
+func (s *Store) SetExtensionTOTP(number, secret string, enabled bool) error {
+	en := 0
+	if enabled {
+		en = 1
+	}
+	_, err := s.db.Exec(`UPDATE extensions SET totp_secret = ?, totp_enabled = ? WHERE number = ?`, secret, en, number)
+	return err
+}
+
 // ListExtensions returns all extensions ordered by number.
 func (s *Store) ListExtensions() ([]Extension, error) {
 	rows, err := s.db.Query(`
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
-		       e.user_id, e.location_id, e.sip_secret, e.caller_id,
+		       e.user_id, e.location_id, e.sip_secret, e.web_password_hash, e.totp_secret, e.totp_enabled, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy,
 		       e.forwarding_json, e.schedule_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
@@ -559,16 +579,17 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 	var out []Extension
 	for rows.Next() {
 		var ext Extension
-		var vmEnabledInt, recInt, enabledInt int
+		var totpEnabledInt, vmEnabledInt, recInt, enabledInt int
 		if err := rows.Scan(
 			&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
-			&ext.UserID, &ext.LocationID, &ext.SIPSecret,
+			&ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.WebPasswordHash, &ext.TOTPSecret, &totpEnabledInt,
 			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy,
 			&ext.ForwardingJSON, &ext.ScheduleJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
 			&ext.UserName, &ext.LocationName,
 		); err != nil {
 			return nil, err
 		}
+		ext.TOTPEnabled = totpEnabledInt == 1
 		ext.VoicemailEnabled = vmEnabledInt == 1
 		ext.RecordCalls = recInt == 1
 		if ext.RecordCallsMode == "" {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"sideband/internal/config"
 	"sideband/internal/provisioning"
@@ -38,6 +39,7 @@ type Server struct {
 	s3            *storage.S3Client
 	tmpl          *template.Template
 	sessionSecret []byte
+	loginLimiter  *loginRateLimiter
 }
 
 // NewServer creates the embedded HTTP server.
@@ -62,6 +64,7 @@ func NewServer(cfgPath string, cfg config.Config, st *store.Store, sipSrv *sip.S
 		s3:            s3,
 		tmpl:          tmpl,
 		sessionSecret: newSessionSecret(),
+		loginLimiter:  newLoginRateLimiter(10, 5*time.Minute),
 	}, nil
 }
 
@@ -126,29 +129,33 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/conferences/delete", s.requirePerm(security.PermManageRouting, s.handleDeleteConferenceRoom))
 	mux.HandleFunc("/conferences/rotate", s.requirePerm(security.PermManageRouting, s.handleRotateConferencePIN))
 
-	// Provisioning & Directory endpoints
+	// Provisioning & Directory endpoints (desk phones fetch /prov/ and /directory/yealink.xml directly)
 	mux.HandleFunc("/prov/", s.handleProvisionConfig)
 	mux.HandleFunc("/directory/yealink.xml", s.handleYealinkDirectory)
-	mux.HandleFunc("/api/phonebook", s.handleAPIPhoneBook)
-	mux.HandleFunc("/phones/create", s.handleCreateProvisionedPhone)
-	mux.HandleFunc("/phones/delete", s.handleDeleteProvisionedPhone)
-	mux.HandleFunc("/templates/phone/create", s.handleCreatePhoneTemplate)
-	mux.HandleFunc("/templates/email/create", s.handleCreateEmailTemplate)
-	mux.HandleFunc("/phonebook/create", s.handleCreatePhoneBookEntry)
-	mux.HandleFunc("/phonebook/delete", s.handleDeletePhoneBookEntry)
+	mux.HandleFunc("/api/phonebook", s.requireAuth(s.handleAPIPhoneBook))
+	mux.HandleFunc("/phones/create", s.requirePerm(security.PermManageSettings, s.handleCreateProvisionedPhone))
+	mux.HandleFunc("/phones/delete", s.requirePerm(security.PermManageSettings, s.handleDeleteProvisionedPhone))
+	mux.HandleFunc("/templates/phone/create", s.requirePerm(security.PermManageSettings, s.handleCreatePhoneTemplate))
+	mux.HandleFunc("/templates/email/create", s.requirePerm(security.PermManageSettings, s.handleCreateEmailTemplate))
+	mux.HandleFunc("/phonebook/create", s.requireAuth(s.handleCreatePhoneBookEntry))
+	mux.HandleFunc("/phonebook/delete", s.requireAuth(s.handleDeletePhoneBookEntry))
 	mux.HandleFunc("/security/ip/create", s.requirePerm(security.PermManageSecurity, s.handleCreateIPRule))
 	mux.HandleFunc("/security/ip/delete", s.requirePerm(security.PermManageSecurity, s.handleDeleteIPRule))
 
 	// JSON status endpoints
-	mux.HandleFunc("/api/status", s.handleAPIStatus)
-	mux.HandleFunc("/api/parked", s.handleAPIParked)
-	mux.HandleFunc("/api/parked/pickup", s.handleAPIParkedPickup)
+	mux.HandleFunc("/api/status", s.requireAuth(s.handleAPIStatus))
+	mux.HandleFunc("/api/parked", s.requireAuth(s.handleAPIParked))
+	mux.HandleFunc("/api/parked/pickup", s.requireAuth(s.handleAPIParkedPickup))
 	mux.HandleFunc("/api/wallboard", s.requirePerm(security.PermViewReports, s.handleAPIWallboard))
 	mux.HandleFunc("/api/events", s.requirePerm(security.PermViewReports, s.handleAPIEvents))
 	mux.HandleFunc("/api/agents/state", s.requirePerm(security.PermCallOps, s.handleAPISetAgentState))
 	mux.HandleFunc("/api/team", s.requireAuth(s.handleAPITeam))
 	mux.HandleFunc("/api/me/presence", s.requireAuth(s.handleAPISetMyPresence))
 	mux.HandleFunc("/api/me/settings", s.requireAuth(s.handleAPISetMySettings))
+	mux.HandleFunc("/api/me/password", s.requireAuth(s.handleAPISetMyPassword))
+	mux.HandleFunc("/api/me/totp/setup", s.requireAuth(s.handleAPITOTPSetup))
+	mux.HandleFunc("/api/me/totp/enable", s.requireAuth(s.handleAPITOTPEnable))
+	mux.HandleFunc("/api/me/totp/disable", s.requireAuth(s.handleAPITOTPDisable))
 	mux.HandleFunc("/voicemail/audio", s.requireAuth(s.handleVoicemailAudio))
 	mux.HandleFunc("/voicemail/delete", s.requireAuth(s.handleDeleteVoicemailMessage))
 	mux.HandleFunc("/recordings/audio", s.requirePerm(security.PermViewReports, s.handleRecordingAudio))
@@ -160,7 +167,7 @@ func (s *Server) adminIPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		// Login, softphone, WebRTC WS, VoIP test, static branding, provisioning, and phonebook endpoints remain reachable by remote endpoints.
-		if p == "/login" || p == "/logout" || p == "/phone" || p == "/ws/phone" || p == "/voip-test" || p == "/ws/voip-test" || p == "/favicon.svg" || p == "/favicon.ico" || strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" || p == "/api/parked" || p == "/api/parked/pickup" {
+		if p == "/login" || p == "/logout" || p == "/phone" || p == "/ws/phone" || p == "/voip-test" || p == "/ws/voip-test" || p == "/favicon.svg" || p == "/favicon.ico" || strings.HasPrefix(p, "/static/") || strings.HasPrefix(p, "/prov/") || p == "/directory/yealink.xml" {
 			next.ServeHTTP(w, r)
 			return
 		}
