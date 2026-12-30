@@ -263,11 +263,16 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 
 	// Listen for DTMF '1' so callers can opt into an automated queue callback.
 	callbackCh := make(chan struct{}, 1)
+	var dtmfDedup media.DTMFDeduplicator
+	dtmfPT := byte(101)
+	if call.LegAOffer != nil && call.LegAOffer.DTMFPT > 0 {
+		dtmfPT = byte(call.LegAOffer.DTMFPT)
+	}
 	call.Relay.SetLegAPacketHook(func(pkt []byte) {
 		if call.Recorder != nil && call.RecordingActive {
 			call.Recorder.PushLegA(pkt)
 		}
-		if d, end, ok := media.ParseRFC2833DTMF(pkt); ok && end && d == "1" {
+		if d, ok := dtmfDedup.Accept(pkt, dtmfPT); ok && d == "1" {
 			select {
 			case callbackCh <- struct{}{}:
 			default:
@@ -306,6 +311,65 @@ func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum
 			bCancel()
 			return nil
 		default:
+		}
+
+		if strings.EqualFold(q.Strategy, "ring_all") {
+			var avail []string
+			for _, ag := range agents {
+				if aExt, err := s.store.GetExtensionByNumber(ag); err == nil {
+					fwd := parseExtensionForwarding(aExt)
+					if activeStatusRule(aExt, fwd).LogoutQueues {
+						continue
+					}
+				}
+				if s.tracker.IsAgentAvailable(ag) {
+					avail = append(avail, ag)
+				}
+			}
+			if len(avail) == 0 {
+				select {
+				case <-callbackCh:
+					mohCancel()
+					s.tracker.addCallback(q.Number, fromNum)
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(2 * time.Second):
+				}
+				continue
+			}
+			ringCtx, cancelAll := context.WithTimeout(ctx, 15*time.Second)
+			resCh := make(chan string, len(avail))
+			for _, ag := range avail {
+				agentExt := ag
+				s.tracker.SetAgentState(agentExt, AgentOnCall, "")
+				go func() {
+					if err := s.ringExtension(ringCtx, call, fromNum, agentExt, legALocalPort); err == nil {
+						resCh <- agentExt
+					} else {
+						s.tracker.SetAgentState(agentExt, AgentAvailable, "")
+						resCh <- ""
+					}
+				}()
+			}
+			for range avail {
+				if winner := <-resCh; winner != "" {
+					cancelAll()
+					mohCancel()
+					return nil
+				}
+			}
+			cancelAll()
+			select {
+			case <-callbackCh:
+				mohCancel()
+				s.tracker.addCallback(q.Number, fromNum)
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(2 * time.Second):
+			}
+			continue
 		}
 
 		agent := agents[idx%len(agents)]
@@ -378,17 +442,16 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 	start := time.Now()
 
 	call.Relay.SetLegAPacketHook(func(pkt []byte) {
-		if len(pkt) <= 12 {
+		pt, payload, ok := media.RTPPayload(pkt)
+		if !ok {
 			return
 		}
-		pt := pkt[1] & 0x7F
-		if pt != 0 { // record PCMU payload
+		decoded, decOK := media.DecodeAudioPayload(pt, payload)
+		if !decOK {
 			return
 		}
 		mu.Lock()
-		for _, b := range pkt[12:] {
-			pcmSamples = append(pcmSamples, media.ULawToLinear16(b))
-		}
+		pcmSamples = append(pcmSamples, decoded...)
 		mu.Unlock()
 	})
 	defer call.Relay.SetLegAPacketHook(nil)
@@ -454,6 +517,25 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 					}
 					subj := fmt.Sprintf("New Voicemail from %s", fromNum)
 					body := fmt.Sprintf("You received a %ds voicemail in %s from %s.", dur, box.Name, fromNum)
+					if tpls, tErr := s.store.ListEmailTemplates(); tErr == nil {
+						for _, t := range tpls {
+							if strings.EqualFold(t.EventType, "voicemail") {
+								repl := strings.NewReplacer(
+									"{{from}}", fromNum,
+									"{{box}}", box.Name,
+									"{{duration}}", strconv.Itoa(dur),
+									"{{date}}", time.Now().Format(time.RFC1123),
+								)
+								if strings.TrimSpace(t.Subject) != "" {
+									subj = repl.Replace(t.Subject)
+								}
+								if strings.TrimSpace(t.Body) != "" {
+									body = repl.Replace(t.Body)
+								}
+								break
+							}
+						}
+					}
 					attachPath := filePath
 					if emailMode == "notify_only" {
 						attachPath = ""

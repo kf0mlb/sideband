@@ -279,6 +279,11 @@ func cryptoRandUint32() uint32 {
 
 // PlayPCMU streams 8kHz PCMU audio frames in 20ms (160-byte) RTP packets into Leg A.
 func (s *RelaySession) PlayPCMU(ctx context.Context, pcmu []byte, loop bool) {
+	s.PlayPCMUOnLeg(ctx, pcmu, loop, true)
+}
+
+// PlayPCMUOnLeg streams 8kHz PCMU audio frames in 20ms (160-byte) RTP packets into Leg A (toLegA=true) or Leg B (toLegA=false).
+func (s *RelaySession) PlayPCMUOnLeg(ctx context.Context, pcmu []byte, loop, toLegA bool) {
 	if len(pcmu) == 0 || s.closed.Load() {
 		return
 	}
@@ -319,7 +324,7 @@ func (s *RelaySession) PlayPCMU(ctx context.Context, pcmu []byte, loop bool) {
 			}
 			binary.BigEndian.PutUint16(pkt[2:4], seq)
 			binary.BigEndian.PutUint32(pkt[4:8], ts)
-			s.forward(true, pkt)
+			s.forward(toLegA, pkt)
 			seq++
 			ts += 160
 			offset += 160

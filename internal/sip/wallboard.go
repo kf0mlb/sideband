@@ -179,22 +179,42 @@ func (s *Server) tryNextCallback() {
 			continue
 		}
 		go func(ag string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			call := &ActiveCall{
-				ID:         fmt.Sprintf("cbcall-%d", time.Now().UnixNano()),
+			agentCall := &ActiveCall{
+				ID:         fmt.Sprintf("cb-agent-%d", time.Now().UnixNano()),
+				Direction:  "internal",
+				FromNumber: cb.QueueNumber,
+				ToNumber:   ag,
+				StartedAt:  time.Now().UTC(),
+				Relay:      media.NewRelaySession(s.pool),
+			}
+			if err := s.ringExtension(ctx, agentCall, cb.QueueNumber, ag, 0); err != nil {
+				log.Printf("callback: agent %s did not answer for %s: %v", ag, cb.CallerNumber, err)
+				agentCall.Relay.Close()
+				return
+			}
+			custCall := &ActiveCall{
+				ID:         fmt.Sprintf("cb-cust-%d", time.Now().UnixNano()),
 				Direction:  "outbound",
 				FromNumber: ag,
 				ToNumber:   cb.CallerNumber,
 				StartedAt:  time.Now().UTC(),
 				Relay:      media.NewRelaySession(s.pool),
 			}
-			if err := s.ringExtension(ctx, call, cb.CallerNumber, ag, 0); err != nil {
-				log.Printf("callback: agent %s did not answer for %s: %v", ag, cb.CallerNumber, err)
-				call.Relay.Close()
+			if err := s.connectLegB(ctx, custCall, ag, cb.CallerNumber, 0); err != nil {
+				log.Printf("callback: customer %s did not answer for agent %s: %v", cb.CallerNumber, ag, err)
+				s.endCall(agentCall, "missed")
+				custCall.Relay.Close()
 				return
 			}
-			_ = s.connectLegB(ctx, call, ag, cb.CallerNumber, 0)
+			// Bridge Leg B of agentCall <-> Leg B of custCall.
+			agentCall.Relay.SetLegBPacketHook(func(pkt []byte) {
+				custCall.Relay.SendToLegB(pkt)
+			})
+			custCall.Relay.SetLegBPacketHook(func(pkt []byte) {
+				agentCall.Relay.SendToLegB(pkt)
+			})
 		}(agent)
 		return
 	}

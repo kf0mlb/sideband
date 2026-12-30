@@ -40,3 +40,16 @@ func TestSortSRVRecords(t *testing.T) {
 		t.Fatalf("unexpected SRV sort order: %+v", records)
 	}
 }
+
+func TestIsEmergencyNumber(t *testing.T) {
+	for _, n := range []string{"911", "933", "112", "999", "+1911"} {
+		if !isEmergencyNumber(n) {
+			t.Fatalf("expected %q to be recognized as emergency", n)
+		}
+	}
+	for _, n := range []string{"1001", "18005551212"} {
+		if isEmergencyNumber(n) {
+			t.Fatalf("did not expect %q to be recognized as emergency", n)
+		}
+	}
+}

@@ -28,6 +28,7 @@ import (
 	"sideband/internal/config"
 	"sideband/internal/dialplan"
 	"sideband/internal/media"
+	"sideband/internal/notify"
 	"sideband/internal/security"
 	"sideband/internal/storage"
 	"sideband/internal/store"
@@ -64,6 +65,7 @@ type ActiveCall struct {
 	LegASDESTag     string // matched a=crypto tag from Leg A offer
 	LegAOffer       *media.SDPMediaOffer
 	PrivacyBlocked  bool
+	holdMOHCancel   context.CancelFunc
 	OnEndWebRTC     func()
 	CancelFunc      context.CancelFunc
 
@@ -533,6 +535,16 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 			s.sendChallenge(req, tx, 407, "Proxy Authentication Required")
 			return
 		}
+		// Hot-desking: attribute outbound calls, location, CID, and CDRs to the logged-in guest user.
+		s.mu.RLock()
+		guestExt := s.hotdesks[callerExt.Number]
+		s.mu.RUnlock()
+		if guestExt != "" {
+			if gExt, gErr := s.store.GetExtensionByNumber(guestExt); gErr == nil && gExt.Enabled {
+				fromNum = gExt.Number
+				callerExt = gExt
+			}
+		}
 	}
 
 	// Accept Leg A into B2BUA DialogServerSession
@@ -942,7 +954,14 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 
 	cidUser := call.FromDID
 	cidName := ""
+	var locIDForEmergency int64
+	if call.LocationID > 0 {
+		locIDForEmergency = call.LocationID
+	}
 	if ext, err := s.store.GetExtensionByNumber(fromNum); err == nil {
+		if ext.LocationID != nil && locIDForEmergency == 0 {
+			locIDForEmergency = *ext.LocationID
+		}
 		if cidUser == "" {
 			if ext.OutboundCID != "" {
 				cidUser = ext.OutboundCID
@@ -958,6 +977,18 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 			cidName = ext.CallerID
 		}
 	}
+	if isEmergencyNumber(dialNum) {
+		var locName string
+		if locIDForEmergency > 0 {
+			if loc, lErr := s.store.GetLocationByID(locIDForEmergency); lErr == nil {
+				locName = loc.Name
+				if loc.EmergencyCID != "" {
+					cidUser = loc.EmergencyCID
+				}
+			}
+		}
+		s.notifyEmergencyCall(fromNum, dialNum, locName, cidUser)
+	}
 	if cidUser == "" {
 		cidUser = trunk.DefaultCID
 	}
@@ -971,7 +1002,7 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	fromHdr := newFromHeader(cidName, cidUser, domain)
 	paiHdr := sip.NewHeader("P-Asserted-Identity", fmt.Sprintf("<sip:%s@%s>", cidUser, domain))
 	var inviteHeaders []sip.Header
-	if call.PrivacyBlocked {
+	if call.PrivacyBlocked && !isEmergencyNumber(dialNum) {
 		fromHdr = newFromHeader("Anonymous", "anonymous", "anonymous.invalid")
 		inviteHeaders = append(inviteHeaders, fromHdr, paiHdr, sip.NewHeader("Privacy", "id"))
 	} else {
@@ -987,6 +1018,29 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	err = sess.WaitAnswer(ctx, sipgo.AnswerOptions{
 		Username: trunk.Username,
 		Password: trunk.Password,
+		OnResponse: func(res *sip.Response) error {
+			if res.StatusCode == 183 && len(res.Body()) > 0 {
+				if ip, port, parseErr := media.ParseSDPAudio(res.Body()); parseErr == nil {
+					call.Relay.SetLegBRemote(&net.UDPAddr{IP: net.ParseIP(ip), Port: port})
+				}
+				if useSRTP {
+					if remoteKey, kErr := media.ParseSDESCryptoFromSDP(res.Body()); kErr == nil {
+						txCtx, _ := media.NewSRTPContext(sdesKey.RawKeySalt)
+						rxCtx, _ := media.NewSRTPContext(remoteKey)
+						if txCtx != nil && rxCtx != nil {
+							call.Relay.SetLegBSRTP(txCtx, rxCtx)
+						}
+					}
+				}
+				if call.LegAServer != nil && legALocalPort > 0 {
+					sdpA := s.buildLegASDP(call, legALocalPort)
+					res183 := sip.NewResponseFromRequest(call.LegAServer.InviteRequest, 183, "Session Progress", sdpA)
+					res183.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+					_ = call.LegAServer.WriteResponse(res183)
+				}
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		s.store.InsertEventLog("warn", "trunk", fmt.Sprintf("Trunk %s call failed (%s -> %s): %v", trunk.Name, cidUser, dialNum, err))
@@ -1217,6 +1271,7 @@ func (s *Server) handleReInvite(req *sip.Request, tx sip.ServerTransaction, call
 			if offer.IsT38 {
 				call.Relay.SetT38Mode(true)
 			}
+			s.updateHoldMOH(call, isLegA, &offer)
 			remoteAddr := &net.UDPAddr{IP: net.ParseIP(offer.IP), Port: offer.Port}
 			if isLegA {
 				call.Relay.SetLegARemote(remoteAddr)
@@ -1240,6 +1295,26 @@ func (s *Server) handleReInvite(req *sip.Request, tx sip.ServerTransaction, call
 	}
 	s.applySessionTimerHeaders(req, res)
 	_ = tx.Respond(res)
+}
+
+func (s *Server) updateHoldMOH(call *ActiveCall, isLegA bool, offer *media.SDPMediaOffer) {
+	if call == nil || call.Relay == nil || offer == nil || offer.IsT38 {
+		return
+	}
+	call.mu.Lock()
+	if call.holdMOHCancel != nil {
+		call.holdMOHCancel()
+		call.holdMOHCancel = nil
+	}
+	if offer.Direction == "sendonly" || offer.Direction == "inactive" {
+		mohCtx, mohCancel := context.WithCancel(context.Background())
+		call.holdMOHCancel = mohCancel
+		call.mu.Unlock()
+		moh := s.resolveGreetingOrTone(nil, "", "hold_moh", "", "", 392.0, 800)
+		go call.Relay.PlayPCMUOnLeg(mohCtx, moh, true, !isLegA)
+		return
+	}
+	call.mu.Unlock()
 }
 
 // handleUpdate processes an RFC 3311 in-dialog UPDATE request.
@@ -1267,6 +1342,7 @@ func (s *Server) handleUpdate(req *sip.Request, tx sip.ServerTransaction) {
 			if offer.IsT38 {
 				call.Relay.SetT38Mode(true)
 			}
+			s.updateHoldMOH(call, isLegA, &offer)
 			remoteAddr := &net.UDPAddr{IP: net.ParseIP(offer.IP), Port: offer.Port}
 			if isLegA {
 				call.Relay.SetLegARemote(remoteAddr)
@@ -1339,6 +1415,49 @@ func (s *Server) applySessionTimerHeaders(req *sip.Request, res *sip.Response) {
 	res.AppendHeader(sip.NewHeader("Supported", "timer"))
 	res.AppendHeader(sip.NewHeader("Require", "timer"))
 	res.AppendHeader(sip.NewHeader("Session-Expires", fmt.Sprintf("%d;refresher=uas", seSecs)))
+}
+
+func isEmergencyNumber(num string) bool {
+	n := strings.TrimSpace(num)
+	switch n {
+	case "911", "1911", "+1911", "933", "112", "999", "000":
+		return true
+	}
+	return false
+}
+
+func (s *Server) notifyEmergencyCall(fromNum, dialNum, locName, emergencyCID string) {
+	msg := fmt.Sprintf("EMERGENCY CALL ALERT: Extension %s dialed %s (Location: %s, Emergency CID: %s)", fromNum, dialNum, locName, emergencyCID)
+	log.Printf("sip: %s", msg)
+	s.store.InsertEventLog("warn", "emergency", msg)
+	smtpCfg := notify.SMTPConfig{
+		Host: s.cfg.SMTPHost,
+		Port: s.cfg.SMTPPort,
+		User: s.cfg.SMTPUser,
+		Pass: s.cfg.SMTPPass,
+		From: s.cfg.SMTPFrom,
+	}
+	if !smtpCfg.Enabled() {
+		return
+	}
+	go func() {
+		exts, err := s.store.ListExtensions()
+		if err != nil {
+			return
+		}
+		subj := fmt.Sprintf("[ALERT] Emergency %s dialed by Ext %s", dialNum, fromNum)
+		body := fmt.Sprintf("Emergency call placed at %s\nExtension: %s\nDialed: %s\nLocation: %s\nCaller ID: %s\n",
+			time.Now().UTC().Format(time.RFC1123), fromNum, dialNum, locName, emergencyCID)
+		for _, e := range exts {
+			if !e.Enabled || strings.TrimSpace(e.Email) == "" {
+				continue
+			}
+			switch e.Role {
+			case "system_owner", "system_admin", "location_admin", "receptionist":
+				_ = notify.SendVoicemailEmail(smtpCfg, e.Email, subj, body, "")
+			}
+		}
+	}()
 }
 
 func extractSIPUser(hdrVal string) string {
@@ -1467,41 +1586,210 @@ func (s *Server) sendReferNotify(referReq *sip.Request, subState, sipFrag string
 	_, _ = s.client.Do(ctx, notifyReq)
 }
 
-func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, code string, legALocalPort int) (bool, error) {
-	switch {
-	case code == "*97":
-		ext, err := s.store.GetExtensionByNumber(fromNum)
-		if err != nil || ext.VoicemailBoxID == nil {
-			return true, fmt.Errorf("no voicemail box assigned to %s", fromNum)
+func (s *Server) handleVoicemailRetrieval(ctx context.Context, call *ActiveCall, fromNum string, legALocalPort int) error {
+	ext, err := s.store.GetExtensionByNumber(fromNum)
+	if err != nil || ext.VoicemailBoxID == nil {
+		return fmt.Errorf("no voicemail box assigned to %s", fromNum)
+	}
+	if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+		return err
+	}
+	boxID := *ext.VoicemailBoxID
+	box, _ := s.store.GetVoicemailBox(boxID)
+
+	digitCh := make(chan string, 16)
+	var dtmfDedup media.DTMFDeduplicator
+	dtmfPT := byte(101)
+	if call.LegAOffer != nil && call.LegAOffer.DTMFPT > 0 {
+		dtmfPT = byte(call.LegAOffer.DTMFPT)
+	}
+	call.Relay.SetLegAPacketHook(func(pkt []byte) {
+		if d, ok := dtmfDedup.Accept(pkt, dtmfPT); ok {
+			select {
+			case digitCh <- d:
+			default:
+			}
 		}
-		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
-			return true, err
+	})
+	defer call.Relay.SetLegAPacketHook(nil)
+
+	if box != nil && strings.TrimSpace(box.PIN) != "" {
+		prompt := s.resolveGreetingOrTone(nil, "", "vm_pin", "Please enter your voicemail PIN followed by pound.", "", 440, 250)
+		if len(prompt) > 0 {
+			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
+			call.Relay.PlayPCMU(pCtx, prompt, false)
+			pCancel()
 		}
-		msgs, _ := s.store.ListVoicemailMessages(*ext.VoicemailBoxID)
-		if len(msgs) == 0 {
-			beep := media.GenerateBeepPCMU(330, 500)
-			call.Relay.PlayPCMU(ctx, beep, false)
-			return true, nil
+		authed := false
+		for attempt := 0; attempt < 3 && !authed; attempt++ {
+			var entered strings.Builder
+			pinDeadline := time.After(12 * time.Second)
+		pinLoop:
+			for entered.Len() < 8 {
+				select {
+				case d := <-digitCh:
+					if d == "#" {
+						break pinLoop
+					}
+					entered.WriteString(d)
+				case <-pinDeadline:
+					break pinLoop
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			if entered.String() == strings.TrimSpace(box.PIN) {
+				authed = true
+				break
+			}
+			errTone := media.GenerateBeepPCMU(220, 400)
+			eCtx, eCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			call.Relay.PlayPCMU(eCtx, errTone, false)
+			eCancel()
 		}
+		if !authed {
+			return fmt.Errorf("voicemail PIN authentication failed for %s", fromNum)
+		}
+	}
+
+	msgs, _ := s.store.ListVoicemailMessages(boxID)
+	if len(msgs) == 0 {
+		empty := s.resolveGreetingOrTone(nil, "", "vm_empty", "You have no voicemail messages.", "", 330, 500)
+		if len(empty) > 0 {
+			call.Relay.PlayPCMU(ctx, empty, false)
+		}
+		return nil
+	}
+
+	idx := 0
+	for idx >= 0 && idx < len(msgs) && ctx.Err() == nil {
 		var pcmu []byte
-		if msgs[0].S3Key != "" && s.s3 != nil && s.s3.Enabled() {
-			if body, _, _, gErr := s.s3.GetObject(ctx, msgs[0].S3Key); gErr == nil {
+		if msgs[idx].S3Key != "" && s.s3 != nil && s.s3.Enabled() {
+			if body, _, _, gErr := s.s3.GetObject(ctx, msgs[idx].S3Key); gErr == nil {
 				if wavBytes, rErr := io.ReadAll(body); rErr == nil {
 					pcmu, _ = media.WAVBytesToPCMU(wavBytes)
 				}
 				_ = body.Close()
 			}
-		} else if msgs[0].FilePath != "" {
-			pcmu, _ = media.LoadWAVAsPCMU(msgs[0].FilePath)
+		} else if msgs[idx].FilePath != "" {
+			pcmu, _ = media.LoadWAVAsPCMU(msgs[idx].FilePath)
 		}
-		if len(pcmu) > 0 {
-			call.Relay.PlayPCMU(ctx, pcmu, false)
+
+		playCtx, playCancel := context.WithCancel(ctx)
+		playDone := make(chan struct{})
+		go func() {
+			defer close(playDone)
+			if len(pcmu) > 0 {
+				call.Relay.PlayPCMU(playCtx, pcmu, false)
+			}
+		}()
+
+		menuDeadline := time.After(15 * time.Second)
+		action := "next"
+		select {
+		case d := <-digitCh:
+			playCancel()
+			<-playDone
+			switch d {
+			case "1", "*":
+				action = "replay"
+			case "4":
+				action = "prev"
+			case "6", "#":
+				action = "next"
+			case "7":
+				_ = s.store.DeleteVoicemailMessage(msgs[idx].ID, boxID)
+				msgs = append(msgs[:idx], msgs[idx+1:]...)
+				action = "stay"
+			default:
+				action = "next"
+			}
+		case <-playDone:
+			playCancel()
+			select {
+			case d := <-digitCh:
+				switch d {
+				case "1", "*":
+					action = "replay"
+				case "4":
+					action = "prev"
+				case "7":
+					_ = s.store.DeleteVoicemailMessage(msgs[idx].ID, boxID)
+					msgs = append(msgs[:idx], msgs[idx+1:]...)
+					action = "stay"
+				default:
+					action = "next"
+				}
+			case <-menuDeadline:
+				action = "next"
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case <-ctx.Done():
+			playCancel()
+			<-playDone
+			return ctx.Err()
 		}
-		_ = s.store.MarkVoicemailHeard(*ext.VoicemailBoxID)
-		if s.blf != nil {
-			s.blf.PublishMWI(fromNum, 0, len(msgs))
+
+		switch action {
+		case "prev":
+			if idx > 0 {
+				idx--
+			}
+		case "next":
+			idx++
+		case "replay", "stay":
 		}
-		return true, nil
+	}
+
+	_ = s.store.MarkVoicemailHeard(boxID)
+	if s.blf != nil {
+		s.blf.PublishMWI(fromNum, 0, len(msgs))
+	}
+	return nil
+}
+
+func (s *Server) pickupRingingCall(ctx context.Context, call *ActiveCall, fromNum, targetExt string, legALocalPort int) error {
+	s.mu.RLock()
+	var ringing *ActiveCall
+	for _, c := range s.activeCalls {
+		if c.ID == call.ID || c.AnsweredAt != nil || c.Relay == nil {
+			continue
+		}
+		if targetExt == "" || c.ToNumber == targetExt {
+			ringing = c
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if ringing == nil {
+		return fmt.Errorf("no ringing call found for pickup (target=%q)", targetExt)
+	}
+	if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+		return err
+	}
+	if ringing.LegAServer != nil && ringing.Relay != nil {
+		sdpRing := s.buildLegASDP(ringing, ringing.Relay.LegAPort())
+		_ = s.respondLegASDP(ringing, sdpRing)
+	}
+	now := time.Now().UTC()
+	ringing.AnsweredAt = &now
+	ringing.AnsweredBy = fromNum
+	ringing.appendRoute("Picked up by " + fromNum)
+
+	call.Relay.SetLegAPacketHook(func(pkt []byte) {
+		ringing.Relay.SendToLegA(pkt)
+	})
+	ringing.Relay.SetLegAPacketHook(func(pkt []byte) {
+		call.Relay.SendToLegA(pkt)
+	})
+	return nil
+}
+
+func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, code string, legALocalPort int) (bool, error) {
+	switch {
+	case code == "*97":
+		return true, s.handleVoicemailRetrieval(ctx, call, fromNum, legALocalPort)
 
 	case strings.HasPrefix(code, "*77") && len(code) == 7:
 		// Hot Desk Login: *77<4-digit user ext>
@@ -1529,6 +1817,37 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 		}
 		beep := media.GenerateBeepPCMU(440, 300)
 		call.Relay.PlayPCMU(ctx, beep, false)
+		return true, nil
+
+	case code == "*8" || (strings.HasPrefix(code, "*20") && len(code) == 7):
+		// Directed / Group Call Pickup (*8 any ringing, *20<ext> specific ringing extension)
+		targetExt := ""
+		if strings.HasPrefix(code, "*20") {
+			targetExt = code[3:]
+		}
+		return true, s.pickupRingingCall(ctx, call, fromNum, targetExt, legALocalPort)
+
+	case strings.HasPrefix(code, "*72") && len(code) > 3:
+		// Enable Call Forwarding (*72<target>)
+		target := code[3:]
+		if err := s.store.SetExtensionForwardNoAnswer(fromNum, target); err != nil {
+			return true, err
+		}
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+			return true, err
+		}
+		call.Relay.PlayPCMU(ctx, media.GenerateBeepPCMU(880, 300), false)
+		return true, nil
+
+	case code == "*73":
+		// Disable Call Forwarding (*73)
+		if err := s.store.SetExtensionForwardNoAnswer(fromNum, ""); err != nil {
+			return true, err
+		}
+		if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
+			return true, err
+		}
+		call.Relay.PlayPCMU(ctx, media.GenerateBeepPCMU(440, 300), false)
 		return true, nil
 
 	case strings.HasPrefix(code, "*90") && len(code) == 7:
@@ -1731,6 +2050,9 @@ func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
 
 	if call.CancelFunc != nil {
 		call.CancelFunc()
+	}
+	if call.holdMOHCancel != nil {
+		call.holdMOHCancel()
 	}
 	byeCtx, byeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer byeCancel()

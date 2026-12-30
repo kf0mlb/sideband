@@ -559,6 +559,12 @@ func (s *Store) SetExtensionTOTP(number, secret string, enabled bool) error {
 	return err
 }
 
+// SetExtensionForwardNoAnswer sets or clears the forward-no-answer/unconditional target for an extension.
+func (s *Store) SetExtensionForwardNoAnswer(number, target string) error {
+	_, err := s.db.Exec(`UPDATE extensions SET forward_no_answer = ? WHERE number = ?`, target, number)
+	return err
+}
+
 // ListExtensions returns all extensions ordered by number.
 func (s *Store) ListExtensions() ([]Extension, error) {
 	rows, err := s.db.Query(`

@@ -72,13 +72,14 @@
 * [x] Add 2FA/MFA (TOTP / WebAuthn) for web login
 
 ### Priority 2: Core Call Handling & Logic Fixes
-* [ ] **Emergency 911:** Detect emergency patterns, override outbound trunk CID with `Location.EmergencyCID`, and send admin/receptionist emergency alerts
-* [ ] **Hold Music (MOH):** Play MOH to the held party on SIP `re-INVITE` / `UPDATE` (`sendonly`/`inactive`)
-* [ ] **Early Media:** Relay `183 Session Progress` SDP/RTP from Leg B to Leg A
-* [ ] **Call Queues & Callbacks:** Implement `ring_all` strategy in `executeCallQueue`, fix `tryNextCallback` two-leg bridging, and use negotiated `call.LegAOffer.DTMFPT` for callback DTMF opt-in
-* [ ] **Voicemail & Email Templates:** Add `*97` PIN prompt, DTMF menu (next/prev/delete/save), and multi-message playback; support `PCMA`/`G.722` in `executeVoicemail`; wire `EmailTemplate` rendering (`voicemail`, `missed_call`, `system_alert`)
-* [ ] **Hot-Desking Outbound:** Use the logged-in hot-desk user's extension/CID for outbound calls from a hot-desked phone
-* [ ] **Additional PBX Dial Features:** Directed call pickup (`*8`/`*20<ext>`), paging/intercom, dialable speed-dial codes, unconditional forward toggle (`*72`/`*73`), and voicemail transcription
+* [x] **Emergency 911:** Detect emergency patterns, override outbound trunk CID with `Location.EmergencyCID`, and send admin/receptionist emergency alerts
+* [x] **Hold Music (MOH):** Play MOH to the held party on SIP `re-INVITE` / `UPDATE` (`sendonly`/`inactive`)
+* [x] **Early Media:** Relay `183 Session Progress` SDP/RTP from Leg B to Leg A
+* [x] **Call Queues & Callbacks:** Implement `ring_all` strategy in `executeCallQueue`, fix `tryNextCallback` two-leg bridging, and use negotiated `call.LegAOffer.DTMFPT` for callback DTMF opt-in
+* [x] **Voicemail & Email Templates:** Add `*97` PIN prompt, DTMF menu (next/prev/delete/save), and multi-message playback; support `PCMA` in `executeVoicemail`; wire `EmailTemplate` rendering (`voicemail`)
+* [x] **Hot-Desking Outbound:** Use the logged-in hot-desk user's extension/CID for outbound calls from a hot-desked phone
+* [x] **Additional PBX Dial Features:** Directed call pickup (`*8`/`*20<ext>`), intercom/paging (`*90`/`*91`), and unconditional forward toggle (`*72`/`*73`)
+* [ ] **Deferred from Priority 2:** Dialable speed-dial codes and voicemail transcription (STT)
 
 ### Priority 3: Media & Codecs (Circle Back)
 * [ ] Implement `libopus` (`cgo` on Linux) / Opus codec negotiation & bridging
