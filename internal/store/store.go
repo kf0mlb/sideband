@@ -328,6 +328,15 @@ CREATE TABLE IF NOT EXISTS call_recordings (
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS speed_dials (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	code TEXT NOT NULL,
+	owner_ext TEXT NOT NULL DEFAULT '',
+	destination TEXT NOT NULL,
+	label TEXT NOT NULL DEFAULT '',
+	UNIQUE(code, owner_ext)
+);
+
 CREATE TABLE IF NOT EXISTS outbound_routes (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
@@ -431,6 +440,7 @@ CREATE TABLE IF NOT EXISTS extension_dids (
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN web_password_hash TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE voicemail_messages ADD COLUMN transcript TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN assigned_dids TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN schedule_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN holidays_json TEXT NOT NULL DEFAULT ''`)

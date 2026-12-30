@@ -141,6 +141,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/templates/email/create", s.requirePerm(security.PermManageSettings, s.handleCreateEmailTemplate))
 	mux.HandleFunc("/phonebook/create", s.requireAuth(s.handleCreatePhoneBookEntry))
 	mux.HandleFunc("/phonebook/delete", s.requireAuth(s.handleDeletePhoneBookEntry))
+	mux.HandleFunc("/api/speeddials", s.requireAuth(s.handleAPISpeedDials))
+	mux.HandleFunc("/speeddials/create", s.requireAuth(s.handleCreateSpeedDial))
+	mux.HandleFunc("/speeddials/delete", s.requireAuth(s.handleDeleteSpeedDial))
 	mux.HandleFunc("/security/ip/create", s.requirePerm(security.PermManageSecurity, s.handleCreateIPRule))
 	mux.HandleFunc("/security/ip/delete", s.requirePerm(security.PermManageSecurity, s.handleDeleteIPRule))
 
@@ -863,6 +866,57 @@ func (s *Server) handleSyncPhone(w http.ResponseWriter, r *http.Request) {
 	s.store.InsertAuditLog(actor, "phone_check_sync", "extension:"+extNum, fmt.Sprintf("Sent check-sync (reboot=%v) to %d endpoint(s)", reboot, sent))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "notified": sent, "reboot": reboot})
+}
+
+func (s *Server) handleAPISpeedDials(w http.ResponseWriter, r *http.Request) {
+	ext, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	list, err := s.store.ListSpeedDials(ext.Number)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(list)
+}
+
+func (s *Server) handleCreateSpeedDial(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ext, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	owner := ext.Number
+	if r.FormValue("scope") == "system" && security.HasPermission(security.Role(ext.Role), security.PermManageRouting) {
+		owner = ""
+	}
+	if _, err := s.store.CreateSpeedDial(store.SpeedDial{
+		Code:        r.FormValue("code"),
+		OwnerExt:    owner,
+		Destination: r.FormValue("destination"),
+		Label:       r.FormValue("label"),
+	}); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteSpeedDial(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		if id > 0 {
+			_ = s.store.DeleteSpeedDial(id)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleCreateProvisionedPhone(w http.ResponseWriter, r *http.Request) {

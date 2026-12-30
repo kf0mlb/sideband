@@ -78,8 +78,7 @@
 * [x] **Call Queues & Callbacks:** Implement `ring_all` strategy in `executeCallQueue`, fix `tryNextCallback` two-leg bridging, and use negotiated `call.LegAOffer.DTMFPT` for callback DTMF opt-in
 * [x] **Voicemail & Email Templates:** Add `*97` PIN prompt, DTMF menu (next/prev/delete/save), and multi-message playback; support `PCMA` in `executeVoicemail`; wire `EmailTemplate` rendering (`voicemail`)
 * [x] **Hot-Desking Outbound:** Use the logged-in hot-desk user's extension/CID for outbound calls from a hot-desked phone
-* [x] **Additional PBX Dial Features:** Directed call pickup (`*8`/`*20<ext>`), intercom/paging (`*90`/`*91`), and unconditional forward toggle (`*72`/`*73`)
-* [ ] **Deferred from Priority 2:** Dialable speed-dial codes and voicemail transcription (STT)
+* [x] **Additional PBX Dial Features:** Directed call pickup (`*8`/`*20<ext>`), intercom/paging (`*90`/`*91`), unconditional forward toggle (`*72`/`*73`), dialable speed-dial codes (`/api/speeddials`, `*<code >`), and Whisper-compatible voicemail transcription (`[stt]`)
 
 ### Priority 3: Media & Codecs (Circle Back)
 * [x] Implement `libopus` (`cgo` on Linux) / Opus codec negotiation & bridging (`opus_linux.go` + `!cgo` stub)

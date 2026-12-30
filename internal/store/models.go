@@ -282,6 +282,7 @@ type VoicemailMessage struct {
 	FilePath    string    `json:"file_path"`
 	S3Key       string    `json:"s3_key"`
 	S3URL       string    `json:"s3_url"`
+	Transcript  string    `json:"transcript"`
 	DurationSec int       `json:"duration_sec"`
 	Heard       bool      `json:"heard"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -384,6 +385,7 @@ type CallRecording struct {
 	FilePath    string    `json:"file_path"`
 	S3Key       string    `json:"s3_key"`
 	S3URL       string    `json:"s3_url"`
+	Transcript  string    `json:"transcript"`
 	DurationSec int       `json:"duration_sec"`
 	CreatedAt   time.Time `json:"created_at"`
 }
@@ -460,4 +462,13 @@ type CDR struct {
 	DurationSec int        `json:"duration_sec"`
 	Disposition string     `json:"disposition"` // answered, missed, busy, failed
 	RecordingID int64      `json:"recording_id,omitempty"`
+}
+
+// SpeedDial maps a short dialable code (e.g. *301) to a destination number/extension.
+type SpeedDial struct {
+	ID          int64  `json:"id"`
+	Code        string `json:"code"`
+	OwnerExt    string `json:"owner_ext"` // blank = system-wide, else personal
+	Destination string `json:"destination"`
+	Label       string `json:"label"`
 }

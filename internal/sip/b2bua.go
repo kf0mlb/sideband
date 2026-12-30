@@ -2089,6 +2089,12 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 
 	case strings.HasPrefix(code, "*56") && len(code) > 3:
 		return true, s.whisperOrBarge(ctx, call, code[3:], false, legALocalPort)
+
+	case strings.HasPrefix(code, "*"):
+		if sd, err := s.store.ResolveSpeedDial(fromNum, code); err == nil && sd != nil {
+			call.appendRoute("Speed Dial " + sd.Code)
+			return true, s.connectLegB(ctx, call, fromNum, sd.Destination, legALocalPort)
+		}
 	}
 	return false, nil
 }

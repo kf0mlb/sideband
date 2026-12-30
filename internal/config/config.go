@@ -50,6 +50,10 @@ type Config struct {
 	SMTPUser string
 	SMTPPass string
 	SMTPFrom string
+
+	STTURL    string
+	STTAPIKey string
+	STTModel  string
 }
 
 // Default returns a Config with sensible defaults for local dev and production.
@@ -147,6 +151,11 @@ port = %d
 user = %q
 pass = %q
 from = %q
+
+[stt]
+url = %q
+api_key = %q
+model = %q
 `,
 		cfg.HTTPAddr, cfg.DBPath,
 		cfg.SIPUDPAddr, cfg.SIPTCPAddr, cfg.SIPTLSAddr, cfg.SIPRealm, cfg.DefaultCountryCode, codecs, cfg.AuthRateLimitPerMin,
@@ -155,6 +164,7 @@ from = %q
 		cfg.TLSCertFile, cfg.TLSKeyFile, cfg.ACMEDomain, cfg.ACMEEmail, cfg.ACMECacheDir,
 		cfg.RecordCalls, cfg.S3Endpoint, cfg.S3Bucket, cfg.S3Region, cfg.S3AccessKey, cfg.S3SecretKey,
 		cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPFrom,
+		cfg.STTURL, cfg.STTAPIKey, cfg.STTModel,
 	)
 
 	tmp := path + ".tmp"
@@ -267,6 +277,12 @@ func parseTOML(src string, cfg *Config) {
 			cfg.SMTPPass = v
 		case "smtp.from":
 			cfg.SMTPFrom = v
+		case "stt.url":
+			cfg.STTURL = v
+		case "stt.api_key":
+			cfg.STTAPIKey = v
+		case "stt.model":
+			cfg.STTModel = v
 		}
 	}
 }

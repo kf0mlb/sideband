@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -223,5 +224,69 @@ func (s *Store) UpdateMySettings(extNum, firstName, lastName, email, mobile, out
 		    forwarding_json = ?, schedule_json = ?
 		WHERE number = ?`,
 		firstName, lastName, callerID, callerID, email, mobile, outboundCID, presence, forwardingJSON, scheduleJSON, extNum)
+	return err
+}
+
+// CreateSpeedDial inserts or updates a dialable speed-dial code.
+func (s *Store) CreateSpeedDial(sd SpeedDial) (int64, error) {
+	code := strings.TrimSpace(sd.Code)
+	if code == "" || strings.TrimSpace(sd.Destination) == "" {
+		return 0, fmt.Errorf("speed dial code and destination are required")
+	}
+	if !strings.HasPrefix(code, "*") {
+		code = "*" + code
+	}
+	res, err := s.db.Exec(`
+		INSERT INTO speed_dials (code, owner_ext, destination, label)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(code, owner_ext) DO UPDATE SET destination = excluded.destination, label = excluded.label`,
+		code, strings.TrimSpace(sd.OwnerExt), strings.TrimSpace(sd.Destination), strings.TrimSpace(sd.Label))
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListSpeedDials returns system-wide and optional personal speed dials.
+func (s *Store) ListSpeedDials(ownerExt string) ([]SpeedDial, error) {
+	rows, err := s.db.Query(`
+		SELECT id, code, owner_ext, destination, label
+		FROM speed_dials
+		WHERE owner_ext = '' OR owner_ext = ?
+		ORDER BY owner_ext DESC, code ASC`, strings.TrimSpace(ownerExt))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SpeedDial
+	for rows.Next() {
+		var sd SpeedDial
+		if err := rows.Scan(&sd.ID, &sd.Code, &sd.OwnerExt, &sd.Destination, &sd.Label); err != nil {
+			return nil, err
+		}
+		out = append(out, sd)
+	}
+	return out, rows.Err()
+}
+
+// ResolveSpeedDial looks up a dialable speed-dial code, preferring personal entries over system-wide.
+func (s *Store) ResolveSpeedDial(ownerExt, code string) (*SpeedDial, error) {
+	var sd SpeedDial
+	err := s.db.QueryRow(`
+		SELECT id, code, owner_ext, destination, label
+		FROM speed_dials
+		WHERE code = ? AND (owner_ext = ? OR owner_ext = '')
+		ORDER BY CASE WHEN owner_ext = ? THEN 0 ELSE 1 END
+		LIMIT 1`, strings.TrimSpace(code), strings.TrimSpace(ownerExt), strings.TrimSpace(ownerExt)).
+		Scan(&sd.ID, &sd.Code, &sd.OwnerExt, &sd.Destination, &sd.Label)
+	if err != nil {
+		return nil, err
+	}
+	return &sd, nil
+}
+
+// DeleteSpeedDial removes a speed dial by ID.
+func (s *Store) DeleteSpeedDial(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM speed_dials WHERE id = ?`, id)
 	return err
 }

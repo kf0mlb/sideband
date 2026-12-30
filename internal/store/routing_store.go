@@ -300,12 +300,18 @@ func (s *Store) CreateCallQueue(q CallQueue) (int64, error) {
 
 // InsertVoicemailMessage records a saved voicemail message.
 func (s *Store) InsertVoicemailMessage(m VoicemailMessage) (int64, error) {
-	res, err := s.db.Exec(`INSERT INTO voicemail_messages (box_id, from_number, file_path, s3_key, s3_url, duration_sec, heard) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		m.BoxID, m.FromNumber, m.FilePath, m.S3Key, m.S3URL, m.DurationSec, 0)
+	res, err := s.db.Exec(`INSERT INTO voicemail_messages (box_id, from_number, file_path, s3_key, s3_url, transcript, duration_sec, heard) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.BoxID, m.FromNumber, m.FilePath, m.S3Key, m.S3URL, m.Transcript, m.DurationSec, 0)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// SetVoicemailTranscript updates the STT transcript for a voicemail message.
+func (s *Store) SetVoicemailTranscript(id int64, transcript string) error {
+	_, err := s.db.Exec(`UPDATE voicemail_messages SET transcript = ? WHERE id = ?`, transcript, id)
+	return err
 }
 
 // GetVoicemailBox fetches a standalone or personal voicemail box by ID.
@@ -327,7 +333,7 @@ func (s *Store) MarkVoicemailHeard(boxID int64) error {
 
 // ListVoicemailMessages returns messages for a standalone voicemail box.
 func (s *Store) ListVoicemailMessages(boxID int64) ([]VoicemailMessage, error) {
-	rows, err := s.db.Query(`SELECT id, box_id, from_number, file_path, s3_key, s3_url, duration_sec, heard, created_at FROM voicemail_messages WHERE box_id = ? ORDER BY created_at DESC`, boxID)
+	rows, err := s.db.Query(`SELECT id, box_id, from_number, file_path, s3_key, s3_url, transcript, duration_sec, heard, created_at FROM voicemail_messages WHERE box_id = ? ORDER BY created_at DESC`, boxID)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +342,7 @@ func (s *Store) ListVoicemailMessages(boxID int64) ([]VoicemailMessage, error) {
 	for rows.Next() {
 		var m VoicemailMessage
 		var heardInt int
-		if err := rows.Scan(&m.ID, &m.BoxID, &m.FromNumber, &m.FilePath, &m.S3Key, &m.S3URL, &m.DurationSec, &heardInt, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.BoxID, &m.FromNumber, &m.FilePath, &m.S3Key, &m.S3URL, &m.Transcript, &m.DurationSec, &heardInt, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		m.Heard = heardInt == 1

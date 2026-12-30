@@ -493,12 +493,28 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 					s.store.InsertEventLog("error", "s3", fmt.Sprintf("Voicemail upload failed (box=%d): %v", boxID, upErr))
 				}
 			}
+			transcript := ""
+			sttCfg := notify.STTConfig{
+				URL:    s.cfg.STTURL,
+				APIKey: s.cfg.STTAPIKey,
+				Model:  s.cfg.STTModel,
+			}
+			if sttCfg.Enabled() {
+				tCtx, tCancel := context.WithTimeout(context.Background(), 20*time.Second)
+				if tr, tErr := notify.TranscribeWAV(tCtx, sttCfg, filePath); tErr == nil {
+					transcript = tr
+				} else {
+					log.Printf("voicemail: stt failed (box=%d): %v", boxID, tErr)
+				}
+				tCancel()
+			}
 			msgID, _ := s.store.InsertVoicemailMessage(store.VoicemailMessage{
 				BoxID:       boxID,
 				FromNumber:  fromNum,
 				FilePath:    storedPath,
 				S3Key:       s3Key,
 				S3URL:       s3URL,
+				Transcript:  transcript,
 				DurationSec: dur,
 			})
 			log.Printf("voicemail: saved %ds message for box %d from %s", dur, boxID, fromNum)
@@ -517,6 +533,9 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 					}
 					subj := fmt.Sprintf("New Voicemail from %s", fromNum)
 					body := fmt.Sprintf("You received a %ds voicemail in %s from %s.", dur, box.Name, fromNum)
+					if transcript != "" {
+						body += "\n\nTranscript:\n" + transcript
+					}
 					if tpls, tErr := s.store.ListEmailTemplates(); tErr == nil {
 						for _, t := range tpls {
 							if strings.EqualFold(t.EventType, "voicemail") {
@@ -524,6 +543,7 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 									"{{from}}", fromNum,
 									"{{box}}", box.Name,
 									"{{duration}}", strconv.Itoa(dur),
+									"{{transcript}}", transcript,
 									"{{date}}", time.Now().Format(time.RFC1123),
 								)
 								if strings.TrimSpace(t.Subject) != "" {
