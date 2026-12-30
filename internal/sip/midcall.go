@@ -357,20 +357,10 @@ func (s *Server) whisperOrBarge(ctx context.Context, supervisor *ActiveCall, tar
 	return nil
 }
 
-func (s *Server) handleAttendedTransfer(callA *ActiveCall, referTo string) {
-	// Extract Replaces=<call-id>;to-tag=...;from-tag=... from Refer-To URI query (RFC 3891 §3).
-	idx := strings.Index(referTo, "Replaces=")
-	if idx < 0 {
-		return
-	}
-	raw := referTo[idx+len("Replaces="):]
-	if end := strings.IndexAny(raw, "&>"); end >= 0 {
-		raw = raw[:end]
-	}
+func parseReplacesValue(raw string) (callID, toTag, fromTag string) {
 	decoded, _ := url.QueryUnescape(raw)
 	parts := strings.Split(decoded, ";")
-	replacesCallID := strings.TrimSpace(parts[0])
-	var toTag, fromTag string
+	callID = strings.TrimSpace(parts[0])
 	for _, p := range parts[1:] {
 		kv := strings.SplitN(strings.TrimSpace(p), "=", 2)
 		if len(kv) != 2 {
@@ -383,35 +373,53 @@ func (s *Server) handleAttendedTransfer(callA *ActiveCall, referTo string) {
 			fromTag = kv[1]
 		}
 	}
+	return callID, toTag, fromTag
+}
 
+func (s *Server) findReplacedCall(excludeCallID, replacesCallID, toTag, fromTag string) *ActiveCall {
+	if replacesCallID == "" {
+		return nil
+	}
 	s.mu.RLock()
-	var callB *ActiveCall
+	defer s.mu.RUnlock()
+	matchDialog := func(dlgID string) bool {
+		if dlgID == "" || !strings.Contains(dlgID, replacesCallID) {
+			return false
+		}
+		if toTag != "" && !strings.Contains(dlgID, toTag) {
+			return false
+		}
+		if fromTag != "" && !strings.Contains(dlgID, fromTag) {
+			return false
+		}
+		return true
+	}
 	for _, c := range s.activeCalls {
-		if c.ID == callA.ID {
+		if excludeCallID != "" && c.ID == excludeCallID {
 			continue
 		}
 		if c.ID == replacesCallID {
-			callB = c
-			break
-		}
-		matchDialog := func(dlgID string) bool {
-			if dlgID == "" || !strings.Contains(dlgID, replacesCallID) {
-				return false
-			}
-			if toTag != "" && !strings.Contains(dlgID, toTag) {
-				return false
-			}
-			if fromTag != "" && !strings.Contains(dlgID, fromTag) {
-				return false
-			}
-			return true
+			return c
 		}
 		if (c.LegAServer != nil && matchDialog(c.LegAServer.ID)) || (c.LegBClient != nil && matchDialog(c.LegBClient.ID)) {
-			callB = c
-			break
+			return c
 		}
 	}
-	s.mu.RUnlock()
+	return nil
+}
+
+func (s *Server) handleAttendedTransfer(callA *ActiveCall, referTo string) {
+	// Extract Replaces=<call-id>;to-tag=...;from-tag=... from Refer-To URI query (RFC 3891 §3).
+	idx := strings.Index(referTo, "Replaces=")
+	if idx < 0 {
+		return
+	}
+	raw := referTo[idx+len("Replaces="):]
+	if end := strings.IndexAny(raw, "&>"); end >= 0 {
+		raw = raw[:end]
+	}
+	replacesCallID, toTag, fromTag := parseReplacesValue(raw)
+	callB := s.findReplacedCall(callA.ID, replacesCallID, toTag, fromTag)
 
 	if callB == nil {
 		log.Printf("sip: attended transfer could not find replaced call %q", replacesCallID)

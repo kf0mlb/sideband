@@ -105,8 +105,14 @@ type RelaySession struct {
 	legBPacketHook   func([]byte)
 	loggedLegARx     atomic.Bool
 	loggedLegBRx     atomic.Bool
-	loggedSRTPErr  atomic.Bool
-	closed         atomic.Bool
+	loggedSRTPErr    atomic.Bool
+	isT38            atomic.Bool
+	closed           atomic.Bool
+}
+
+// SetT38Mode enables or disables T.38 UDPTL pass-through (allows packets <12 bytes and skips SRTP).
+func (s *RelaySession) SetT38Mode(v bool) {
+	s.isT38.Store(v)
 }
 
 // NewRelaySession creates a new anchored RTP relay session.
@@ -278,7 +284,11 @@ func (s *RelaySession) readUDPLoop(conn *net.UDPConn, isLegA bool) {
 			}
 			return
 		}
-		if n < 12 {
+		minLen := 12
+		if s.isT38.Load() {
+			minLen = 2
+		}
+		if n < minLen {
 			continue
 		}
 		// Symmetric RTP: learn actual NATed source address from incoming media.
@@ -308,7 +318,7 @@ func (s *RelaySession) readUDPLoop(conn *net.UDPConn, isLegA bool) {
 		if !isLegA && s.loggedLegBRx.CompareAndSwap(false, true) {
 			fmt.Printf("media: first LegB UDP packet (%d bytes) from %s (srtp=%v)\n", n, src.String(), rxSRTP != nil)
 		}
-		if rxSRTP != nil {
+		if rxSRTP != nil && !s.isT38.Load() {
 			plain, decErr := rxSRTP.DecryptRTP(nil, pkt, nil)
 			if decErr != nil {
 				if s.loggedSRTPErr.CompareAndSwap(false, true) {
@@ -357,7 +367,7 @@ func (s *RelaySession) forward(toLegA bool, pkt []byte) {
 	}
 	if conn != nil && remote != nil {
 		out := pkt
-		if txSRTP != nil {
+		if txSRTP != nil && !s.isT38.Load() {
 			if cipher, encErr := txSRTP.EncryptRTP(nil, pkt, nil); encErr == nil {
 				out = cipher
 			}
@@ -400,7 +410,7 @@ func (s *RelaySession) readRTCPLoop(conn *net.UDPConn, isLegA bool) {
 		}
 		s.mu.RUnlock()
 
-		if rxSRTP != nil {
+		if rxSRTP != nil && !s.isT38.Load() {
 			if plain, decErr := rxSRTP.DecryptRTCP(nil, pkt, nil); decErr == nil {
 				pkt = plain
 			} else {
@@ -442,15 +452,17 @@ func (s *RelaySession) Close() {
 	s.mu.Unlock()
 }
 
-// SDPMediaOffer represents parsed audio media details from an SDP offer (RFC 4566 / RFC 3264).
+// SDPMediaOffer represents parsed audio or T.38 image media details from an SDP offer (RFC 4566 / 3264 / 3362).
 type SDPMediaOffer struct {
-	IP        string
-	Port      int
-	Proto     string
-	Payloads  []string
-	RTPMap    map[string]string
-	Direction string // "sendrecv", "sendonly", "recvonly", "inactive"
-	DTMFPT    int    // negotiated telephone-event PT (0 if not offered)
+	IP            string
+	Port          int
+	Proto         string
+	Payloads      []string
+	RTPMap        map[string]string
+	Direction     string // "sendrecv", "sendonly", "recvonly", "inactive"
+	DTMFPT        int    // negotiated telephone-event PT (0 if not offered)
+	IsT38         bool
+	T38Attributes []string
 }
 
 // ParseSDPAudio extracts the connection IP and audio port from an SDP payload.
@@ -480,9 +492,12 @@ func ParseSDPAudioOffer(sdp []byte) (SDPMediaOffer, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "m=") {
-			if strings.HasPrefix(line, "m=audio ") && !seenMedia {
+			isAudio := strings.HasPrefix(line, "m=audio ")
+			isT38 := strings.HasPrefix(line, "m=image ") && strings.Contains(strings.ToLower(line), "udptl") && strings.Contains(strings.ToLower(line), "t38")
+			if (isAudio || isT38) && !seenMedia {
 				inAudio = true
 				seenMedia = true
+				offer.IsT38 = isT38
 				fields := strings.Fields(line)
 				if len(fields) >= 2 {
 					if p, convErr := strconv.Atoi(fields[1]); convErr == nil {
@@ -531,6 +546,8 @@ func ParseSDPAudioOffer(sdp []byte) (SDPMediaOffer, error) {
 			}
 		case line == "a=sendonly" || line == "a=recvonly" || line == "a=inactive" || line == "a=sendrecv":
 			offer.Direction = strings.TrimPrefix(line, "a=")
+		case offer.IsT38 && strings.HasPrefix(strings.ToLower(line), "a=t38"):
+			offer.T38Attributes = append(offer.T38Attributes, line)
 		}
 	}
 
@@ -554,9 +571,12 @@ func BuildSDPAudioWithCodecs(advertiseIP string, rtpPort int, sessionID int64, c
 	return BuildSDPAudioAnswer(advertiseIP, rtpPort, sessionID, codecs, nil)
 }
 
-// BuildSDPAudioAnswer generates an RFC 3264 §6.1 SDP answer matching the offer's
-// codecs, telephone-event payload type, and direction attribute when an offer is provided.
+// BuildSDPAudioAnswer generates an RFC 3264 §6.1 SDP answer (or RFC 3362 T.38 UDPTL answer)
+// matching the offer's codecs, telephone-event payload type, and direction attribute.
 func BuildSDPAudioAnswer(advertiseIP string, rtpPort int, sessionID int64, codecs []string, offer *SDPMediaOffer) []byte {
+	if offer != nil && offer.IsT38 {
+		return BuildSDPT38Answer(advertiseIP, rtpPort, sessionID, offer)
+	}
 	if len(codecs) == 0 {
 		codecs = []string{"PCMU", "PCMA"}
 	}
@@ -655,6 +675,35 @@ func BuildSDPAudioAnswer(advertiseIP string, rtpPort int, sessionID int64, codec
 			"a=ptime:20\r\n"+
 			"a=%s\r\n",
 		sessionID, sessionID, advertiseIP, advertiseIP, rtpPort, strings.Join(pts, " "), rtpmaps.String(), dir,
+	)
+	return []byte(sdp)
+}
+
+// BuildSDPT38Answer generates an RFC 3362 / ITU-T T.38 UDPTL SDP answer.
+func BuildSDPT38Answer(advertiseIP string, udptlPort int, sessionID int64, offer *SDPMediaOffer) []byte {
+	var attrs strings.Builder
+	if offer != nil && len(offer.T38Attributes) > 0 {
+		for _, a := range offer.T38Attributes {
+			attrs.WriteString(a)
+			attrs.WriteString("\r\n")
+		}
+	} else {
+		attrs.WriteString("a=T38FaxVersion:0\r\n")
+		attrs.WriteString("a=T38MaxBitRate:14400\r\n")
+		attrs.WriteString("a=T38FaxRateManagement:transferredTCF\r\n")
+		attrs.WriteString("a=T38FaxMaxBuffer:262\r\n")
+		attrs.WriteString("a=T38FaxMaxDatagram:176\r\n")
+		attrs.WriteString("a=T38FaxUdpEC:t38UDPRedundancy\r\n")
+	}
+	sdp := fmt.Sprintf(
+		"v=0\r\n"+
+			"o=sideband %d %d IN IP4 %s\r\n"+
+			"s=Sideband PBX\r\n"+
+			"c=IN IP4 %s\r\n"+
+			"t=0 0\r\n"+
+			"m=image %d udptl t38\r\n"+
+			"%s",
+		sessionID, sessionID, advertiseIP, advertiseIP, udptlPort, attrs.String(),
 	)
 	return []byte(sdp)
 }

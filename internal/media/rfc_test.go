@@ -104,3 +104,28 @@ func TestPCMAALawAndMKIRejection(t *testing.T) {
 		t.Fatalf("expected MKI-requiring crypto line to be rejected when no non-MKI fallback exists")
 	}
 }
+
+func TestT38SDPOfferAnswer(t *testing.T) {
+	t38Offer := []byte(
+		"v=0\r\n" +
+			"o=fax 1 2 IN IP4 192.0.2.50\r\n" +
+			"s=Fax\r\n" +
+			"c=IN IP4 192.0.2.50\r\n" +
+			"t=0 0\r\n" +
+			"m=image 49170 udptl t38\r\n" +
+			"a=T38FaxVersion:0\r\n" +
+			"a=T38MaxBitRate:14400\r\n" +
+			"a=T38FaxUdpEC:t38UDPRedundancy\r\n",
+	)
+	offer, err := ParseSDPAudioOffer(t38Offer)
+	if err != nil {
+		t.Fatalf("ParseSDPAudioOffer(T.38) failed: %v", err)
+	}
+	if !offer.IsT38 || offer.Port != 49170 || len(offer.T38Attributes) != 3 {
+		t.Fatalf("unexpected T.38 offer parse: %+v", offer)
+	}
+	ans := string(BuildSDPAudioAnswer("203.0.113.5", 10002, 99, nil, &offer))
+	if !strings.Contains(ans, "m=image 10002 udptl t38\r\n") || !strings.Contains(ans, "a=T38FaxUdpEC:t38UDPRedundancy\r\n") {
+		t.Fatalf("unexpected T.38 SDP answer:\n%s", ans)
+	}
+}

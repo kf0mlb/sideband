@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +63,7 @@ type ActiveCall struct {
 	LegASDESInline  string // non-empty if Leg A offered SDES-SRTP
 	LegASDESTag     string // matched a=crypto tag from Leg A offer
 	LegAOffer       *media.SDPMediaOffer
+	PrivacyBlocked  bool
 	OnEndWebRTC     func()
 	CancelFunc      context.CancelFunc
 
@@ -459,13 +461,28 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		toNum = to.Address.User
 	}
 
-	// RFC 3325: Extract P-Asserted-Identity on inbound calls if From is anonymous or empty.
+	// RFC 3325 / 3323: Extract P-Asserted-Identity & Privacy on inbound calls.
+	privacyBlocked := false
+	if privHdr := req.GetHeader("Privacy"); privHdr != nil {
+		pVal := strings.ToLower(privHdr.Value())
+		if strings.Contains(pVal, "id") || strings.Contains(pVal, "user") {
+			privacyBlocked = true
+		}
+	}
 	if strings.EqualFold(fromNum, "anonymous") || fromNum == "" {
 		if pai := req.GetHeader("P-Asserted-Identity"); pai != nil {
 			if u := extractSIPUser(pai.Value()); u != "" {
 				fromNum = u
 			}
 		}
+	}
+
+	// RFC 4028 §6: Reject Session-Expires below Min-SE (90s) with 422 Session Interval Too Small.
+	if minSE, tooSmall := checkSessionTimerTooSmall(req); tooSmall {
+		res422 := sip.NewResponseFromRequest(req, 422, "Session Interval Too Small", nil)
+		res422.AppendHeader(sip.NewHeader("Min-SE", strconv.Itoa(minSE)))
+		_ = tx.Respond(res422)
+		return
 	}
 
 	// Check if caller is an internal extension or an external trunk.
@@ -575,10 +592,39 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		LegASDESInline: legASDESInline,
 		LegASDESTag:    legASDESTag,
 		LegAOffer:      &offerA,
+		PrivacyBlocked: privacyBlocked,
 		CancelFunc:     cancel,
 	}
 
 	s.trackCall(call, legA.ID)
+
+	// RFC 3891 §3: Standalone INVITE with Replaces header replaces an existing dialog.
+	if repHdr := req.GetHeader("Replaces"); repHdr != nil {
+		repCallID, repToTag, repFromTag := parseReplacesValue(repHdr.Value())
+		replaced := s.findReplacedCall(call.ID, repCallID, repToTag, repFromTag)
+		if replaced == nil || replaced.Relay == nil {
+			s.endCall(call, "failed")
+			_ = legA.Respond(481, "Call/Transaction Does Not Exist", nil)
+			return
+		}
+		sdpA := s.buildLegASDP(call, legALocalPort)
+		if err := s.respondLegASDP(call, sdpA); err != nil {
+			s.endCall(call, "failed")
+			return
+		}
+		call.Relay.SetLegAPacketHook(func(pkt []byte) {
+			replaced.Relay.SendToLegB(pkt)
+		})
+		replaced.Relay.SetLegBPacketHook(func(pkt []byte) {
+			call.Relay.SendToLegA(pkt)
+		})
+		if replaced.LegAServer != nil {
+			go func() {
+				_ = replaced.LegAServer.Bye(context.Background())
+			}()
+		}
+		return
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -924,9 +970,16 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 
 	fromHdr := newFromHeader(cidName, cidUser, domain)
 	paiHdr := sip.NewHeader("P-Asserted-Identity", fmt.Sprintf("<sip:%s@%s>", cidUser, domain))
+	var inviteHeaders []sip.Header
+	if call.PrivacyBlocked {
+		fromHdr = newFromHeader("Anonymous", "anonymous", "anonymous.invalid")
+		inviteHeaders = append(inviteHeaders, fromHdr, paiHdr, sip.NewHeader("Privacy", "id"))
+	} else {
+		inviteHeaders = append(inviteHeaders, fromHdr, paiHdr)
+	}
 	log.Printf("sip: outbound trunk invite call=%s from=%s cid=%s to=%s host=%s:%d transport=%s",
 		call.ID, fromNum, cidUser, dialNum, trunk.Host, trunk.Port, trunk.Transport)
-	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, fromHdr, paiHdr)
+	sess, err := s.dialogUA.Invite(ctx, recipient, sdp, inviteHeaders...)
 	if err != nil {
 		s.store.InsertEventLog("error", "trunk", fmt.Sprintf("Trunk %s invite failed (%s -> %s): %v", trunk.Name, cidUser, dialNum, err))
 		return err
@@ -1144,8 +1197,14 @@ func (s *Server) handleCancel(req *sip.Request, tx sip.ServerTransaction) {
 	}
 }
 
-// handleReInvite processes an RFC 3261 §14 in-dialog re-INVITE (hold/resume, codec/port update).
+// handleReInvite processes an RFC 3261 §14 in-dialog re-INVITE (hold/resume, codec/port update, T.38).
 func (s *Server) handleReInvite(req *sip.Request, tx sip.ServerTransaction, call *ActiveCall, dlgID string) {
+	if minSE, tooSmall := checkSessionTimerTooSmall(req); tooSmall {
+		res422 := sip.NewResponseFromRequest(req, 422, "Session Interval Too Small", nil)
+		res422.AppendHeader(sip.NewHeader("Min-SE", strconv.Itoa(minSE)))
+		_ = tx.Respond(res422)
+		return
+	}
 	isLegA := call.LegAServer != nil && call.LegAServer.ID == dlgID
 	var ansSDP []byte
 	if len(req.Body()) > 0 {
@@ -1155,6 +1214,9 @@ func (s *Server) handleReInvite(req *sip.Request, tx sip.ServerTransaction, call
 			return
 		}
 		if call.Relay != nil {
+			if offer.IsT38 {
+				call.Relay.SetT38Mode(true)
+			}
 			remoteAddr := &net.UDPAddr{IP: net.ParseIP(offer.IP), Port: offer.Port}
 			if isLegA {
 				call.Relay.SetLegARemote(remoteAddr)
@@ -1182,6 +1244,12 @@ func (s *Server) handleReInvite(req *sip.Request, tx sip.ServerTransaction, call
 
 // handleUpdate processes an RFC 3311 in-dialog UPDATE request.
 func (s *Server) handleUpdate(req *sip.Request, tx sip.ServerTransaction) {
+	if minSE, tooSmall := checkSessionTimerTooSmall(req); tooSmall {
+		res422 := sip.NewResponseFromRequest(req, 422, "Session Interval Too Small", nil)
+		res422.AppendHeader(sip.NewHeader("Min-SE", strconv.Itoa(minSE)))
+		_ = tx.Respond(res422)
+		return
+	}
 	call, dlgID := s.lookupCallByRequest(req)
 	if call == nil {
 		_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
@@ -1196,6 +1264,9 @@ func (s *Server) handleUpdate(req *sip.Request, tx sip.ServerTransaction) {
 			return
 		}
 		if call.Relay != nil {
+			if offer.IsT38 {
+				call.Relay.SetT38Mode(true)
+			}
 			remoteAddr := &net.UDPAddr{IP: net.ParseIP(offer.IP), Port: offer.Port}
 			if isLegA {
 				call.Relay.SetLegARemote(remoteAddr)
@@ -1223,6 +1294,28 @@ func (s *Server) handlePrack(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	_ = tx.Respond(sip.NewResponseFromRequest(req, 200, "OK", nil))
+}
+
+// checkSessionTimerTooSmall enforces RFC 4028 §6 minimum session interval (90s / Min-SE).
+func checkSessionTimerTooSmall(req *sip.Request) (int, bool) {
+	seHdr := req.GetHeader("Session-Expires")
+	if seHdr == nil {
+		return 0, false
+	}
+	minSE := 90
+	if mHdr := req.GetHeader("Min-SE"); mHdr != nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(mHdr.Value())); err == nil && n > minSE {
+			minSE = n
+		}
+	}
+	val := strings.TrimSpace(seHdr.Value())
+	if semi := strings.IndexByte(val, ';'); semi >= 0 {
+		val = strings.TrimSpace(val[:semi])
+	}
+	if seSecs, err := strconv.Atoi(val); err == nil && seSecs > 0 && seSecs < minSE {
+		return minSE, true
+	}
+	return minSE, false
 }
 
 // applySessionTimerHeaders negotiates RFC 4028 Session-Expires on 200 OK responses.
@@ -1953,6 +2046,7 @@ func resolveSIPTarget(host string, port int, transport string) (string, int) {
 		_, addrs, err = net.LookupSRV("sip", "tcp", host)
 	}
 	if err == nil && len(addrs) > 0 {
+		sortSRVRecords(addrs)
 		target := strings.TrimSuffix(addrs[0].Target, ".")
 		if target != "" {
 			if port == 0 || port == 5060 || port == 5061 {
@@ -1962,6 +2056,16 @@ func resolveSIPTarget(host string, port int, transport string) (string, int) {
 		}
 	}
 	return host, port
+}
+
+// sortSRVRecords orders DNS SRV records by lowest Priority, then highest Weight (RFC 2782 / RFC 3263).
+func sortSRVRecords(addrs []*net.SRV) {
+	sort.Slice(addrs, func(i, j int) bool {
+		if addrs[i].Priority != addrs[j].Priority {
+			return addrs[i].Priority < addrs[j].Priority
+		}
+		return addrs[i].Weight > addrs[j].Weight
+	})
 }
 
 // resolveSourceAddr honors RFC 3581 Via received/rport parameters when present.
