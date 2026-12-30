@@ -87,7 +87,7 @@
 * [x] Add stereo dual-channel (Leg A/B) call recording (`SaveStereoWAV`) and compressed G.711 WAV (`SaveCompressedG711WAV`)
 
 ### Priority 4: Provisioning, Integrations & Operations (Later)
-* [ ] Add vendor phone templates (Poly, Grandstream, Cisco, Snom, Fanvil), PnP/RPS, and SIP `NOTIFY check-sync` remote reboot/re-provision
-* [ ] Add CRM integrations, outbound call-event webhooks, and API-key authenticated REST API
-* [ ] Add mobile softphone push notifications (APNs / FCM)
-* [ ] Add multi-node clustering / HA failover / shared state store
+* [x] Add vendor phone templates (Poly, Grandstream, Cisco MPP, Snom, Fanvil), SIP PnP (`Event: ua-profile`) + `/prov/rps`, and SIP `NOTIFY check-sync` remote reboot/re-provision (`/phones/sync`)
+* [ ] Add CRM integrations, outbound call-event webhooks, and API-key authenticated REST API *(On hold)*
+* [ ] Add mobile softphone push notifications (APNs / FCM) *(On hold)*
+* [ ] Add multi-node clustering / HA failover / shared state store *(On hold)*

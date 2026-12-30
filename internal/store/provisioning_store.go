@@ -31,16 +31,99 @@ linekey.{{.Key}}.value = {{.Value}}
 linekey.{{.Key}}.label = {{.Label}}
 {{end}}`
 
+const defaultPolyTemplate = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Sideband PBX Auto-Provisioning for {{.Vendor}} {{.Model}} ({{.MAC}}) -->
+<polycomConfig>
+  <reg reg.1.displayName="{{.CallerID}}"
+       reg.1.address="{{.Extension}}"
+       reg.1.label="{{.CallerID}} ({{.Extension}})"
+       reg.1.auth.userId="{{.Extension}}"
+       reg.1.auth.password="{{.SIPSecret}}"
+       reg.1.server.1.address="{{.SIPServer}}"
+       reg.1.server.1.port="{{.SIPPort}}"
+       reg.1.server.1.transport="{{if eq .TransportCode 2}}TLS{{else if eq .TransportCode 1}}TCPOnly{{else}}UDPOnly{{end}}" />
+</polycomConfig>`
+
+const defaultGrandstreamTemplate = `<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Sideband PBX Auto-Provisioning for {{.Vendor}} {{.Model}} ({{.MAC}}) -->
+<gs_provision version="1">
+  <mac>{{.MAC}}</mac>
+  <config version="1">
+    <P271>1</P271>
+    <P270>{{.CallerID}} ({{.Extension}})</P270>
+    <P47>{{.SIPServer}}:{{.SIPPort}}</P47>
+    <P35>{{.Extension}}</P35>
+    <P36>{{.Extension}}</P36>
+    <P34>{{.SIPSecret}}</P34>
+    <P3>{{.CallerID}}</P3>
+    <P130>{{.TransportCode}}</P130>
+  </config>
+</gs_provision>`
+
+const defaultCiscoMPPTemplate = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sideband PBX Auto-Provisioning for {{.Vendor}} {{.Model}} ({{.MAC}}) -->
+<flat-profile>
+  <Line_Enable_1_>Yes</Line_Enable_1_>
+  <Proxy_1_>{{.SIPServer}}:{{.SIPPort}}</Proxy_1_>
+  <Display_Name_1_>{{.CallerID}}</Display_Name_1_>
+  <User_ID_1_>{{.Extension}}</User_ID_1_>
+  <Password_1_>{{.SIPSecret}}</Password_1_>
+  <Auth_ID_1_>{{.Extension}}</Auth_ID_1_>
+  <SIP_Transport_1_>{{if eq .TransportCode 2}}TLS{{else if eq .TransportCode 1}}TCP{{else}}UDP{{end}}</SIP_Transport_1_>
+</flat-profile>`
+
+const defaultSnomTemplate = `<?xml version="1.0" encoding="utf-8"?>
+<!-- Sideband PBX Auto-Provisioning for {{.Vendor}} {{.Model}} ({{.MAC}}) -->
+<settings>
+  <phone-settings>
+    <user_active idx="1" perm="RW">on</user_active>
+    <user_realname idx="1" perm="RW">{{.CallerID}}</user_realname>
+    <user_name idx="1" perm="RW">{{.Extension}}</user_name>
+    <user_pname idx="1" perm="RW">{{.Extension}}</user_pname>
+    <user_pass idx="1" perm="RW">{{.SIPSecret}}</user_pass>
+    <user_host idx="1" perm="RW">{{.SIPServer}}:{{.SIPPort}}</user_host>
+  </phone-settings>
+</settings>`
+
+const defaultFanvilTemplate = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sideband PBX Auto-Provisioning for {{.Vendor}} {{.Model}} ({{.MAC}}) -->
+<sysConf>
+  <Version>2.0000000000</Version>
+  <sip>
+    <line index="1">
+      <Enable>1</Enable>
+      <DisplayName>{{.CallerID}}</DisplayName>
+      <RegisterAddr>{{.SIPServer}}</RegisterAddr>
+      <RegisterPort>{{.SIPPort}}</RegisterPort>
+      <RegisterUser>{{.Extension}}</RegisterUser>
+      <RegisterPswd>{{.SIPSecret}}</RegisterPswd>
+      <PhoneNumber>{{.Extension}}</PhoneNumber>
+      <Transport>{{.TransportCode}}</Transport>
+    </line>
+  </sip>
+</sysConf>`
+
 func (s *Store) seedProvisioningDefaults() error {
-	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM phone_templates`).Scan(&count); err != nil {
-		return err
+	builtIns := []struct {
+		name, vendor, model, body string
+	}{
+		{"Yealink T54W Default", "yealink", "T54W", defaultYealinkT54WTemplate},
+		{"Poly VVX / Edge Default", "poly", "VVX", defaultPolyTemplate},
+		{"Grandstream GRP/GXP Default", "grandstream", "GRP261x", defaultGrandstreamTemplate},
+		{"Cisco MPP 88xx Default", "cisco", "88xx-MPP", defaultCiscoMPPTemplate},
+		{"Snom D7xx Default", "snom", "D7xx", defaultSnomTemplate},
+		{"Fanvil X-Series Default", "fanvil", "X4U", defaultFanvilTemplate},
 	}
-	if count == 0 {
-		_, err := s.db.Exec(`INSERT INTO phone_templates (name, vendor, model, config_body) VALUES ('Yealink T54W Default', 'yealink', 'T54W', ?)`,
-			defaultYealinkT54WTemplate)
-		if err != nil {
+	for _, tpl := range builtIns {
+		var count int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM phone_templates WHERE vendor = ? AND model = ?`, tpl.vendor, tpl.model).Scan(&count); err != nil {
 			return err
+		}
+		if count == 0 {
+			if _, err := s.db.Exec(`INSERT INTO phone_templates (name, vendor, model, config_body) VALUES (?, ?, ?, ?)`,
+				tpl.name, tpl.vendor, tpl.model, tpl.body); err != nil {
+				return err
+			}
 		}
 	}
 

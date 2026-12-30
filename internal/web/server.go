@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"io"
 	"log"
@@ -135,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/phonebook", s.requireAuth(s.handleAPIPhoneBook))
 	mux.HandleFunc("/phones/create", s.requirePerm(security.PermManageSettings, s.handleCreateProvisionedPhone))
 	mux.HandleFunc("/phones/delete", s.requirePerm(security.PermManageSettings, s.handleDeleteProvisionedPhone))
+	mux.HandleFunc("/phones/sync", s.requirePerm(security.PermManageSettings, s.handleSyncPhone))
 	mux.HandleFunc("/templates/phone/create", s.requirePerm(security.PermManageSettings, s.handleCreatePhoneTemplate))
 	mux.HandleFunc("/templates/email/create", s.requirePerm(security.PermManageSettings, s.handleCreateEmailTemplate))
 	mux.HandleFunc("/phonebook/create", s.requireAuth(s.handleCreatePhoneBookEntry))
@@ -766,7 +768,17 @@ func (s *Server) handleAPIParkedPickup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 	file := strings.TrimPrefix(r.URL.Path, "/prov/")
-	mac := strings.TrimSuffix(file, ".cfg")
+	if file == "rps" {
+		mac := store.NormalizeMAC(r.URL.Query().Get("mac"))
+		if mac == "" {
+			http.Error(w, "missing mac parameter", http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, "/prov/"+mac+".cfg", http.StatusFound)
+		return
+	}
+	mac := strings.TrimSuffix(strings.TrimSuffix(file, ".cfg"), ".xml")
+	mac = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(mac, "cfg"), "spa"), "snom-")
 	if mac == "" || mac == "y000000000000" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("#!version:1.0.0.1\n# Sideband PBX Common Boot Config\n"))
@@ -782,7 +794,7 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 		host = h
 	}
 	scheme := "http"
-	if r.TLS != nil {
+	if isHTTPSRequest(r) {
 		scheme = "https"
 	}
 	dirURL := scheme + "://" + r.Host + "/directory/yealink.xml"
@@ -791,7 +803,11 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if strings.HasPrefix(strings.TrimSpace(rendered), "<") {
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	} else {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
 	_, _ = w.Write([]byte(rendered))
 }
 
@@ -815,6 +831,38 @@ func (s *Server) handleAPIPhoneBook(w http.ResponseWriter, r *http.Request) {
 		"extensions": exts,
 		"contacts":   entries,
 	})
+}
+
+func (s *Server) handleSyncPhone(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	extNum := strings.TrimSpace(r.FormValue("extension"))
+	if extNum == "" {
+		if mac := store.NormalizeMAC(r.FormValue("mac")); mac != "" {
+			if _, ext, _, err := s.store.GetProvisionedPhoneByMAC(mac); err == nil && ext != nil {
+				extNum = ext.Number
+			}
+		}
+	}
+	if extNum == "" || s.sip == nil {
+		http.Error(w, "extension or sip server missing", http.StatusBadRequest)
+		return
+	}
+	reboot := r.FormValue("reboot") == "true" || r.FormValue("reboot") == "1"
+	sent, err := s.sip.NotifyPhoneCheckSync(extNum, reboot)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	actor := "admin"
+	if cur, ok := s.currentExtension(r); ok {
+		actor = cur.Number
+	}
+	s.store.InsertAuditLog(actor, "phone_check_sync", "extension:"+extNum, fmt.Sprintf("Sent check-sync (reboot=%v) to %d endpoint(s)", reboot, sent))
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "notified": sent, "reboot": reboot})
 }
 
 func (s *Server) handleCreateProvisionedPhone(w http.ResponseWriter, r *http.Request) {

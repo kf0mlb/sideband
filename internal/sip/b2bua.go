@@ -299,7 +299,116 @@ func (s *Server) registerHandlers() {
 	s.srv.OnRefer(s.handleRefer)
 	s.srv.OnUpdate(s.handleUpdate)
 	s.srv.OnPrack(s.handlePrack)
-	s.srv.OnSubscribe(s.blf.HandleSubscribe)
+	s.srv.OnSubscribe(s.handleSubscribe)
+}
+
+// handleSubscribe routes SIP PnP (Event: ua-profile) or delegates BLF/MWI to BLFManager.
+func (s *Server) handleSubscribe(req *sip.Request, tx sip.ServerTransaction) {
+	if ev := req.GetHeader("Event"); ev != nil && strings.Contains(strings.ToLower(ev.Value()), "ua-profile") {
+		s.handlePnPSubscribe(req, tx)
+		return
+	}
+	s.blf.HandleSubscribe(req, tx)
+}
+
+func (s *Server) handlePnPSubscribe(req *sip.Request, tx sip.ServerTransaction) {
+	toTag := uuid.NewString()[:8]
+	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+	res.AppendHeader(sip.NewHeader("Expires", "0"))
+	if to := res.To(); to != nil {
+		to.Params.Add("tag", toTag)
+	}
+	_ = tx.Respond(res)
+
+	if s.client == nil {
+		return
+	}
+	var targetURI sip.Uri
+	if c := req.Contact(); c != nil {
+		targetURI = c.Address
+	} else if f := req.From(); f != nil {
+		targetURI = f.Address
+	}
+	if src := resolveSourceAddr(req); src != "" {
+		if h, pStr, err := net.SplitHostPort(src); err == nil {
+			targetURI.Host = h
+			if p, err := strconv.Atoi(pStr); err == nil {
+				targetURI.Port = p
+			}
+		}
+	}
+
+	scheme := "http"
+	host := s.advertiseIP()
+	if s.cfg.ACMEDomain != "" {
+		scheme = "https"
+		host = s.cfg.ACMEDomain
+	}
+	httpAddr := s.cfg.HTTPAddr
+	if httpAddr == "" {
+		httpAddr = ":8080"
+	}
+	_, portStr, _ := net.SplitHostPort(httpAddr)
+	if portStr == "" {
+		portStr = "8080"
+	}
+	provURL := fmt.Sprintf("%s://%s:%s/prov/", scheme, host, portStr)
+
+	notifyReq := sip.NewRequest(sip.NOTIFY, targetURI)
+	if t := req.To(); t != nil {
+		p := sip.NewParams()
+		p.Add("tag", toTag)
+		notifyReq.AppendHeader(&sip.FromHeader{Address: t.Address, Params: p})
+	}
+	if f := req.From(); f != nil {
+		notifyReq.AppendHeader(&sip.ToHeader{Address: f.Address, Params: f.Params})
+	}
+	if cid := req.CallID(); cid != nil {
+		c := sip.CallIDHeader(cid.Value())
+		notifyReq.AppendHeader(&c)
+	}
+	notifyReq.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.NOTIFY})
+	notifyReq.AppendHeader(sip.NewHeader("Event", "ua-profile"))
+	notifyReq.AppendHeader(sip.NewHeader("Subscription-State", "terminated;reason=noresource"))
+	notifyReq.AppendHeader(sip.NewHeader("Content-Type", "application/url"))
+	notifyReq.SetBody([]byte(provURL))
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, _ = s.client.Do(ctx, notifyReq)
+	}()
+}
+
+// NotifyPhoneCheckSync sends a SIP NOTIFY (Event: check-sync) to all registered SIP endpoints
+// for ext, triggering a remote re-provision or reboot.
+func (s *Server) NotifyPhoneCheckSync(ext string, reboot bool) (int, error) {
+	if s.client == nil {
+		return 0, fmt.Errorf("sip client not initialized")
+	}
+	bindings := s.registrar.Lookup(ext)
+	ev := "check-sync"
+	if reboot {
+		ev = "check-sync;reboot=true"
+	}
+	sent := 0
+	for _, b := range bindings {
+		if b.IsWebRTC || b.ContactURI == "" {
+			continue
+		}
+		uri, err := parseTargetURI(b)
+		if err != nil {
+			continue
+		}
+		req := sip.NewRequest(sip.NOTIFY, uri)
+		req.AppendHeader(sip.NewHeader("Event", ev))
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if _, err := s.client.Do(ctx, req); err == nil {
+			sent++
+		}
+		cancel()
+	}
+	return sent, nil
 }
 
 func (s *Server) checkSIPSecurity(req *sip.Request, tx sip.ServerTransaction) (string, bool) {
