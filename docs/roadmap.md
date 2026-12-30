@@ -53,7 +53,7 @@
   * Entra ID SSO
   * Group-filtered user-to-extension sync (auto-create users, exclude Servicing/specific Entra groups + manual exclusion overrides)
   * Microsoft Teams presence sync
-* [ ] **Faxing:** Inbound/outbound faxing via programmable Fax API (e.g., Twilio Fax) to consolidate legacy fax vendors
+* [ ] **Faxing:** Consolidate legacy fax vendors *(Note: Twilio retired Programmable Fax; options to evaluate later include Telnyx / Sinch / Bandwidth / Phaxio Fax APIs or native SIP T.38 UDPTL per RFC 3362)*
 
 ---
 
