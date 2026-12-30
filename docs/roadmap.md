@@ -82,9 +82,9 @@
 * [ ] **Deferred from Priority 2:** Dialable speed-dial codes and voicemail transcription (STT)
 
 ### Priority 3: Media & Codecs (Circle Back)
-* [ ] Implement `libopus` (`cgo` on Linux) / Opus codec negotiation & bridging
-* [ ] Add `G.722` ↔ `PCMU`/`PCMA` transcoding for IVR prompts, voicemail recording, call recording, and conference mixing
-* [ ] Add stereo dual-channel (Leg A/B) call recording and compressed formats (MP3 / Opus / Ogg)
+* [x] Implement `libopus` (`cgo` on Linux) / Opus codec negotiation & bridging (`opus_linux.go` + `!cgo` stub)
+* [x] Add pure-Go `G.722` (ITU-T G.722 SB-ADPCM) decoding/encoding for IVR prompts, voicemail recording, call recording, and conference mixing
+* [x] Add stereo dual-channel (Leg A/B) call recording (`SaveStereoWAV`) and compressed G.711 WAV (`SaveCompressedG711WAV`)
 
 ### Priority 4: Provisioning, Integrations & Operations (Later)
 * [ ] Add vendor phone templates (Poly, Grandstream, Cisco, Snom, Fanvil), PnP/RPS, and SIP `NOTIFY check-sync` remote reboot/re-provision

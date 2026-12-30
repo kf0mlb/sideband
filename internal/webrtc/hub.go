@@ -272,6 +272,14 @@ func (h *Hub) newPeerConnection(c *clientConn, relay *media.RelaySession, isLegA
 	}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
 	}
+	if media.OpusAvailable() {
+		if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
+			PayloadType:        111,
+		}, webrtc.RTPCodecTypeAudio); err != nil {
+			return nil, err
+		}
+	}
 
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
 	cfg := webrtc.Configuration{}

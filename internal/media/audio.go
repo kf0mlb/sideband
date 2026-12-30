@@ -97,7 +97,7 @@ func ALawToLinear16(aVal byte) int16 {
 	return int16(-t)
 }
 
-// DecodeAudioPayload decodes PCMU (PT=0) or PCMA (PT=8) RTP payload into 16-bit linear PCM samples.
+// DecodeAudioPayload decodes PCMU (PT=0), PCMA (PT=8), or G722 (PT=9) RTP payload into 8kHz 16-bit linear PCM samples.
 func DecodeAudioPayload(pt byte, payload []byte) ([]int16, bool) {
 	switch pt {
 	case 0:
@@ -112,6 +112,8 @@ func DecodeAudioPayload(pt byte, payload []byte) ([]int16, bool) {
 			out[i] = ALawToLinear16(b)
 		}
 		return out, true
+	case 9:
+		return DecodeG722To8kHz(payload), true
 	default:
 		return nil, false
 	}

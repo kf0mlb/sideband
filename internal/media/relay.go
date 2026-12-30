@@ -604,6 +604,11 @@ func BuildSDPAudioAnswer(advertiseIP string, rtpPort int, sessionID int64, codec
 		case "G722":
 			pts = append(pts, "9")
 			rtpmaps.WriteString("a=rtpmap:9 G722/8000\r\n")
+		case "OPUS":
+			if OpusAvailable() {
+				pts = append(pts, "111")
+				rtpmaps.WriteString("a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n")
+			}
 		}
 	}
 

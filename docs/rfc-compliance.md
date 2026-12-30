@@ -30,7 +30,7 @@ This document tracks Sideband's compliance status across all implemented RFC-bac
 | **RFC 3550 / 3551** | RTP / RTCP & A/V Profile | Compliant (Core) | `PlayPCMU` uses `crypto/rand` for SSRC/seq/ts; `RTPPayload` validates `V=2`, `CC`, `X` extension, and `P` padding; `OpenSIPLegA`/`B` bind odd-port (`port+1`) RTCP sockets and relay RTCP/SRTCP between legs. |
 | **RFC 3711 / 4568** | SRTP & SDES-SRTP | Compliant (Core) | Crypto delegated to `pion/srtp/v3`; `ParseSDESCryptoOffer` validates `AES_CM_128_HMAC_SHA1_80`, rejects unsupported MKI requirements, echoes matched `a=crypto:` tag, and `readRTCPLoop` encrypts/decrypts SRTCP. |
 | **RFC 4733 (2833)** | DTMF `telephone-event/8000` | Compliant | `ParseRFC4733DTMF` supports negotiated PT, full RTP header parsing (`RTPPayload`), and Flash (`16`); `DTMFDeduplicator` suppresses redundant `E=1` retransmissions (RFC 4733 §2.5.1.4). |
-| **RFC 3551** | Audio Codecs (`PCMU`, `PCMA`, `G722`) | Partial | `PCMU` (PT `0`) and `PCMA` (PT `8`) are decoded/recorded/mixed via `DecodeAudioPayload`; `G722` (PT `9`) is supported for pass-through RTP bridging. |
+| **RFC 3551** | Audio Codecs (`PCMU`, `PCMA`, `G722`) | Compliant | `PCMU` (PT `0`), `PCMA` (PT `8`), and pure-Go ITU-T `G722` (PT `9`) are decoded/recorded/mixed via `DecodeAudioPayload`; Linux `cgo` builds also support `Opus` (PT `111`). |
 | **RFC 3362** | SIP T.38 Fax (`udptl t38`) | Compliant (Pass-Through) | `ParseSDPAudioOffer` and `BuildSDPT38Answer` negotiate `m=image <port> udptl t38` and `a=T38*` attributes; `RelaySession.SetT38Mode(true)` passes UDPTL packets (`>= 2` bytes) transparently without SRTP on `re-INVITE` / `UPDATE`. |
 
 ---
