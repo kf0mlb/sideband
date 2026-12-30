@@ -767,7 +767,7 @@
             {{range .MyVoicemails}}
             <tr>
               <td><time class="local-dt" datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.CreatedAt.Format "2006-01-02 15:04"}}</time></td>
-              <td><strong>{{.FromNumber}}</strong></td>
+              <td><strong>{{.FromNumber}}</strong>{{if .Transcript}}<div style="font-size:0.8rem;color:var(--muted);margin-top:0.25rem">{{.Transcript}}</div>{{end}}</td>
               <td>{{.DurationSec}}s</td>
               <td><audio controls preload="none" src="/voicemail/audio?id={{.ID}}" style="height:32px"></audio></td>
               <td style="display:flex;gap:0.4rem;align-items:center">
@@ -1002,6 +1002,97 @@
           {{end}}
         </div>
       </form>
+
+      <div class="card" x-show="mySettingsTab==='general'" style="max-width:760px;margin-top:1rem" x-data="{ curPw:'', newPw:'', pwMsg:'', pwErr:false, totpEnabled:{{.CurrentUser.TOTPEnabled}}, totpSecret:'', totpURI:'', totpCode:'', totpMsg:'', totpErr:false }">
+        <h2>Web Security &amp; Two-Factor Authentication</h2>
+        <form @submit.prevent="
+          pwMsg=''; pwErr=false;
+          const fd=new FormData(); fd.append('current_password', curPw); fd.append('new_password', newPw);
+          fetch('/api/me/password', {method:'POST', body:fd}).then(async r => {
+            if (!r.ok) { pwErr=true; pwMsg=await r.text(); return; }
+            curPw=''; newPw=''; pwMsg='Web password updated.';
+          });
+        " style="margin-bottom:1.1rem">
+          <div class="form-grid">
+            <div class="field"><label>Current Password</label><input type="password" x-model="curPw" required /></div>
+            <div class="field"><label>New Web Password (min 8 chars)</label><input type="password" x-model="newPw" minlength="8" required /></div>
+          </div>
+          <div style="display:flex;align-items:center;gap:0.75rem;margin-top:0.6rem">
+            <button class="btn" type="submit">Update Web Password</button>
+            <span x-show="pwMsg" x-text="pwMsg" :style="pwErr ? 'color:var(--danger);font-size:0.85rem' : 'color:var(--accent);font-size:0.85rem'"></span>
+          </div>
+        </form>
+
+        <div style="border-top:1px solid var(--border);padding-top:0.9rem">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap">
+            <div>
+              <strong>Two-Factor Authentication (TOTP)</strong>
+              <div style="font-size:0.82rem;color:var(--muted)">Status: <span x-text="totpEnabled ? 'Enabled' : 'Disabled'"></span></div>
+            </div>
+            <template x-if="!totpEnabled && !totpSecret">
+              <button type="button" class="btn-secondary" @click="
+                totpMsg=''; totpErr=false;
+                fetch('/api/me/totp/setup', {method:'POST'}).then(r => r.json()).then(d => { totpSecret=d.secret; totpURI=d.uri; });
+              ">Set Up 2FA</button>
+            </template>
+            <template x-if="totpEnabled">
+              <button type="button" class="btn-danger" @click="
+                fetch('/api/me/totp/disable', {method:'POST'}).then(r => { if (r.ok) { totpEnabled=false; totpSecret=''; totpURI=''; totpMsg='2FA disabled.'; totpErr=false; } });
+              ">Disable 2FA</button>
+            </template>
+          </div>
+          <div x-show="totpSecret && !totpEnabled" style="margin-top:0.75rem;padding:0.75rem;border:1px solid var(--border);border-radius:8px">
+            <div style="font-size:0.83rem;margin-bottom:0.4rem">Add this secret key to your authenticator app: <code x-text="totpSecret"></code></div>
+            <div style="font-size:0.76rem;color:var(--muted);word-break:break-all;margin-bottom:0.6rem" x-text="totpURI"></div>
+            <div style="display:flex;gap:0.5rem;align-items:center">
+              <input x-model="totpCode" placeholder="6-digit code" maxlength="6" style="width:140px" />
+              <button type="button" class="btn" @click="
+                totpMsg=''; totpErr=false;
+                const fd=new FormData(); fd.append('code', totpCode);
+                fetch('/api/me/totp/enable', {method:'POST', body:fd}).then(async r => {
+                  if (!r.ok) { totpErr=true; totpMsg=await r.text(); return; }
+                  totpEnabled=true; totpSecret=''; totpURI=''; totpCode=''; totpMsg='2FA enabled.';
+                });
+              ">Verify &amp; Enable</button>
+            </div>
+          </div>
+          <div x-show="totpMsg" x-text="totpMsg" :style="totpErr ? 'color:var(--danger);font-size:0.85rem;margin-top:0.45rem' : 'color:var(--accent);font-size:0.85rem;margin-top:0.45rem'"></div>
+        </div>
+      </div>
+
+      <div class="card" x-show="mySettingsTab==='general'" style="max-width:760px;margin-top:1rem">
+        <h2>Dialable Speed-Dial Codes</h2>
+        <form method="POST" action="/speeddials/create" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:end;margin-bottom:0.85rem">
+          <div class="field" style="width:110px"><label>Code</label><input name="code" placeholder="*301" required /></div>
+          <div class="field" style="flex:1;min-width:160px"><label>Destination</label><input name="destination" placeholder="1002 or +15551234567" required /></div>
+          <div class="field" style="flex:1;min-width:140px"><label>Label</label><input name="label" placeholder="Reception / Helpdesk" /></div>
+          {{if .Can.ManageRouting}}
+          <div class="field" style="width:120px"><label>Scope</label><select name="scope"><option value="personal">Personal</option><option value="system">System-Wide</option></select></div>
+          {{end}}
+          <button class="btn" type="submit">+ Add</button>
+        </form>
+        <table>
+          <thead><tr><th>Code</th><th>Destination</th><th>Label</th><th>Scope</th><th></th></tr></thead>
+          <tbody>
+            {{range .SpeedDials}}
+            <tr>
+              <td><code>{{.Code}}</code></td>
+              <td><strong>{{.Destination}}</strong></td>
+              <td>{{.Label}}</td>
+              <td>{{if eq .OwnerExt ""}}System{{else}}Ext {{.OwnerExt}}{{end}}</td>
+              <td>
+                <form method="POST" action="/speeddials/delete" style="display:inline">
+                  <input type="hidden" name="id" value="{{.ID}}" />
+                  <button class="btn-danger" type="submit">Del</button>
+                </form>
+              </td>
+            </tr>
+            {{else}}
+            <tr><td colspan="5" style="color:var(--muted)">No speed-dial codes configured yet.</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
       <div class="card" x-show="mySettingsTab==='audio'" style="max-width:720px" x-data="{ selectedRingtone: localStorage.getItem('sideband_ringtone') || 'marimba_chime', ringtones: [
         { id: 'marimba_chime', name: 'Marimba Chime', desc: 'Soft ascending C-major mallet notes' },
         { id: 'soft_harp', name: 'Soft Harp', desc: 'Warm G-major plucked chord' },
@@ -1471,7 +1562,9 @@
             <tr>
               <td><code>{{.MAC}}</code></td><td>{{.Vendor}} {{.Model}}</td><td><strong>{{.ExtNumber}}</strong></td><td>{{.TemplateName}}</td>
               <td><a href="/prov/{{.MAC}}.cfg" target="_blank" style="color:var(--accent)">/prov/{{.MAC}}.cfg ↗</a></td>
-              <td>
+              <td style="display:flex;gap:0.35rem;align-items:center">
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.5rem;font-size:0.78rem" @click="const fd=new FormData();fd.append('extension','{{.ExtNumber}}');fd.append('reboot','false');fetch('/phones/sync',{method:'POST',body:fd}).then(r=>r.json()).then(d=>alert('Check-sync sent to '+d.notified+' device(s)'))">Sync</button>
+                <button type="button" class="btn-secondary" style="padding:0.25rem 0.5rem;font-size:0.78rem" @click="if(confirm('Reboot {{.ExtNumber}} ({{.MAC}})?')){const fd=new FormData();fd.append('extension','{{.ExtNumber}}');fd.append('reboot','true');fetch('/phones/sync',{method:'POST',body:fd}).then(r=>r.json()).then(d=>alert('Reboot check-sync sent to '+d.notified+' device(s)'))}">Reboot</button>
                 <form method="POST" action="/phones/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Del</button>
@@ -1718,6 +1811,9 @@
           <div class="field" x-show="settingsTab==='smtp'"><label>SMTP Username</label><input name="smtp_user" value="{{.Config.SMTPUser}}" /></div>
           <div class="field" x-show="settingsTab==='smtp'"><label>SMTP Password (leave blank to keep)</label><input name="smtp_pass" type="password" /></div>
           <div class="field span-2" x-show="settingsTab==='smtp'"><label>SMTP From Address</label><input name="smtp_from" value="{{.Config.SMTPFrom}}" placeholder="pbx@example.com" /></div>
+          <div class="field span-2" x-show="settingsTab==='smtp'"><label>Voicemail Transcription (STT) URL (Whisper-compatible)</label><input name="stt_url" value="{{.Config.STTURL}}" placeholder="https://api.openai.com/v1/audio/transcriptions" /></div>
+          <div class="field" x-show="settingsTab==='smtp'"><label>STT API Key (leave blank to keep)</label><input name="stt_api_key" type="password" /></div>
+          <div class="field" x-show="settingsTab==='smtp'"><label>STT Model</label><input name="stt_model" value="{{.Config.STTModel}}" placeholder="whisper-1" /></div>
 
           <div class="modal-actions"><button class="btn" type="submit">Save Settings to {{.ConfigPath}}</button></div>
         </form>

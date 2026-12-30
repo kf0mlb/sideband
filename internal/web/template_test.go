@@ -33,6 +33,7 @@ func TestIndexTemplateRendersFullHTML(t *testing.T) {
 		"MyVoicemails": []store.VoicemailMessage{},
 		"MyVMBox":      (*store.VoicemailBox)(nil),
 		"MyVMPIN":      "1234",
+		"SpeedDials":   []store.SpeedDial{},
 		"Can": map[string]bool{
 			"CallOps":        true,
 			"WhisperBarge":   true,

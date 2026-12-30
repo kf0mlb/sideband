@@ -239,6 +239,12 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	var myCalls []store.CDR
 	var myVoicemails []store.VoicemailMessage
+	var speedDials []store.SpeedDial
+	if curUser != nil {
+		speedDials, _ = s.store.ListSpeedDials(curUser.Number)
+	} else {
+		speedDials, _ = s.store.ListSpeedDials("")
+	}
 	var myDIDs []store.DID
 	var myVMBox *store.VoicemailBox
 	var myVMPIN string
@@ -265,6 +271,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"MyVoicemails": myVoicemails,
 		"MyVMBox":      myVMBox,
 		"MyVMPIN":      myVMPIN,
+		"SpeedDials":   speedDials,
 		"AllRoles":    security.AllRoles(),
 		"Can": map[string]bool{
 			"CallOps":        security.HasPermission(curRole, security.PermCallOps),
@@ -1103,6 +1110,11 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		s.cfg.SMTPPass = sp
 	}
 	s.cfg.SMTPFrom = strings.TrimSpace(r.FormValue("smtp_from"))
+	s.cfg.STTURL = strings.TrimSpace(r.FormValue("stt_url"))
+	if sk := strings.TrimSpace(r.FormValue("stt_api_key")); sk != "" {
+		s.cfg.STTAPIKey = sk
+	}
+	s.cfg.STTModel = strings.TrimSpace(r.FormValue("stt_model"))
 
 	if err := config.Save(s.cfgPath, s.cfg); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
