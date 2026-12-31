@@ -15,7 +15,7 @@ Manage templates under **Admin → Settings → Templates**. Sideband ships with
 
 You can **Edit** any existing template or click **+ New Template** to add additional models. Templates have access to the following fields:
 * `{{.MAC}}`, `{{.Vendor}}`, `{{.Model}}`
-* `{{.Extension}}`, `{{.AuthID}}` (SIP digest username; defaults to the extension number), `{{.CallerID}}`, `{{.SIPSecret}}`
+* `{{.Extension}}`, `{{.AuthID}}` (auto-generated SIP digest username; never the extension number), `{{.CallerID}}`, `{{.SIPSecret}}`
 * `{{.SIPServer}}`, `{{.SIPPort}}`, `{{.TransportCode}}` (`0`=UDP, `1`=TCP, `2`=TLS)
 * `{{.DirectoryURL}}` (Yealink XML directory URL)
 * `{{.BLFKeys}}` (slice of `{Key, Type, Value, Label}`)

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
-	"image"
-	"image/jpeg"
 	_ "image/png"
 	"io"
 	"log"
@@ -21,6 +19,7 @@ import (
 	"time"
 
 	"sideband/internal/config"
+	"sideband/internal/phoneimage"
 	"sideband/internal/provisioning"
 	"sideband/internal/security"
 	"sideband/internal/sip"
@@ -495,6 +494,14 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to hash user password", http.StatusInternalServerError)
 		return
 	}
+	authID := strings.TrimSpace(r.FormValue("auth_id"))
+	if authID == "" {
+		authID, err = generateSIPAuthID()
+		if err != nil {
+			http.Error(w, "failed to generate SIP auth ID", http.StatusInternalServerError)
+			return
+		}
+	}
 	_, err = s.store.CreateExtension(store.Extension{
 		Number:           r.FormValue("number"),
 		FirstName:        r.FormValue("first_name"),
@@ -505,7 +512,7 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 		OutboundCID:      r.FormValue("outbound_cid"),
 		Role:             r.FormValue("role"),
 		SIPSecret:        sipSecret,
-		AuthID:           strings.TrimSpace(r.FormValue("auth_id")),
+		AuthID:           authID,
 		WebPasswordHash:  webPassHash,
 		CallerID:         r.FormValue("caller_id"),
 		LocationID:       locID,
@@ -680,15 +687,28 @@ func (s *Server) handleRegenerateSIPSecret(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "failed to generate SIP secret", http.StatusInternalServerError)
 		return
 	}
-	if err := s.store.SetExtensionSIPSecret(existing.ID, newSecret); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	var newAuthID string
+	for attempt := 0; attempt < 5; attempt++ {
+		cand, gErr := generateSIPAuthID()
+		if gErr != nil {
+			http.Error(w, "failed to generate SIP auth ID", http.StatusInternalServerError)
+			return
+		}
+		if err = s.store.SetExtensionSIPCredentials(existing.ID, cand, newSecret); err == nil {
+			newAuthID = cand
+			break
+		}
+	}
+	if newAuthID == "" {
+		http.Error(w, "failed to rotate SIP credentials: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.store.InsertAuditLog(actor.Number, "regenerate_sip_secret", "extension:"+existing.Number, "Regenerated SIP password")
+	s.store.InsertAuditLog(actor.Number, "regenerate_sip_secret", "extension:"+existing.Number, "Regenerated SIP auth ID and password")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":         true,
 		"sip_secret": newSecret,
+		"auth_id":    newAuthID,
 	})
 }
 
@@ -1029,6 +1049,10 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 		s.servePhoneWallpaper(w, r)
 		return
 	}
+	if strings.HasPrefix(file, "wallpaper-") {
+		s.serveWallpaperVariant(w, r, file)
+		return
+	}
 	if file == "rps" {
 		mac := store.NormalizeMAC(r.URL.Query().Get("mac"))
 		if mac == "" {
@@ -1061,7 +1085,10 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 	}
 	dirURL := scheme + "://" + r.Host + "/directory/yealink.xml"
-	wallpaperURL := scheme + "://" + r.Host + "/prov/wallpaper.jpg"
+	wallpaperURL := ""
+	if prof, ok := phoneimage.ProfileFor(phone.Vendor, phone.Model); ok {
+		wallpaperURL = scheme + "://" + r.Host + "/prov/" + prof.FileName()
+	}
 	rendered, err := provisioning.RenderPhoneConfig(phone, ext, tmpl, host, 5060, "udp", dirURL, wallpaperURL)
 	if err != nil {
 		s.store.InsertEventLog("error", "provisioning", fmt.Sprintf("Failed rendering %s config for ext %s (MAC %s): %v", phone.Vendor, ext.Number, phone.MAC, err))
@@ -1076,8 +1103,6 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = w.Write([]byte(rendered))
 }
-
-const customWallpaperPath = "uploads/wallpaper.jpg"
 
 func (s *Server) servePhoneWallpaper(w http.ResponseWriter, r *http.Request) {
 	if data, err := os.ReadFile(customWallpaperPath); err == nil && len(data) > 0 {
@@ -1103,6 +1128,7 @@ func (s *Server) handleUploadWallpaper(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.FormValue("reset") == "1" {
 		_ = os.Remove(customWallpaperPath)
+		resetWallpaperVariants()
 		s.store.InsertAuditLog("admin", "reset_wallpaper", customWallpaperPath, "Reverted to built-in Sideband wallpaper")
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
@@ -1118,32 +1144,21 @@ func (s *Server) handleUploadWallpaper(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	img, _, err := image.Decode(io.LimitReader(f, 4<<20))
+	img, err := decodeWallpaperUpload(f)
 	if err != nil {
-		http.Error(w, "unsupported image format (use JPG or PNG): "+err.Error(), http.StatusBadRequest)
+		http.Error(w, "unsupported or invalid image (use a JPG or PNG, 160x120 to 6000x6000): "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(customWallpaperPath), 0o755); err != nil {
+	if err := saveCustomWallpaper(img); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	tmp := customWallpaperPath + ".tmp"
-	out, err := os.Create(tmp)
+	n, err := prepareAllWallpaperVariants(img)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "converted "+strconv.Itoa(n)+" phone image sizes, then failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := jpeg.Encode(out, img, &jpeg.Options{Quality: 90}); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = out.Close()
-	if err := os.Rename(tmp, customWallpaperPath); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
+	s.store.InsertAuditLog("admin", "upload_wallpaper", customWallpaperPath, fmt.Sprintf("Updated desk phone wallpaper (%d phone-specific variants prepared)", n))
 	s.store.InsertAuditLog("admin", "upload_wallpaper", customWallpaperPath, "Updated desk phone wallpaper")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

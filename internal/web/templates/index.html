@@ -409,7 +409,7 @@
   },
   async regenerateSipSecret() {
     if (!this.editExt || !this.editExt.id) return;
-    if (!confirm('Regenerate SIP password for extension ' + this.editExt.number + '? Provisioned phones will need to sync to use the new password.')) return;
+    if (!confirm('Regenerate the SIP auth ID and password for extension ' + this.editExt.number + '? Registered phones will stop working until they are re-synced with the new credentials.')) return;
     this.sipSecretMsg = '';
     this.sipSecretErr = false;
     try {
@@ -426,11 +426,12 @@
         this.editExt.secret = d.sip_secret;
         this.extSecrets[String(this.editExt.id)] = d.sip_secret;
         this.showEditSipSecret = true;
-        this.sipSecretMsg = 'SIP password regenerated. Sync provisioned phones to apply.';
+        if (d.auth_id) { this.editExt.auth_id = d.auth_id; }
+        this.sipSecretMsg = 'SIP auth ID and password regenerated. Sync provisioned phones to apply.';
       }
     } catch (e) {
       this.sipSecretErr = true;
-      this.sipSecretMsg = 'Failed to regenerate SIP password.';
+      this.sipSecretMsg = 'Failed to regenerate SIP credentials.';
     }
   },
   teamMenuExt: null,
@@ -2033,7 +2034,7 @@
         <div style="display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap">
           <img src="/prov/wallpaper.jpg" alt="Desk Phone Wallpaper" style="width:200px;height:113px;object-fit:cover;border-radius:8px;border:1px solid var(--border);background:#04232e" />
           <div style="flex:1;min-width:240px">
-            <p style="margin:0 0 0.6rem;font-size:0.84rem;color:var(--muted)">Served publicly at <code>/prov/wallpaper.jpg</code> and referenced as <code>{{"{{.WallpaperURL}}"}}</code> in phone templates. Upload a JPG or PNG (recommended 480×272 for Yealink T46S/T54W or 320×240 for Fanvil X3U/X4U).</p>
+            <p style="margin:0 0 0.6rem;font-size:0.84rem;color:var(--muted)">Upload any JPG or PNG (at least 160×120). Sideband crops and converts it for each phone model automatically — JPEG for Yealink, Poly, Grandstream and Snom; 16-bit or 24-bit BMP for Fanvil — and hands each phone its own size as <code>{{"{{.WallpaperURL}}"}}</code> (<code>/prov/wallpaper-WxH.jpg</code> or <code>.bmp</code>). Monochrome models get no wallpaper. The preview below is the source picture, served at <code>/prov/wallpaper.jpg</code>.</p>
             <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
               <form method="POST" action="/settings/wallpaper" enctype="multipart/form-data" style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
                 <input type="file" name="wallpaper" accept="image/jpeg,image/png" required style="width:auto;max-width:260px" />
@@ -2398,8 +2399,8 @@
             <div class="form-grid">
               <div class="field">
                 <label>SIP Auth ID <span style="color:var(--muted);font-weight:normal">(digest username)</span></label>
-                <input name="auth_id" x-model="editExt.auth_id" :placeholder="editExt.number" pattern="[A-Za-z0-9._\-]{3,64}" title="3-64 characters: letters, digits, . _ -" style="font-family:monospace" />
-                <div style="font-size:0.74rem;color:var(--muted);margin-top:0.2rem">Leave blank to use the extension number (<span x-text="editExt.number"></span>). The phone's user/extension ID is always the extension number. After changing, save and re-sync the phone.</div>
+                <input name="auth_id" x-model="editExt.auth_id" placeholder="(keeps current value if blank)" pattern="[A-Za-z0-9._\-]{3,64}" title="3-64 characters: letters, digits, . _ -" style="font-family:monospace" />
+                <div style="font-size:0.74rem;color:var(--muted);margin-top:0.2rem">Auto-generated on creation; Regenerate rotates it along with the password. It is never the extension number. The phone's user/extension ID is always the extension number. After changing, save and re-sync the phone.</div>
               </div>
               <div class="field">
                 <label>SIP Password</label>
@@ -2407,7 +2408,7 @@
                   <input :type="showEditSipSecret ? 'text' : 'password'" :value="editExt.secret" readonly style="font-family:monospace" />
                   <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="showEditSipSecret = !showEditSipSecret" x-text="showEditSipSecret ? 'Hide' : 'Show'"></button>
                   <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="copyText(editExt.secret)">Copy</button>
-                  <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="regenerateSipSecret()">Regenerate</button>
+                  <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="regenerateSipSecret()" title="Regenerates both the SIP auth ID and password">Regenerate</button>
                 </div>
               </div>
             </div>

@@ -26,7 +26,7 @@ remote_phonebook.data.1.name = Company Directory
 {{if .WallpaperURL}}
 # Phone Wallpaper
 wallpaper_upload.url = {{.WallpaperURL}}
-phone_setting.backgrounds = Config:wallpaper.jpg
+phone_setting.backgrounds = Config:{{.WallpaperFile}}
 {{end}}
 
 # DSS / BLF Keys
@@ -208,6 +208,7 @@ func (s *Store) seedProvisioningDefaults() error {
 		{"poly", `reg.1.auth.userId="{{.Extension}}"`, `reg.1.auth.userId="{{.AuthID}}"`},
 		{"grandstream", "<P36>{{.Extension}}</P36>", "<P36>{{.AuthID}}</P36>"},
 		{"snom", `<user_pname idx="1" perm="RW">{{.Extension}}</user_pname>`, `<user_pname idx="1" perm="RW">{{.AuthID}}</user_pname>`},
+		{"yealink", "phone_setting.backgrounds = Config:wallpaper.jpg", "phone_setting.backgrounds = Config:{{.WallpaperFile}}"},
 		{"fanvil", "<RegisterUser>{{.Extension}}</RegisterUser>", "<RegisterUser>{{.AuthID}}</RegisterUser>"},
 	} {
 		_, _ = s.db.Exec(`UPDATE phone_templates SET config_body = REPLACE(config_body, ?, ?) WHERE vendor = ? AND config_body LIKE '%' || ? || '%'`,

@@ -487,7 +487,7 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	user, ok := s.registrar.VerifyDigestRequest(authHdr.Value(), string(req.Method), req.Recipient.String(), s.currentConfig().SIPRealm, ext.SIPSecret)
-	if !ok || user != ext.SIPAuthID() {
+	if !ok || ext.SIPAuthID() == "" || user != ext.SIPAuthID() {
 		s.limiter.RecordFailure(srcIP)
 		s.store.InsertEventLog("warn", "auth", fmt.Sprintf("SIP registration auth failed for %s from %s", extNum, srcIP))
 		s.sendChallenge(req, tx, 401, "Unauthorized")
@@ -671,7 +671,7 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 			return
 		}
 		user, ok := s.registrar.VerifyDigestRequest(authHdr.Value(), string(req.Method), req.Recipient.String(), s.currentConfig().SIPRealm, callerExt.SIPSecret)
-		if !ok || user != callerExt.SIPAuthID() {
+		if !ok || callerExt.SIPAuthID() == "" || user != callerExt.SIPAuthID() {
 			s.limiter.RecordFailure(srcIP)
 			s.sendChallenge(req, tx, 407, "Proxy Authentication Required")
 			return

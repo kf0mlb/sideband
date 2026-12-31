@@ -202,3 +202,18 @@ func TestFanvilVOIPConfigFile(t *testing.T) {
 		}
 	}
 }
+
+func TestProvisioningRefusesBlankAuthID(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "blank.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	ext, _ := st.GetExtensionByNumber("1001")
+	ext.AuthID = ""
+	tmpls, _ := st.ListPhoneTemplates()
+	phone := &store.ProvisionedPhone{MAC: "001122334455", Vendor: tmpls[0].Vendor, Model: tmpls[0].Model}
+	if out, err := RenderPhoneConfig(phone, ext, &tmpls[0], "pbx.example.com", 5060, "udp", "", ""); err == nil {
+		t.Fatalf("expected render to refuse a blank auth ID, got:\n%s", out)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"strings"
 	"text/template"
 
@@ -18,12 +19,13 @@ type PhoneRenderData struct {
 	Extension     string
 	CallerID      string
 	SIPSecret     string
-	AuthID        string // SIP digest username (defaults to Extension)
+	AuthID        string // SIP digest username; never falls back to Extension
 	SIPServer     string
 	SIPPort       int
 	TransportCode int // Yealink: 0=UDP, 1=TCP, 2=TLS
 	DirectoryURL  string
 	WallpaperURL  string
+	WallpaperFile string // base name of WallpaperURL (Yealink needs it for phone_setting.backgrounds)
 	BLFKeys       []store.BLFKeyConfig
 }
 
@@ -57,6 +59,10 @@ func RenderPhoneConfig(phone *store.ProvisionedPhone, ext *store.Extension, tmpl
 		}
 	}
 
+	if ext.SIPAuthID() == "" {
+		return "", fmt.Errorf("extension %s has no SIP auth ID; refusing to render a phone config", ext.Number)
+	}
+
 	callerID := ext.CallerID
 	if callerID == "" {
 		callerID = ext.Number
@@ -75,6 +81,7 @@ func RenderPhoneConfig(phone *store.ProvisionedPhone, ext *store.Extension, tmpl
 		TransportCode: tCode,
 		DirectoryURL:  directoryURL,
 		WallpaperURL:  wallpaperURL,
+		WallpaperFile: wallpaperFileName(wallpaperURL),
 		BLFKeys:       blfKeys,
 	}
 
@@ -179,4 +186,15 @@ func BuiltinTrunkPresets() []TrunkPreset {
 			IsSBCGateway: true,
 		},
 	}
+}
+
+// wallpaperFileName returns the last path segment of a wallpaper URL, without any query string.
+func wallpaperFileName(u string) string {
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	if i := strings.LastIndex(u, "/"); i >= 0 {
+		u = u[i+1:]
+	}
+	return u
 }

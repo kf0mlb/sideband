@@ -292,6 +292,10 @@ func TestSeparateSIPAndUserPasswordFlow(t *testing.T) {
 	if ext.SIPSecret == "" || ext.SIPSecret == "manual-should-be-ignored" || len(ext.SIPSecret) != 24 {
 		t.Fatalf("expected 24-char auto-generated SIPSecret, got %q", ext.SIPSecret)
 	}
+	origAuthID := ext.AuthID
+	if len(origAuthID) != 10 || origAuthID == ext.Number {
+		t.Fatalf("expected 10-char auto-generated SIP auth ID, got %q", origAuthID)
+	}
 	if ext.WebPasswordHash == "" {
 		t.Fatalf("expected WebPasswordHash to be populated")
 	}
@@ -367,6 +371,7 @@ func TestSeparateSIPAndUserPasswordFlow(t *testing.T) {
 	var resp struct {
 		OK        bool   `json:"ok"`
 		SIPSecret string `json:"sip_secret"`
+		AuthID    string `json:"auth_id"`
 	}
 	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode regenerate response failed: %v", err)
@@ -377,6 +382,9 @@ func TestSeparateSIPAndUserPasswordFlow(t *testing.T) {
 	ext, _ = st.GetExtensionByNumber("1050")
 	if ext.SIPSecret != resp.SIPSecret {
 		t.Fatalf("expected stored SIPSecret %q to match response %q", ext.SIPSecret, resp.SIPSecret)
+	}
+	if len(resp.AuthID) != 10 || resp.AuthID == origAuthID || ext.AuthID != resp.AuthID {
+		t.Fatalf("expected regenerate to also rotate SIP auth ID: old=%q resp=%q stored=%q", origAuthID, resp.AuthID, ext.AuthID)
 	}
 	if !verifyExtensionPassword(ext, "NewWebPass456") {
 		t.Fatalf("expected web password to remain valid after SIP secret regeneration")

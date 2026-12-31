@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+	"golang.org/x/crypto/bcrypt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,6 +47,14 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := s.seedDefaults(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.backfillAuthIDs(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.separateLegacyWebPasswords(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -689,6 +698,13 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 	if ext.Enabled {
 		enabled = 1
 	}
+	if strings.TrimSpace(ext.AuthID) == "" {
+		id, gErr := s.newUniqueAuthID(0, ext.Number)
+		if gErr != nil {
+			return 0, gErr
+		}
+		ext.AuthID = id
+	}
 	if err := s.validateAuthID(ext.AuthID, 0, ext.Number); err != nil {
 		return 0, err
 	}
@@ -787,6 +803,17 @@ func (s *Store) UpdateExtension(ext Extension) error {
 	if err := s.db.QueryRow(`SELECT number FROM extensions WHERE id = ?`, ext.ID).Scan(&curNumber); err != nil {
 		return err
 	}
+	if strings.TrimSpace(ext.AuthID) == "" {
+		var cur string
+		_ = s.db.QueryRow(`SELECT auth_id FROM extensions WHERE id = ?`, ext.ID).Scan(&cur)
+		if strings.TrimSpace(cur) == "" {
+			var gErr error
+			if cur, gErr = s.newUniqueAuthID(ext.ID, curNumber); gErr != nil {
+				return gErr
+			}
+		}
+		ext.AuthID = cur
+	}
 	if err := s.validateAuthID(ext.AuthID, ext.ID, curNumber); err != nil {
 		return err
 	}
@@ -805,13 +832,10 @@ func (s *Store) UpdateExtension(ext Extension) error {
 	return err
 }
 
-// SIPAuthID returns the SIP digest username phones must use: the explicit AuthID,
-// or the extension number when none is set.
+// SIPAuthID returns the SIP digest username phones must use. There is deliberately no fallback to
+// the extension number: an empty AuthID means nothing can authenticate or be provisioned.
 func (e Extension) SIPAuthID() string {
-	if a := strings.TrimSpace(e.AuthID); a != "" {
-		return a
-	}
-	return e.Number
+	return strings.TrimSpace(e.AuthID)
 }
 
 // validateAuthID checks a SIP auth ID (empty is allowed and means "use the extension number").
@@ -820,8 +844,11 @@ func (e Extension) SIPAuthID() string {
 // selfNumber is its number, which is always allowed.
 func (s *Store) validateAuthID(authID string, selfID int64, selfNumber string) error {
 	authID = strings.TrimSpace(authID)
-	if authID == "" || authID == selfNumber {
+	if authID == "" {
 		return nil
+	}
+	if authID == selfNumber {
+		return fmt.Errorf("SIP auth ID must differ from the extension number")
 	}
 	if len(authID) < 3 || len(authID) > 64 {
 		return fmt.Errorf("SIP auth ID must be 3-64 characters")
@@ -1374,4 +1401,122 @@ func (s *Store) CreateInboundCIDRule(r InboundCIDRule) (int64, error) {
 func (s *Store) DeleteInboundCIDRule(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM inbound_cid_rules WHERE id = ?`, id)
 	return err
+}
+
+// SetExtensionSIPCredentials rotates both the SIP auth ID and password for an extension by ID.
+// The auth ID is validated like any other (format and uniqueness).
+func (s *Store) SetExtensionSIPCredentials(id int64, authID, secret string) error {
+	var number string
+	if err := s.db.QueryRow(`SELECT number FROM extensions WHERE id = ?`, id).Scan(&number); err != nil {
+		return err
+	}
+	if err := s.validateAuthID(authID, id, number); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE extensions SET auth_id = ?, sip_secret = ? WHERE id = ?`, authID, secret, id)
+	return err
+}
+
+const authIDAlphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+
+// GenerateSIPAuthID returns a random 10-character SIP digest username.
+func GenerateSIPAuthID() (string, error) {
+	b := make([]byte, 10)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate SIP auth ID: %w", err)
+	}
+	for i := range b {
+		b[i] = authIDAlphabet[int(b[i])%len(authIDAlphabet)]
+	}
+	return string(b), nil
+}
+
+// newUniqueAuthID generates an auth ID that passes validation for the given extension.
+func (s *Store) newUniqueAuthID(selfID int64, selfNumber string) (string, error) {
+	for i := 0; i < 10; i++ {
+		cand, err := GenerateSIPAuthID()
+		if err != nil {
+			return "", err
+		}
+		if s.validateAuthID(cand, selfID, selfNumber) == nil {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("could not generate a unique SIP auth ID")
+}
+
+// backfillAuthIDs gives every extension without a SIP auth ID a generated one, so phone configs
+// and registration never fall back to the extension number.
+func (s *Store) backfillAuthIDs() error {
+	rows, err := s.db.Query(`SELECT id, number FROM extensions WHERE auth_id = ''`)
+	if err != nil {
+		return err
+	}
+	type pending struct {
+		id     int64
+		number string
+	}
+	var todo []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.number); err != nil {
+			rows.Close()
+			return err
+		}
+		todo = append(todo, p)
+	}
+	rows.Close()
+	for _, p := range todo {
+		a, err := s.newUniqueAuthID(p.id, p.number)
+		if err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`UPDATE extensions SET auth_id = ? WHERE id = ?`, a, p.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// separateLegacyWebPasswords fixes legacy accounts that have no web password hash and therefore
+// log in to the web UI with their SIP secret. The existing secret becomes the user's bcrypt web
+// password (so their login keeps working) and the SIP secret is replaced with a fresh random one,
+// so the user's password is never written into a phone provisioning file.
+func (s *Store) separateLegacyWebPasswords() error {
+	rows, err := s.db.Query(`SELECT id, sip_secret FROM extensions WHERE web_password_hash = '' AND sip_secret != ''`)
+	if err != nil {
+		return err
+	}
+	type legacy struct {
+		id     int64
+		secret string
+	}
+	var todo []legacy
+	for rows.Next() {
+		var l legacy
+		if err := rows.Scan(&l.id, &l.secret); err != nil {
+			rows.Close()
+			return err
+		}
+		todo = append(todo, l)
+	}
+	rows.Close()
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+	for _, l := range todo {
+		hash, err := bcrypt.GenerateFromPassword([]byte(l.secret), bcrypt.DefaultCost)
+		if err != nil {
+			return err
+		}
+		b := make([]byte, 24)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		for i := range b {
+			b[i] = alphabet[int(b[i])%len(alphabet)]
+		}
+		if _, err := s.db.Exec(`UPDATE extensions SET web_password_hash = ?, sip_secret = ? WHERE id = ?`, string(hash), string(b), l.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

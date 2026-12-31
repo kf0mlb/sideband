@@ -3,6 +3,8 @@ package store
 import (
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestStoreSeedAndStandaloneVoicemail(t *testing.T) {
@@ -138,8 +140,8 @@ func TestExtensionSIPAuthID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetExtensionByNumber: %v", err)
 	}
-	if ext.SIPAuthID() != "1001" {
-		t.Fatalf("expected auth ID to default to extension number, got %q", ext.SIPAuthID())
+	if len(ext.SIPAuthID()) != 10 || ext.SIPAuthID() == "1001" {
+		t.Fatalf("expected seeded extension to be backfilled with a generated auth ID, got %q", ext.SIPAuthID())
 	}
 
 	ext.AuthID = "alice.admin-01"
@@ -162,13 +164,49 @@ func TestExtensionSIPAuthID(t *testing.T) {
 	if _, err := st.CreateExtension(Extension{Number: "1099", SIPSecret: "s", AuthID: "alice.admin-01", Enabled: true}); err == nil {
 		t.Fatalf("expected duplicate auth ID on create to be rejected")
 	}
-	// Clearing returns to the extension number.
+	// Blank on update keeps the current value; blank on create generates one. Never the number.
 	got.AuthID = ""
 	if err := st.UpdateExtension(*got); err != nil {
-		t.Fatalf("clear AuthID: %v", err)
+		t.Fatalf("blank AuthID update: %v", err)
 	}
 	got, _ = st.GetExtensionByNumber("1001")
-	if got.SIPAuthID() != "1001" {
-		t.Fatalf("expected fallback to number, got %q", got.SIPAuthID())
+	if got.AuthID != "alice.admin-01" {
+		t.Fatalf("expected blank update to keep existing auth ID, got %q", got.AuthID)
+	}
+	if _, err := st.CreateExtension(Extension{Number: "1098", SIPSecret: "s", Enabled: true}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	new98, _ := st.GetExtensionByNumber("1098")
+	if len(new98.AuthID) != 10 || new98.AuthID == "1098" {
+		t.Fatalf("expected generated auth ID on create, got %q", new98.AuthID)
+	}
+}
+
+func TestLegacyWebPasswordSeparatedFromSIPSecret(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// Simulate a legacy account: no web hash, user's password stored as the SIP secret.
+	if _, err := st.db.Exec(`UPDATE extensions SET web_password_hash = '', sip_secret = 'doughboy', auth_id = '' WHERE number = '1001'`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st.Close()
+	ext, _ := st.GetExtensionByNumber("1001")
+	if ext.SIPSecret == "doughboy" || len(ext.SIPSecret) != 24 {
+		t.Fatalf("expected SIP secret to be replaced, got %q", ext.SIPSecret)
+	}
+	if ext.WebPasswordHash == "" || len(ext.AuthID) != 10 {
+		t.Fatalf("expected web hash and generated auth ID, got hash=%q auth=%q", ext.WebPasswordHash, ext.AuthID)
+	}
+	if bcrypt.CompareHashAndPassword([]byte(ext.WebPasswordHash), []byte("doughboy")) != nil {
+		t.Fatalf("expected the old password to remain the web login password")
 	}
 }
