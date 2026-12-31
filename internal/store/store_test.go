@@ -126,3 +126,49 @@ func TestLocationReceptionistDerivedAccess(t *testing.T) {
 		t.Fatalf("unexpected accessible locations for 2001: %v (want %d and %d, not %d)", got2001, locA, locShared, locB)
 	}
 }
+
+func TestExtensionSIPAuthID(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	ext, err := st.GetExtensionByNumber("1001")
+	if err != nil {
+		t.Fatalf("GetExtensionByNumber: %v", err)
+	}
+	if ext.SIPAuthID() != "1001" {
+		t.Fatalf("expected auth ID to default to extension number, got %q", ext.SIPAuthID())
+	}
+
+	ext.AuthID = "alice.admin-01"
+	if err := st.UpdateExtension(*ext); err != nil {
+		t.Fatalf("UpdateExtension: %v", err)
+	}
+	got, _ := st.GetExtensionByNumber("1001")
+	if got.AuthID != "alice.admin-01" || got.SIPAuthID() != "alice.admin-01" {
+		t.Fatalf("expected stored auth ID, got %q", got.AuthID)
+	}
+
+	other, _ := st.GetExtensionByNumber("1002")
+	for _, bad := range []string{"alice.admin-01", "1001", "ab", "bad id!"} {
+		other.AuthID = bad
+		if err := st.UpdateExtension(*other); err == nil {
+			t.Fatalf("expected auth ID %q to be rejected", bad)
+		}
+	}
+	// A new extension number may not collide with an existing auth ID.
+	if _, err := st.CreateExtension(Extension{Number: "1099", SIPSecret: "s", AuthID: "alice.admin-01", Enabled: true}); err == nil {
+		t.Fatalf("expected duplicate auth ID on create to be rejected")
+	}
+	// Clearing returns to the extension number.
+	got.AuthID = ""
+	if err := st.UpdateExtension(*got); err != nil {
+		t.Fatalf("clear AuthID: %v", err)
+	}
+	got, _ = st.GetExtensionByNumber("1001")
+	if got.SIPAuthID() != "1001" {
+		t.Fatalf("expected fallback to number, got %q", got.SIPAuthID())
+	}
+}

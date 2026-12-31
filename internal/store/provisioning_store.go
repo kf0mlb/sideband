@@ -11,7 +11,7 @@ const defaultYealinkT54WTemplate = `#!version:1.0.0.1
 account.1.enable = 1
 account.1.label = {{.CallerID}} ({{.Extension}})
 account.1.display_name = {{.CallerID}}
-account.1.auth_name = {{.Extension}}
+account.1.auth_name = {{.AuthID}}
 account.1.user_name = {{.Extension}}
 account.1.password = {{.SIPSecret}}
 account.1.sip_server.1.address = {{.SIPServer}}
@@ -42,11 +42,14 @@ const defaultPolyTemplate = `<?xml version="1.0" encoding="UTF-8" standalone="ye
   <reg reg.1.displayName="{{.CallerID}}"
        reg.1.address="{{.Extension}}"
        reg.1.label="{{.CallerID}} ({{.Extension}})"
-       reg.1.auth.userId="{{.Extension}}"
+       reg.1.auth.userId="{{.AuthID}}"
        reg.1.auth.password="{{.SIPSecret}}"
        reg.1.server.1.address="{{.SIPServer}}"
        reg.1.server.1.port="{{.SIPPort}}"
        reg.1.server.1.transport="{{if eq .TransportCode 2}}TLS{{else if eq .TransportCode 1}}TCPOnly{{else}}UDPOnly{{end}}" />
+{{- if .WallpaperURL}}
+  <bg bg.color.selection="2,1" bg.color.bm.1.name="{{.WallpaperURL}}" />
+{{- end}}
 </polycomConfig>`
 
 const defaultGrandstreamTemplate = `<?xml version="1.0" encoding="UTF-8" ?>
@@ -58,24 +61,16 @@ const defaultGrandstreamTemplate = `<?xml version="1.0" encoding="UTF-8" ?>
     <P270>{{.CallerID}} ({{.Extension}})</P270>
     <P47>{{.SIPServer}}:{{.SIPPort}}</P47>
     <P35>{{.Extension}}</P35>
-    <P36>{{.Extension}}</P36>
+    <P36>{{.AuthID}}</P36>
     <P34>{{.SIPSecret}}</P34>
     <P3>{{.CallerID}}</P3>
     <P130>{{.TransportCode}}</P130>
+{{- if .WallpaperURL}}
+    <P2916>1</P2916>
+    <P2917>{{.WallpaperURL}}</P2917>
+{{- end}}
   </config>
 </gs_provision>`
-
-const defaultCiscoMPPTemplate = `<?xml version="1.0" encoding="UTF-8"?>
-<!-- Sideband PBX Auto-Provisioning for {{.Vendor}} {{.Model}} ({{.MAC}}) -->
-<flat-profile>
-  <Line_Enable_1_>Yes</Line_Enable_1_>
-  <Proxy_1_>{{.SIPServer}}:{{.SIPPort}}</Proxy_1_>
-  <Display_Name_1_>{{.CallerID}}</Display_Name_1_>
-  <User_ID_1_>{{.Extension}}</User_ID_1_>
-  <Password_1_>{{.SIPSecret}}</Password_1_>
-  <Auth_ID_1_>{{.Extension}}</Auth_ID_1_>
-  <SIP_Transport_1_>{{if eq .TransportCode 2}}TLS{{else if eq .TransportCode 1}}TCP{{else}}UDP{{end}}</SIP_Transport_1_>
-</flat-profile>`
 
 const defaultSnomTemplate = `<?xml version="1.0" encoding="utf-8"?>
 <!-- Sideband PBX Auto-Provisioning for {{.Vendor}} {{.Model}} ({{.MAC}}) -->
@@ -84,56 +79,99 @@ const defaultSnomTemplate = `<?xml version="1.0" encoding="utf-8"?>
     <user_active idx="1" perm="RW">on</user_active>
     <user_realname idx="1" perm="RW">{{.CallerID}}</user_realname>
     <user_name idx="1" perm="RW">{{.Extension}}</user_name>
-    <user_pname idx="1" perm="RW">{{.Extension}}</user_pname>
+    <user_pname idx="1" perm="RW">{{.AuthID}}</user_pname>
     <user_pass idx="1" perm="RW">{{.SIPSecret}}</user_pass>
     <user_host idx="1" perm="RW">{{.SIPServer}}:{{.SIPPort}}</user_host>
+{{- if .WallpaperURL}}
+    <custom_bg_image_url perm="RW">{{.WallpaperURL}}</custom_bg_image_url>
+{{- end}}
   </phone-settings>
 </settings>`
 
+// defaultFanvilTemplate uses Fanvil's <VOIP_CONFIG_FILE> format (the same one 3CX generates for
+// X/V-series phones). BLF values follow 3CX's "ext@line/<subtype><ext>" memory-key syntax:
+// bb = BLF with blind transfer + pickup code, f = speed dial, c = call park. Keys are written to
+// Sidekey_Config1 (page 1); the X3U exposes Fkey1-Fkey3 there.
 const defaultFanvilTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 <!-- Sideband PBX Auto-Provisioning for {{.Vendor}} {{.Model}} ({{.MAC}}) -->
-<sysConf>
-  <Version>2.0000000000</Version>
-  <sip>
-    <line index="1">
-      <PhoneNumber>{{.Extension}}</PhoneNumber>
-      <DisplayName>{{.CallerID}}</DisplayName>
-      <RegisterAddr>{{.SIPServer}}</RegisterAddr>
-      <RegisterPort>{{.SIPPort}}</RegisterPort>
-      <RegisterUser>{{.Extension}}</RegisterUser>
-      <RegisterPswd>{{.SIPSecret}}</RegisterPswd>
-      <EnableReg>1</EnableReg>
-      <Transport>{{.TransportCode}}</Transport>
-      <RPort>1</RPort>
-      <KeepAliveType>1</KeepAliveType>
-      <KeepAliveTime>30</KeepAliveTime>
-    </line>
-  </sip>
+<VOIP_CONFIG_FILE>
+<Version>2.0003</Version>
+<GLOBAL_CONFIG_MODULE>
+<CFG_Update_Realtime>1</CFG_Update_Realtime>
+<Host_Name>VOIP</Host_Name>
+</GLOBAL_CONFIG_MODULE>
+<SIP_CONFIG_MODULE>
+<SIP__Port>5060</SIP__Port>
+<SIP_Line_List>
+<SIP_Line_List_Entry>
+<ID>SIP1</ID>
+<Phone_Number>{{.Extension}}</Phone_Number>
+<Display_Name>{{.CallerID}}</Display_Name>
+<Register_Addr>{{.SIPServer}}</Register_Addr>
+<Register_Port>{{.SIPPort}}</Register_Port>
+<Local_Domain>{{.SIPServer}}:{{.SIPPort}}</Local_Domain>
+<Register_User>{{.AuthID}}</Register_User>
+<Register_Pswd>{{.SIPSecret}}</Register_Pswd>
+<Register_TTL>120</Register_TTL>
+<Enable_Reg>1</Enable_Reg>
+<Proxy_Addr></Proxy_Addr>
+<Proxy_Port></Proxy_Port>
+<Proxy_User>{{.AuthID}}</Proxy_User>
+<Proxy_Pswd>{{.SIPSecret}}</Proxy_Pswd>
+<Transport>{{.TransportCode}}</Transport>
+<DTMF_Mode>1</DTMF_Mode>
+<NAT_UDPUpdate>2</NAT_UDPUpdate>
+<NAT_Type>0</NAT_Type>
+<Enable_Rport>1</Enable_Rport>
+<Subscribe>1</Subscribe>
+<Sub_Expire>900</Sub_Expire>
+<Strict_Proxy>1</Strict_Proxy>
+<Direct_Contact>1</Direct_Contact>
+<MWI_Num>*97</MWI_Num>
+<User_Is_Phone>1</User_Is_Phone>
+<Caller_Id_Type>1</Caller_Id_Type>
+<Unreg_Reboot>1</Unreg_Reboot>
+<UnregisterOnBoot>1</UnregisterOnBoot>
+<Enable_MAC_Header>1</Enable_MAC_Header>
+<Enable_Register_MAC>1</Enable_Register_MAC>
+<BLFDialogMatch>1</BLFDialogMatch>
+</SIP_Line_List_Entry>
+</SIP_Line_List>
+</SIP_CONFIG_MODULE>
 {{- if .BLFKeys}}
-  <dsskey>
+<DSSKEY_CONFIG_MODULE>
+<Sidekey_Config1>
 {{- range .BLFKeys}}
-    <internal index="{{.Key}}">
+<Sidekey_Config1_Entry>
+<ID>Fkey{{.Key}}</ID>
 {{- if eq .Type "line"}}
-      <Type>2</Type>
-      <Title>{{.Label}}</Title>
-      <Line>1</Line>
+<Type>2</Type>
+<Value>SIP1</Value>
+<Title>{{.Label}}</Title>
+{{- else if or (eq .Type "speeddial") (eq .Type "intercom")}}
+<Type>1</Type>
+<Value>{{.Value}}@1/f{{.Value}}</Value>
+<Title>{{.Label}}</Title>
+{{- else if eq .Type "park"}}
+<Type>1</Type>
+<Value>{{.Value}}@1/c{{.Value}}</Value>
+<Title>{{.Label}}</Title>
 {{- else}}
-      <Type>1</Type>
-      <SubType>{{if or (eq .Type "speeddial") (eq .Type "intercom")}}1{{else if eq .Type "park"}}4{{else}}2{{end}}</SubType>
-      <Value>{{.Value}}</Value>
-      <Title>{{.Label}}</Title>
-      <Line>1</Line>
+<Type>1</Type>
+<Value>{{.Value}}@1/bb*20{{.Value}}</Value>
+<Title>{{.Label}}</Title>
 {{- end}}
-    </internal>
+</Sidekey_Config1_Entry>
 {{- end}}
-  </dsskey>
+</Sidekey_Config1>
+</DSSKEY_CONFIG_MODULE>
 {{- end}}
 {{- if .WallpaperURL}}
-  <mmi>
-    <BackgroundUrl>{{.WallpaperURL}}</BackgroundUrl>
-  </mmi>
+<AUTOUPDATE_CONFIG_MODULE>
+<Auto_Etc_Url>{{.WallpaperURL}}</Auto_Etc_Url>
+</AUTOUPDATE_CONFIG_MODULE>
 {{- end}}
-</sysConf>`
+</VOIP_CONFIG_FILE>`
 
 func (s *Store) seedProvisioningDefaults() error {
 	builtIns := []struct {
@@ -143,7 +181,6 @@ func (s *Store) seedProvisioningDefaults() error {
 		{"Yealink T46S Default", "yealink", "T46S", defaultYealinkT54WTemplate},
 		{"Poly VVX / Edge Default", "poly", "VVX", defaultPolyTemplate},
 		{"Grandstream GRP/GXP Default", "grandstream", "GRP261x", defaultGrandstreamTemplate},
-		{"Cisco MPP 88xx Default", "cisco", "88xx-MPP", defaultCiscoMPPTemplate},
 		{"Snom D7xx Default", "snom", "D7xx", defaultSnomTemplate},
 		{"Fanvil X3U Default", "fanvil", "X3U", defaultFanvilTemplate},
 		{"Fanvil X4U Default", "fanvil", "X4U", defaultFanvilTemplate},
@@ -158,8 +195,29 @@ func (s *Store) seedProvisioningDefaults() error {
 				tpl.name, tpl.vendor, tpl.model, tpl.body); err != nil {
 				return err
 			}
+		} else {
+			// Upgrade existing built-in templates that don't yet include WallpaperURL.
+			_, _ = s.db.Exec(`UPDATE phone_templates SET config_body = ? WHERE vendor = ? AND model = ? AND config_body NOT LIKE '%WallpaperURL%'`,
+				tpl.body, tpl.vendor, tpl.model)
 		}
 	}
+	// Switch the SIP auth username in existing built-in bodies from the extension number to the
+	// separate AuthID. Idempotent: only rewrites the exact legacy line.
+	for _, r := range [][3]string{
+		{"yealink", "account.1.auth_name = {{.Extension}}", "account.1.auth_name = {{.AuthID}}"},
+		{"poly", `reg.1.auth.userId="{{.Extension}}"`, `reg.1.auth.userId="{{.AuthID}}"`},
+		{"grandstream", "<P36>{{.Extension}}</P36>", "<P36>{{.AuthID}}</P36>"},
+		{"snom", `<user_pname idx="1" perm="RW">{{.Extension}}</user_pname>`, `<user_pname idx="1" perm="RW">{{.AuthID}}</user_pname>`},
+		{"fanvil", "<RegisterUser>{{.Extension}}</RegisterUser>", "<RegisterUser>{{.AuthID}}</RegisterUser>"},
+	} {
+		_, _ = s.db.Exec(`UPDATE phone_templates SET config_body = REPLACE(config_body, ?, ?) WHERE vendor = ? AND config_body LIKE '%' || ? || '%'`,
+			r[1], r[2], r[0], r[1])
+	}
+	// Cisco MPP is no longer a built-in; drop the seeded row unless a phone still uses it.
+	_, _ = s.db.Exec(`DELETE FROM phone_templates WHERE vendor = 'cisco' AND name = 'Cisco MPP 88xx Default'
+		AND id NOT IN (SELECT template_id FROM provisioned_phones)`)
+	// Replace the earlier <sysConf> Fanvil template (not Fanvil's real format) with <VOIP_CONFIG_FILE>.
+	_, _ = s.db.Exec(`UPDATE phone_templates SET config_body = ? WHERE vendor = 'fanvil' AND config_body LIKE '%<sysConf>%'`, defaultFanvilTemplate)
 	// Upgrade legacy Fanvil skeleton (<Enable>1</Enable>) on existing DBs if unmodified.
 	_, _ = s.db.Exec(`UPDATE phone_templates SET config_body = ? WHERE vendor = 'fanvil' AND config_body LIKE '%<Enable>1</Enable>%'`, defaultFanvilTemplate)
 
@@ -261,9 +319,9 @@ func (s *Store) GetProvisionedPhoneByMAC(rawMAC string) (*ProvisionedPhone, *Ext
 	var ext Extension
 	var en int
 	err = s.db.QueryRow(`
-		SELECT id, number, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, blf_keys_json, enabled, created_at
+		SELECT id, number, user_id, location_id, sip_secret, auth_id, caller_id, max_contacts, voicemail_box_id, blf_keys_json, enabled, created_at
 		FROM extensions WHERE id = ?`, p.ExtensionID).
-		Scan(&ext.ID, &ext.Number, &ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.BLFKeysJSON, &en, &ext.CreatedAt)
+		Scan(&ext.ID, &ext.Number, &ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.AuthID, &ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.BLFKeysJSON, &en, &ext.CreatedAt)
 	if err != nil {
 		return nil, nil, nil, err
 	}

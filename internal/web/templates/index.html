@@ -178,7 +178,11 @@
   editPhoneTmpl: {},
   editEmailTmpl: {},
   phoneTemplates: [{{range .PhoneTemplates}}{id:{{.ID}}, name:{{printf "%q" .Name}}, vendor:{{printf "%q" .Vendor}}, model:{{printf "%q" .Model}}},{{end}}],
-  newPhone: { mac: '', vendor: '', model: '', template_id: '', blf_keys: [] },
+  allPhones: [{{range .ProvisionedPhones}}{id:{{.ID}}, mac:'{{.MAC}}', vendor:{{printf "%q" .Vendor}}, model:{{printf "%q" .Model}}, ext_id:'{{.ExtensionID}}', ext_number:'{{.ExtNumber}}', template:{{printf "%q" .TemplateName}}},{{end}}],
+  phonesForExt(extNum) {
+    return (this.allPhones || []).filter(p => String(p.ext_number) === String(extNum || ''));
+  },
+  newPhone: { mac: '', vendor: '', model: '', extension_id: '', template_id: '', blf_keys: [] },
   phoneVendors() {
     const seen = new Set();
     return this.phoneTemplates.map(t => t.vendor).filter(v => v && !seen.has(v.toLowerCase()) && seen.add(v.toLowerCase()));
@@ -186,7 +190,7 @@
   phoneModelsFor(vendor) {
     return this.phoneTemplates.filter(t => t.vendor.toLowerCase() === (vendor || '').toLowerCase());
   },
-  openNewPhone() {
+  openNewPhone(extID = '') {
     const vendors = this.phoneVendors();
     const vendor = vendors[0] || '';
     const models = this.phoneModelsFor(vendor);
@@ -195,6 +199,7 @@
       mac: '',
       vendor,
       model: first ? first.model : '',
+      extension_id: extID ? String(extID) : '',
       template_id: first ? String(first.id) : '',
       blf_keys: []
     };
@@ -378,6 +383,56 @@
   editOutbound: {},
   extModalTab: 'general',
   extStatusTab: 'available',
+  newExtWebPass: '',
+  editExtWebPass: '',
+  showEditSipSecret: false,
+  sipSecretMsg: '',
+  sipSecretErr: false,
+  extSecrets: {},
+  generatePassword(len = 16) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const arr = new Uint32Array(len);
+    (window.crypto || window.msCrypto).getRandomValues(arr);
+    let out = '';
+    for (let i = 0; i < len; i++) out += chars[arr[i] % chars.length];
+    return out;
+  },
+  copyText(txt) {
+    if (!txt) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).catch(() => {});
+    }
+  },
+  openNewExt() {
+    this.newExtWebPass = this.generatePassword(16);
+    this.modal = 'new-ext';
+  },
+  async regenerateSipSecret() {
+    if (!this.editExt || !this.editExt.id) return;
+    if (!confirm('Regenerate SIP password for extension ' + this.editExt.number + '? Provisioned phones will need to sync to use the new password.')) return;
+    this.sipSecretMsg = '';
+    this.sipSecretErr = false;
+    try {
+      const fd = new FormData();
+      fd.append('id', this.editExt.id);
+      const r = await fetch('/extensions/regenerate-sip-secret', { method: 'POST', body: fd });
+      if (!r.ok) {
+        this.sipSecretErr = true;
+        this.sipSecretMsg = await r.text();
+        return;
+      }
+      const d = await r.json();
+      if (d.sip_secret) {
+        this.editExt.secret = d.sip_secret;
+        this.extSecrets[String(this.editExt.id)] = d.sip_secret;
+        this.showEditSipSecret = true;
+        this.sipSecretMsg = 'SIP password regenerated. Sync provisioned phones to apply.';
+      }
+    } catch (e) {
+      this.sipSecretErr = true;
+      this.sipSecretMsg = 'Failed to regenerate SIP password.';
+    }
+  },
   teamMenuExt: null,
   teamProfile: {},
   allInboundDIDs: [{{range .InboundRoutes}}{ id:'{{.ID}}', name:'{{.Name}}', did:'{{.DIDPattern}}', trunk_id:'{{if .TrunkID}}{{.TrunkID}}{{end}}', dest:'{{.DestinationID}}' },{{end}}],
@@ -470,7 +525,11 @@
       const parsedBLF = JSON.parse(raw.blf_keys_json || '[]');
       if (Array.isArray(parsedBLF)) blf_keys = parsedBLF;
     } catch {}
-    this.editExt = { ...raw, voicemail_enabled: !!raw.voicemail_enabled, assigned_dids: assigned, did_q: '', fwd, sched, blf_keys, vm_pin: vm.pin, vm_email_mode: vm.email_mode, vm_greeting_mode: vm.greeting_mode, vm_greeting_prompt_id: vm.greeting_prompt_id, vm_tts_text: vm.tts_text };
+    this.editExt = { ...raw, secret: this.extSecrets[String(raw.id)] || raw.secret, voicemail_enabled: !!raw.voicemail_enabled, assigned_dids: assigned, did_q: '', fwd, sched, blf_keys, vm_pin: vm.pin, vm_email_mode: vm.email_mode, vm_greeting_mode: vm.greeting_mode, vm_greeting_prompt_id: vm.greeting_prompt_id, vm_tts_text: vm.tts_text };
+    this.editExtWebPass = '';
+    this.showEditSipSecret = false;
+    this.sipSecretMsg = '';
+    this.sipSecretErr = false;
     this.extModalTab = 'general';
     this.extStatusTab = 'available';
     this.modal = 'edit-ext';
@@ -1295,7 +1354,7 @@
         <div class="card-header">
           <h2>Extensions (4-Digit Standard)</h2>
           <div style="display:flex;gap:0.5rem">
-            <button class="btn" @click="modal='new-ext'">+ New Extension</button>
+            <button class="btn" @click="openNewExt()">+ New Extension</button>
           </div>
         </div>
         <table>
@@ -1312,7 +1371,7 @@
               <td>{{.LocationName}}</td>
               <td>
                 <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem"
-                  @click="openEditExt({id:'{{.ID}}', number:'{{.Number}}', first:{{printf "%q" .FirstName}}, last:{{printf "%q" .LastName}}, role:'{{.Role}}', email:{{printf "%q" .Email}}, mobile:{{printf "%q" .MobileNumber}}, did:'{{.AssignedDID}}', cid:'{{.OutboundCID}}', secret:{{printf "%q" .SIPSecret}}, caller_id:{{printf "%q" .CallerID}}, location_id:'{{if .LocationID}}{{.LocationID}}{{end}}', voicemail_box_id:'{{if .VoicemailBoxID}}{{.VoicemailBoxID}}{{end}}', voicemail_enabled:{{.VoicemailEnabled}}, record_calls_mode:'{{if .RecordCallsMode}}{{.RecordCallsMode}}{{else}}off{{end}}', forwarding_json:{{printf "%q" .ForwardingJSON}}, schedule_json:{{printf "%q" .ScheduleJSON}}, blf_keys_json:{{printf "%q" .BLFKeysJSON}}})">Edit</button>
+                  @click="openEditExt({id:'{{.ID}}', number:'{{.Number}}', first:{{printf "%q" .FirstName}}, last:{{printf "%q" .LastName}}, role:'{{.Role}}', email:{{printf "%q" .Email}}, mobile:{{printf "%q" .MobileNumber}}, did:'{{.AssignedDID}}', cid:'{{.OutboundCID}}', secret:{{printf "%q" .SIPSecret}}, auth_id:{{printf "%q" .AuthID}}, caller_id:{{printf "%q" .CallerID}}, location_id:'{{if .LocationID}}{{.LocationID}}{{end}}', voicemail_box_id:'{{if .VoicemailBoxID}}{{.VoicemailBoxID}}{{end}}', voicemail_enabled:{{.VoicemailEnabled}}, record_calls_mode:'{{if .RecordCallsMode}}{{.RecordCallsMode}}{{else}}off{{end}}', forwarding_json:{{printf "%q" .ForwardingJSON}}, schedule_json:{{printf "%q" .ScheduleJSON}}, blf_keys_json:{{printf "%q" .BLFKeysJSON}}})">Edit</button>
                 <form method="POST" action="/extensions/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Delete</button>
@@ -2099,7 +2158,15 @@
       <div class="modal-header"><h3>New Extension (4-Digit)</h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/extensions/create">
         <div class="field"><label>Extension Number (4 digits)</label><input name="number" placeholder="1003" pattern="\d{4}" maxlength="4" required /></div>
-        <div class="field"><label>SIP Secret</label><input name="sip_secret" placeholder="Strong secret" required /></div>
+        <div class="field">
+          <label>User Password (Auto-Generated)</label>
+          <div style="display:flex;gap:0.35rem;align-items:center">
+            <input name="web_password" x-model="newExtWebPass" readonly required style="font-family:monospace" />
+            <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="copyText(newExtWebPass)" title="Copy password">Copy</button>
+            <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="newExtWebPass = generatePassword(16)" title="Regenerate password">↻</button>
+          </div>
+          <div style="font-size:0.74rem;color:var(--muted);margin-top:0.2rem">User can change this after login. SIP password is auto-generated separately.</div>
+        </div>
         <div class="field"><label>First Name</label><input name="first_name" placeholder="Jane" required /></div>
         <div class="field"><label>Last Name</label><input name="last_name" placeholder="Doe" required /></div>
         <div class="field"><label>Email Address</label><input name="email" type="email" placeholder="jane@example.com" /></div>
@@ -2163,7 +2230,15 @@
           </div>
           <div class="field"><label>Outbound Caller ID</label><input name="outbound_cid" x-model="editExt.cid" /></div>
           <div class="field"><label>Caller ID Display</label><input name="caller_id" x-model="editExt.caller_id" /></div>
-          <div class="field"><label>SIP Secret</label><input name="sip_secret" x-model="editExt.secret" required /></div>
+          <div class="field span-2">
+            <label>Reset User Password (Web Login)</label>
+            <div style="display:flex;gap:0.35rem;align-items:center">
+              <input name="web_password" x-model="editExtWebPass" placeholder="Leave blank to keep current password" minlength="8" style="font-family:monospace" />
+              <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.65rem;font-size:0.78rem" @click="editExtWebPass = generatePassword(16)">Generate</button>
+              <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.65rem;font-size:0.78rem" x-show="editExtWebPass" @click="copyText(editExtWebPass)">Copy</button>
+            </div>
+            <div style="font-size:0.74rem;color:var(--muted);margin-top:0.2rem">Separate from SIP password. Users can also change their own password in My Settings.</div>
+          </div>
           <div class="field span-2">
             <label>Assigned DID Numbers</label>
             <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
@@ -2314,8 +2389,63 @@
         </div>
 
         <!-- TAB 4: IP PHONE -->
-        <div x-show="extModalTab==='ip_phone'" style="padding:1rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.88rem">
-          Hardware IP Phone settings (MAC provisioning, codecs, and line keys) will be expanded here when configuring phones.
+        <div x-show="extModalTab==='ip_phone'">
+          <div style="padding:0.75rem;border:1px solid var(--border);border-radius:8px;margin-bottom:0.9rem;background:var(--bg-subtle, rgba(255,255,255,0.02))">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
+              <strong style="font-size:0.9rem">SIP Credentials</strong>
+              <span style="font-size:0.75rem;color:var(--muted)">Auto-generated (separate from user web password)</span>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>SIP Auth ID <span style="color:var(--muted);font-weight:normal">(digest username)</span></label>
+                <input name="auth_id" x-model="editExt.auth_id" :placeholder="editExt.number" pattern="[A-Za-z0-9._\-]{3,64}" title="3-64 characters: letters, digits, . _ -" style="font-family:monospace" />
+                <div style="font-size:0.74rem;color:var(--muted);margin-top:0.2rem">Leave blank to use the extension number (<span x-text="editExt.number"></span>). The phone's user/extension ID is always the extension number. After changing, save and re-sync the phone.</div>
+              </div>
+              <div class="field">
+                <label>SIP Password</label>
+                <div style="display:flex;gap:0.35rem;align-items:center">
+                  <input :type="showEditSipSecret ? 'text' : 'password'" :value="editExt.secret" readonly style="font-family:monospace" />
+                  <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="showEditSipSecret = !showEditSipSecret" x-text="showEditSipSecret ? 'Hide' : 'Show'"></button>
+                  <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="copyText(editExt.secret)">Copy</button>
+                  <button type="button" class="btn-secondary" style="width:auto;padding:0.42rem 0.6rem;font-size:0.78rem" @click="regenerateSipSecret()">Regenerate</button>
+                </div>
+              </div>
+            </div>
+            <div x-show="sipSecretMsg" x-text="sipSecretMsg" :style="sipSecretErr ? 'color:var(--danger);font-size:0.8rem;margin-top:0.4rem' : 'color:var(--accent);font-size:0.8rem;margin-top:0.4rem'"></div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.65rem;gap:0.5rem;flex-wrap:wrap">
+            <div>
+              <strong style="font-size:0.9rem">Assigned Hardware IP Phones</strong>
+              <div style="font-size:0.8rem;color:var(--muted)">Provisioning base URL: <code x-text="window.location.origin + '/prov/'"></code></div>
+            </div>
+            {{if .Can.ManageSettings}}
+            <button type="button" class="btn-secondary" style="width:auto;padding:0.3rem 0.65rem;font-size:0.8rem" @click="openNewPhone(editExt.id)">+ Provision Phone</button>
+            {{end}}
+          </div>
+          <template x-if="phonesForExt(editExt.number).length === 0">
+            <div style="padding:0.85rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.85rem">No hardware phones assigned to extension <strong x-text="editExt.number"></strong> yet.</div>
+          </template>
+          <table x-show="phonesForExt(editExt.number).length > 0">
+            <thead><tr><th>MAC</th><th>Model</th><th>Template</th><th>Config</th><th>Actions</th></tr></thead>
+            <tbody>
+              <template x-for="p in phonesForExt(editExt.number)" :key="p.id">
+                <tr>
+                  <td><code x-text="p.mac"></code></td>
+                  <td x-text="p.vendor + ' ' + p.model"></td>
+                  <td x-text="p.template"></td>
+                  <td><a :href="'/prov/' + p.mac + '.cfg'" target="_blank" style="color:var(--accent)" x-text="'/prov/' + p.mac + '.cfg ↗'"></a></td>
+                  <td style="display:flex;gap:0.35rem;align-items:center">
+                    {{if .Can.ManageSettings}}
+                    <button type="button" class="btn-secondary" style="padding:0.22rem 0.5rem;font-size:0.78rem" @click="const fd=new FormData();fd.append('extension',editExt.number);fd.append('reboot','false');fetch('/phones/sync',{method:'POST',body:fd}).then(r=>r.json()).then(d=>alert('Check-sync sent to '+d.notified+' device(s)'))">Sync</button>
+                    <button type="button" class="btn-secondary" style="padding:0.22rem 0.5rem;font-size:0.78rem" @click="if(confirm('Reboot ' + editExt.number + ' (' + p.mac + ')?')){const fd=new FormData();fd.append('extension',editExt.number);fd.append('reboot','true');fetch('/phones/sync',{method:'POST',body:fd}).then(r=>r.json()).then(d=>alert('Reboot check-sync sent to '+d.notified+' device(s)'))}">Reboot</button>
+                    <button type="button" class="btn-danger" style="padding:0.22rem 0.5rem;font-size:0.78rem" @click="if(confirm('Remove phone ' + p.mac + '?')){const fd=new FormData();fd.append('id',p.id);fetch('/phones/delete',{method:'POST',body:fd}).then(()=>location.reload())}">Del</button>
+                    {{end}}
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
         </div>
 
         <!-- TAB 5: BLF -->
@@ -3371,7 +3501,7 @@
         <input type="hidden" name="blf_keys_json" :value="blfKeysJSON()" />
         <div class="field"><label>MAC Address</label><input name="mac" x-model="newPhone.mac" placeholder="80:5E:C0:11:22:33" required /></div>
         <div class="field"><label>Assign Extension</label>
-          <select name="extension_id" required>{{range .Extensions}}<option value="{{.ID}}">{{.Number}} ({{.CallerID}})</option>{{end}}</select>
+          <select name="extension_id" x-model="newPhone.extension_id" required><option value="">-- Select Extension --</option>{{range .Extensions}}<option value="{{.ID}}">{{.Number}} ({{.CallerID}})</option>{{end}}</select>
         </div>
         <div class="field"><label>Vendor</label>
           <select name="vendor" x-model="newPhone.vendor" @change="onPhoneVendorChange()" required>

@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/extensions/create", s.requirePerm(security.PermManageUsers, s.handleCreateExtension))
 	mux.HandleFunc("/extensions/update", s.requirePerm(security.PermManageUsers, s.handleUpdateExtension))
 	mux.HandleFunc("/extensions/delete", s.requirePerm(security.PermManageUsers, s.handleDeleteExtension))
+	mux.HandleFunc("/extensions/regenerate-sip-secret", s.requirePerm(security.PermManageUsers, s.handleRegenerateSIPSecret))
 	mux.HandleFunc("/trunks/create", s.requirePerm(security.PermManageTrunks, s.handleCreateTrunk))
 	mux.HandleFunc("/trunks/update", s.requirePerm(security.PermManageTrunks, s.handleUpdateTrunk))
 	mux.HandleFunc("/trunks/delete", s.requirePerm(security.PermManageTrunks, s.handleDeleteTrunk))
@@ -305,9 +306,11 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		queues, _ = s.store.ListCallQueues()
 		confRooms, _ = s.store.ListConferenceRooms()
 	}
-	if canManageSettings {
+	if canManageSettings || canManageUsers {
 		phones, _ = s.store.ListProvisionedPhones()
 		phoneTemplates, _ = s.store.ListPhoneTemplates()
+	}
+	if canManageSettings {
 		emailTemplates, _ = s.store.ListEmailTemplates()
 	}
 	if canManageSecurity {
@@ -471,7 +474,28 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 			recMode = "off"
 		}
 	}
-	_, err := s.store.CreateExtension(store.Extension{
+	sipSecret, err := generateSIPSecret()
+	if err != nil {
+		http.Error(w, "failed to generate SIP secret", http.StatusInternalServerError)
+		return
+	}
+	webPass := r.FormValue("web_password")
+	if webPass == "" {
+		webPass, err = generateWebPassword()
+		if err != nil {
+			http.Error(w, "failed to generate user password", http.StatusInternalServerError)
+			return
+		}
+	} else if len(webPass) < 8 {
+		http.Error(w, "user password must be at least 8 characters", http.StatusBadRequest)
+		return
+	}
+	webPassHash, err := hashWebPassword(webPass)
+	if err != nil {
+		http.Error(w, "failed to hash user password", http.StatusInternalServerError)
+		return
+	}
+	_, err = s.store.CreateExtension(store.Extension{
 		Number:           r.FormValue("number"),
 		FirstName:        r.FormValue("first_name"),
 		LastName:         r.FormValue("last_name"),
@@ -480,7 +504,9 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 		AssignedDID:      r.FormValue("assigned_did"),
 		OutboundCID:      r.FormValue("outbound_cid"),
 		Role:             r.FormValue("role"),
-		SIPSecret:        r.FormValue("sip_secret"),
+		SIPSecret:        sipSecret,
+		AuthID:           strings.TrimSpace(r.FormValue("auth_id")),
+		WebPasswordHash:  webPassHash,
 		CallerID:         r.FormValue("caller_id"),
 		LocationID:       locID,
 		VoicemailBoxID:   vmID,
@@ -494,7 +520,7 @@ func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.store.InsertAuditLog("admin", "create_extension", r.FormValue("number"), "")
+	s.store.InsertAuditLog(actor.Number, "create_extension", r.FormValue("number"), "")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -509,7 +535,8 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
-	if existing, err := s.store.GetExtensionByID(id); err == nil {
+	existing, existingErr := s.store.GetExtensionByID(id)
+	if existingErr == nil {
 		if !security.CanManageRole(security.Role(actor.Role), security.Role(existing.Role)) {
 			http.Error(w, "Forbidden: cannot modify an extension with a higher role", http.StatusForbidden)
 			return
@@ -519,6 +546,20 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 	if targetRole != "" && !security.CanManageRole(security.Role(actor.Role), targetRole) {
 		http.Error(w, "Forbidden: cannot assign a role higher than your own", http.StatusForbidden)
 		return
+	}
+	webPass := r.FormValue("web_password")
+	var webPassHash string
+	if webPass != "" {
+		if len(webPass) < 8 {
+			http.Error(w, "user password must be at least 8 characters", http.StatusBadRequest)
+			return
+		}
+		var err error
+		webPassHash, err = hashWebPassword(webPass)
+		if err != nil {
+			http.Error(w, "failed to hash user password", http.StatusInternalServerError)
+			return
+		}
 	}
 	var locID, vmID *int64
 	if v, err := strconv.ParseInt(r.FormValue("location_id"), 10, 64); err == nil && v > 0 {
@@ -543,8 +584,16 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 			assignedDID = strings.TrimSpace(parts[0])
 		}
 	}
+	authID := ""
+	if existingErr == nil {
+		authID = existing.AuthID
+	}
+	if r.Form.Has("auth_id") {
+		authID = strings.TrimSpace(r.FormValue("auth_id"))
+	}
 	if err := s.store.UpdateExtension(store.Extension{
 		ID:               id,
+		AuthID:           authID,
 		FirstName:        r.FormValue("first_name"),
 		LastName:         r.FormValue("last_name"),
 		Email:            r.FormValue("email"),
@@ -552,7 +601,6 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 		AssignedDID:      assignedDID,
 		OutboundCID:      r.FormValue("outbound_cid"),
 		Role:             r.FormValue("role"),
-		SIPSecret:        r.FormValue("sip_secret"),
 		CallerID:         r.FormValue("caller_id"),
 		LocationID:       locID,
 		VoicemailBoxID:   vmID,
@@ -565,6 +613,13 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if webPassHash != "" && existingErr == nil {
+		if err := s.store.SetExtensionWebPassword(existing.Number, webPassHash); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.store.InsertAuditLog(actor.Number, "reset_web_password", "extension:"+existing.Number, "Admin updated user web password")
 	}
 	if r.Form.Has("assigned_dids") {
 		_ = s.store.SetExtensionDIDs(id, assignedDIDs)
@@ -592,8 +647,49 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.store.InsertAuditLog("admin", "update_extension", strconv.FormatInt(id, 10), "")
+	s.store.InsertAuditLog(actor.Number, "update_extension", strconv.FormatInt(id, 10), "")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleRegenerateSIPSecret(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	actor, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("id")), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid extension id", http.StatusBadRequest)
+		return
+	}
+	existing, err := s.store.GetExtensionByID(id)
+	if err != nil {
+		http.Error(w, "extension not found", http.StatusNotFound)
+		return
+	}
+	if !security.CanManageRole(security.Role(actor.Role), security.Role(existing.Role)) {
+		http.Error(w, "Forbidden: cannot modify an extension with a higher role", http.StatusForbidden)
+		return
+	}
+	newSecret, err := generateSIPSecret()
+	if err != nil {
+		http.Error(w, "failed to generate SIP secret", http.StatusInternalServerError)
+		return
+	}
+	if err := s.store.SetExtensionSIPSecret(existing.ID, newSecret); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.store.InsertAuditLog(actor.Number, "regenerate_sip_secret", "extension:"+existing.Number, "Regenerated SIP password")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":         true,
+		"sip_secret": newSecret,
+	})
 }
 
 func (s *Server) handleDeleteExtension(w http.ResponseWriter, r *http.Request) {
@@ -949,8 +1045,10 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("#!version:1.0.0.1\n# Sideband PBX Common Boot Config\n"))
 		return
 	}
+	clientIP := clientIPFromRequest(r)
 	phone, ext, tmpl, err := s.store.GetProvisionedPhoneByMAC(mac)
 	if err != nil {
+		s.store.InsertEventLog("warn", "provisioning", fmt.Sprintf("Unknown phone MAC %s requested %s from %s", mac, r.URL.Path, clientIP))
 		http.NotFound(w, r)
 		return
 	}
@@ -966,9 +1064,11 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 	wallpaperURL := scheme + "://" + r.Host + "/prov/wallpaper.jpg"
 	rendered, err := provisioning.RenderPhoneConfig(phone, ext, tmpl, host, 5060, "udp", dirURL, wallpaperURL)
 	if err != nil {
+		s.store.InsertEventLog("error", "provisioning", fmt.Sprintf("Failed rendering %s config for ext %s (MAC %s): %v", phone.Vendor, ext.Number, phone.MAC, err))
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.store.InsertEventLog("info", "provisioning", fmt.Sprintf("Served %s %s config for ext %s (MAC %s) to %s", phone.Vendor, phone.Model, ext.Number, phone.MAC, clientIP))
 	if strings.HasPrefix(strings.TrimSpace(rendered), "<") {
 		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	} else {

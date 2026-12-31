@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -242,5 +243,159 @@ func TestSecurityRedactionIDORAndRoleEscalation(t *testing.T) {
 	phone, _, tmpl, err := st.GetProvisionedPhoneByMAC("001565aabbcc")
 	if err != nil || phone.Vendor != "poly" || tmpl.Vendor != "poly" {
 		t.Fatalf("expected Poly phone & template, got phone=%+v tmpl=%+v err=%v", phone, tmpl, err)
+	}
+}
+
+func TestSeparateSIPAndUserPasswordFlow(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := NewServer("", config.Default(), st, nil, nil)
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+	h := srv.Handler()
+	cookieFor := func(ext string) *http.Cookie {
+		return &http.Cookie{
+			Name:  sessionCookieName,
+			Value: srv.signSession(ext, time.Now().Add(time.Hour)),
+		}
+	}
+
+	// 1. Create extension: SIP secret is always auto-generated (manual sip_secret ignored),
+	//    and web_password is hashed separately into WebPasswordHash.
+	form := url.Values{
+		"number":       {"1050"},
+		"first_name":   {"Carol"},
+		"last_name":    {"Tester"},
+		"role":         {"user"},
+		"sip_secret":   {"manual-should-be-ignored"},
+		"web_password": {"CarolWebPass123"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/extensions/create", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(cookieFor("1001"))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 creating extension, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	ext, err := st.GetExtensionByNumber("1050")
+	if err != nil {
+		t.Fatalf("GetExtensionByNumber failed: %v", err)
+	}
+	if ext.SIPSecret == "" || ext.SIPSecret == "manual-should-be-ignored" || len(ext.SIPSecret) != 24 {
+		t.Fatalf("expected 24-char auto-generated SIPSecret, got %q", ext.SIPSecret)
+	}
+	if ext.WebPasswordHash == "" {
+		t.Fatalf("expected WebPasswordHash to be populated")
+	}
+	if !verifyExtensionPassword(ext, "CarolWebPass123") {
+		t.Fatalf("expected web password to verify")
+	}
+	if verifyExtensionPassword(ext, ext.SIPSecret) {
+		t.Fatalf("expected SIPSecret to be rejected for web login")
+	}
+	origSIP := ext.SIPSecret
+
+	// 2. Create extension with blank web_password also auto-generates both secrets.
+	form = url.Values{
+		"number":     {"1051"},
+		"first_name": {"Dave"},
+		"last_name":  {"Auto"},
+		"role":       {"user"},
+	}
+	req = httptest.NewRequest(http.MethodPost, "/extensions/create", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(cookieFor("1001"))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 creating extension with auto web password, got %d: %s", rec.Code, rec.Body.String())
+	}
+	extAuto, err := st.GetExtensionByNumber("1051")
+	if err != nil || len(extAuto.SIPSecret) != 24 || extAuto.WebPasswordHash == "" {
+		t.Fatalf("expected auto-generated SIPSecret and WebPasswordHash, got ext=%+v err=%v", extAuto, err)
+	}
+	if verifyExtensionPassword(extAuto, extAuto.SIPSecret) {
+		t.Fatalf("expected auto-generated web password to differ from SIPSecret")
+	}
+
+	// 3. Update extension: manual sip_secret is ignored; web_password can be reset independently.
+	form = url.Values{
+		"id":           {strconv.FormatInt(ext.ID, 10)},
+		"first_name":   {"Carol"},
+		"last_name":    {"Updated"},
+		"role":         {"user"},
+		"sip_secret":   {"tried-to-overwrite"},
+		"web_password": {"NewWebPass456"},
+	}
+	req = httptest.NewRequest(http.MethodPost, "/extensions/update", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(cookieFor("1001"))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 updating extension, got %d: %s", rec.Code, rec.Body.String())
+	}
+	ext, _ = st.GetExtensionByNumber("1050")
+	if ext.SIPSecret != origSIP {
+		t.Fatalf("expected SIPSecret to remain unchanged on update, got %q want %q", ext.SIPSecret, origSIP)
+	}
+	if !verifyExtensionPassword(ext, "NewWebPass456") || verifyExtensionPassword(ext, "CarolWebPass123") {
+		t.Fatalf("expected updated web password to take effect")
+	}
+
+	// 4. Regenerate SIP secret via dedicated endpoint: rotates SIPSecret without touching web password.
+	form = url.Values{"id": {strconv.FormatInt(ext.ID, 10)}}
+	req = httptest.NewRequest(http.MethodPost, "/extensions/regenerate-sip-secret", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(cookieFor("1001"))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 regenerating SIP secret, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK        bool   `json:"ok"`
+		SIPSecret string `json:"sip_secret"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode regenerate response failed: %v", err)
+	}
+	if !resp.OK || len(resp.SIPSecret) != 24 || resp.SIPSecret == origSIP {
+		t.Fatalf("unexpected regenerated SIP secret response: %+v", resp)
+	}
+	ext, _ = st.GetExtensionByNumber("1050")
+	if ext.SIPSecret != resp.SIPSecret {
+		t.Fatalf("expected stored SIPSecret %q to match response %q", ext.SIPSecret, resp.SIPSecret)
+	}
+	if !verifyExtensionPassword(ext, "NewWebPass456") {
+		t.Fatalf("expected web password to remain valid after SIP secret regeneration")
+	}
+
+	// 5. Role hierarchy enforced on SIP secret regeneration.
+	_, err = st.CreateExtension(store.Extension{Number: "1052", Role: "location_admin", SIPSecret: "s1052", Enabled: true})
+	if err != nil {
+		t.Fatalf("create location_admin failed: %v", err)
+	}
+	ownerExt, _ := st.GetExtensionByNumber("1001")
+	form = url.Values{"id": {strconv.FormatInt(ownerExt.ID, 10)}}
+	req = httptest.NewRequest(http.MethodPost, "/extensions/regenerate-sip-secret", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(cookieFor("1052"))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when location_admin tries to regenerate system_owner SIP secret, got %d", rec.Code)
 	}
 }

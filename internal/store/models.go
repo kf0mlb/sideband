@@ -85,6 +85,7 @@ type Extension struct {
 	UserID           *int64    `json:"user_id"`
 	LocationID       *int64    `json:"location_id"`
 	SIPSecret        string    `json:"-"`
+	AuthID           string    `json:"auth_id"` // SIP digest username; empty means "use Number"
 	WebPasswordHash  string    `json:"-"`
 	TOTPSecret       string    `json:"-"`
 	TOTPEnabled      bool      `json:"totp_enabled"`

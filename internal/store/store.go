@@ -413,6 +413,7 @@ CREATE TABLE IF NOT EXISTS extension_dids (
 	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN from_extensions TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN number_length INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE outbound_routes ADD COLUMN failover_trunk_id INTEGER REFERENCES trunks(id) ON DELETE SET NULL`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN auth_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN presence_status TEXT NOT NULL DEFAULT 'available'`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN forward_no_answer TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN forward_busy TEXT NOT NULL DEFAULT ''`)
@@ -538,7 +539,7 @@ func (s *Store) seedDefaults() error {
 func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	row := s.db.QueryRow(`
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
-		       e.user_id, e.location_id, e.sip_secret, e.web_password_hash, e.totp_secret, e.totp_enabled, e.caller_id,
+		       e.user_id, e.location_id, e.sip_secret, e.auth_id, e.web_password_hash, e.totp_secret, e.totp_enabled, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy,
 		       e.forwarding_json, e.schedule_json, e.blf_keys_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
@@ -550,7 +551,7 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	var totpEnabledInt, vmEnabledInt, recInt, enabledInt int
 	err := row.Scan(
 		&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
-		&ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.WebPasswordHash, &ext.TOTPSecret, &totpEnabledInt,
+		&ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.AuthID, &ext.WebPasswordHash, &ext.TOTPSecret, &totpEnabledInt,
 		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy,
 		&ext.ForwardingJSON, &ext.ScheduleJSON, &ext.BLFKeysJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
 		&ext.UserName, &ext.LocationName,
@@ -587,6 +588,12 @@ func (s *Store) SetExtensionWebPassword(number, hash string) error {
 	return err
 }
 
+// SetExtensionSIPSecret rotates the SIP authentication secret for an extension by ID.
+func (s *Store) SetExtensionSIPSecret(id int64, secret string) error {
+	_, err := s.db.Exec(`UPDATE extensions SET sip_secret = ? WHERE id = ?`, secret, id)
+	return err
+}
+
 // SetExtensionTOTP updates the TOTP secret and enabled state for an extension.
 func (s *Store) SetExtensionTOTP(number, secret string, enabled bool) error {
 	en := 0
@@ -607,7 +614,7 @@ func (s *Store) SetExtensionForwardNoAnswer(number, target string) error {
 func (s *Store) ListExtensions() ([]Extension, error) {
 	rows, err := s.db.Query(`
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
-		       e.user_id, e.location_id, e.sip_secret, e.web_password_hash, e.totp_secret, e.totp_enabled, e.caller_id,
+		       e.user_id, e.location_id, e.sip_secret, e.auth_id, e.web_password_hash, e.totp_secret, e.totp_enabled, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy,
 		       e.forwarding_json, e.schedule_json, e.blf_keys_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
@@ -626,7 +633,7 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 		var totpEnabledInt, vmEnabledInt, recInt, enabledInt int
 		if err := rows.Scan(
 			&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
-			&ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.WebPasswordHash, &ext.TOTPSecret, &totpEnabledInt,
+			&ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.AuthID, &ext.WebPasswordHash, &ext.TOTPSecret, &totpEnabledInt,
 			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy,
 			&ext.ForwardingJSON, &ext.ScheduleJSON, &ext.BLFKeysJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
 			&ext.UserName, &ext.LocationName,
@@ -682,11 +689,18 @@ func (s *Store) CreateExtension(ext Extension) (int64, error) {
 	if ext.Enabled {
 		enabled = 1
 	}
+	if err := s.validateAuthID(ext.AuthID, 0, ext.Number); err != nil {
+		return 0, err
+	}
+	var authClash int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM extensions WHERE auth_id = ?`, ext.Number).Scan(&authClash); err == nil && authClash > 0 {
+		return 0, fmt.Errorf("extension number %q is already used as another extension's SIP auth ID", ext.Number)
+	}
 	res, err := s.db.Exec(`
-		INSERT INTO extensions (number, first_name, last_name, email, mobile_number, assigned_did, outbound_cid, role, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, forwarding_json, schedule_json, voicemail_enabled, record_calls_mode, record_calls, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO extensions (number, first_name, last_name, email, mobile_number, assigned_did, outbound_cid, role, user_id, location_id, sip_secret, auth_id, web_password_hash, caller_id, max_contacts, voicemail_box_id, forwarding_json, schedule_json, voicemail_enabled, record_calls_mode, record_calls, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ext.Number, ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID, ext.Role,
-		ext.UserID, ext.LocationID, ext.SIPSecret, ext.CallerID, ext.MaxContacts, ext.VoicemailBoxID, ext.ForwardingJSON, ext.ScheduleJSON, vmEnabled, ext.RecordCallsMode, rec, enabled)
+		ext.UserID, ext.LocationID, ext.SIPSecret, ext.AuthID, ext.WebPasswordHash, ext.CallerID, ext.MaxContacts, ext.VoicemailBoxID, ext.ForwardingJSON, ext.ScheduleJSON, vmEnabled, ext.RecordCallsMode, rec, enabled)
 	if err != nil {
 		return 0, err
 	}
@@ -769,19 +783,63 @@ func (s *Store) UpdateExtension(ext Extension) error {
 	if blfJSON == "" {
 		blfJSON = "[]"
 	}
+	var curNumber string
+	if err := s.db.QueryRow(`SELECT number FROM extensions WHERE id = ?`, ext.ID).Scan(&curNumber); err != nil {
+		return err
+	}
+	if err := s.validateAuthID(ext.AuthID, ext.ID, curNumber); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`
 		UPDATE extensions
 		SET first_name = ?, last_name = ?, email = ?, mobile_number = ?, assigned_did = ?, outbound_cid = ?, role = ?,
-		    location_id = ?, sip_secret = ?, caller_id = ?, voicemail_box_id = ?,
+		    location_id = ?, auth_id = ?, caller_id = ?, voicemail_box_id = ?,
 		    forwarding_json = ?, schedule_json = ?, blf_keys_json = ?, voicemail_enabled = ?, record_calls_mode = ?, record_calls = ?
 		WHERE id = ?`,
 		ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID, ext.Role,
-		ext.LocationID, ext.SIPSecret, ext.CallerID, ext.VoicemailBoxID,
+		ext.LocationID, ext.AuthID, ext.CallerID, ext.VoicemailBoxID,
 		ext.ForwardingJSON, ext.ScheduleJSON, blfJSON, vmEnabled, ext.RecordCallsMode, rec, ext.ID)
 	if err == nil && ext.VoicemailBoxID == nil {
 		s.ensurePersonalVoicemailBox(ext.ID, ext.Number, ext.CallerID, ext.Email)
 	}
 	return err
+}
+
+// SIPAuthID returns the SIP digest username phones must use: the explicit AuthID,
+// or the extension number when none is set.
+func (e Extension) SIPAuthID() string {
+	if a := strings.TrimSpace(e.AuthID); a != "" {
+		return a
+	}
+	return e.Number
+}
+
+// validateAuthID checks a SIP auth ID (empty is allowed and means "use the extension number").
+// It must be 3-64 chars of letters, digits, '.', '_' or '-', and must not collide with
+// another extension's number or auth ID. selfID is the extension being edited (0 when creating);
+// selfNumber is its number, which is always allowed.
+func (s *Store) validateAuthID(authID string, selfID int64, selfNumber string) error {
+	authID = strings.TrimSpace(authID)
+	if authID == "" || authID == selfNumber {
+		return nil
+	}
+	if len(authID) < 3 || len(authID) > 64 {
+		return fmt.Errorf("SIP auth ID must be 3-64 characters")
+	}
+	for _, r := range authID {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return fmt.Errorf("SIP auth ID may only contain letters, digits, '.', '_' and '-'")
+		}
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM extensions WHERE id != ? AND (number = ? OR auth_id = ?)`, selfID, authID, authID).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return fmt.Errorf("SIP auth ID %q is already in use by another extension", authID)
+	}
+	return nil
 }
 
 // DeleteExtension deletes an extension by ID.

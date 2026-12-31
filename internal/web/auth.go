@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"strconv"
@@ -117,6 +118,29 @@ func hashWebPassword(password string) (string, error) {
 		return "", err
 	}
 	return string(hash), nil
+}
+
+const secretAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+
+func generateRandomSecret(length int) (string, error) {
+	max := big.NewInt(int64(len(secretAlphabet)))
+	out := make([]byte, length)
+	for i := 0; i < length; i++ {
+		n, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", fmt.Errorf("generate random secret: %w", err)
+		}
+		out[i] = secretAlphabet[n.Int64()]
+	}
+	return string(out), nil
+}
+
+func generateSIPSecret() (string, error) {
+	return generateRandomSecret(24)
+}
+
+func generateWebPassword() (string, error) {
+	return generateRandomSecret(16)
 }
 
 func newSessionSecret() []byte {

@@ -18,6 +18,7 @@ type PhoneRenderData struct {
 	Extension     string
 	CallerID      string
 	SIPSecret     string
+	AuthID        string // SIP digest username (defaults to Extension)
 	SIPServer     string
 	SIPPort       int
 	TransportCode int // Yealink: 0=UDP, 1=TCP, 2=TLS
@@ -68,6 +69,7 @@ func RenderPhoneConfig(phone *store.ProvisionedPhone, ext *store.Extension, tmpl
 		Extension:     ext.Number,
 		CallerID:      callerID,
 		SIPSecret:     ext.SIPSecret,
+		AuthID:        ext.SIPAuthID(),
 		SIPServer:     sipServer,
 		SIPPort:       sipPort,
 		TransportCode: tCode,

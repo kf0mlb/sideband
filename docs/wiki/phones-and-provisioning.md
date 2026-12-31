@@ -6,17 +6,16 @@ Sideband supports both **hardware SIP desk phones** (via HTTP auto-provisioning,
 
 ## 1. Phone Provisioning Templates
 
-Manage templates under **Admin → Settings → Templates**. Sideband ships with six built-in Go `text/template` configurations:
+Manage templates under **Admin → Settings → Templates**. Sideband ships with five built-in Go `text/template` configurations:
 * **Yealink** (`T54W`)
 * **Poly** (`VVX`)
 * **Grandstream** (`GRP261x`)
-* **Cisco MPP** (`88xx-MPP`)
 * **Snom** (`D7xx`)
 * **Fanvil** (`X4U`)
 
 You can **Edit** any existing template or click **+ New Template** to add additional models. Templates have access to the following fields:
 * `{{.MAC}}`, `{{.Vendor}}`, `{{.Model}}`
-* `{{.Extension}}`, `{{.CallerID}}`, `{{.SIPSecret}}`
+* `{{.Extension}}`, `{{.AuthID}}` (SIP digest username; defaults to the extension number), `{{.CallerID}}`, `{{.SIPSecret}}`
 * `{{.SIPServer}}`, `{{.SIPPort}}`, `{{.TransportCode}}` (`0`=UDP, `1`=TCP, `2`=TLS)
 * `{{.DirectoryURL}}` (Yealink XML directory URL)
 * `{{.BLFKeys}}` (slice of `{Key, Type, Value, Label}`)

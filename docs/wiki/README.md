@@ -13,7 +13,7 @@ Welcome to the Sideband PBX Administrator & User Guide. These articles explain h
   * 1-to-1 DIDs, DID-pinned trunk routing, and Outbound Caller ID precedence
   * Ring Groups, Digital Receptionists (IVRs), Call Queues, Conference Rooms, and CID/Country Filters
 * **[Phones, Auto-Provisioning & WebRTC Softphone](phones-and-provisioning.md)**
-  * Managing vendor templates (Yealink, Poly, Grandstream, Cisco MPP, Snom, Fanvil)
+  * Managing vendor templates (Yealink, Poly, Grandstream, Snom, Fanvil)
   * Provisioning hardware phones, BLF/Line Keys, SIP PnP, RPS, and remote Sync/Reboot
   * Browser WebRTC Softphone and `/voip-test` diagnostics
 * **[Feature Codes, Voicemail, Recording & Operations](dial-codes-and-features.md)**
