@@ -44,6 +44,11 @@ func RenderPhoneConfig(phone *store.ProvisionedPhone, ext *store.Extension, tmpl
 	var blfKeys []store.BLFKeyConfig
 	if phone.BLFKeysJSON != "" {
 		_ = json.Unmarshal([]byte(phone.BLFKeysJSON), &blfKeys)
+		for i := range blfKeys {
+			if blfKeys[i].Type == "intercom" && blfKeys[i].Value != "" && !strings.HasPrefix(blfKeys[i].Value, "*90") {
+				blfKeys[i].Value = "*90" + blfKeys[i].Value
+			}
+		}
 	}
 
 	callerID := ext.CallerID

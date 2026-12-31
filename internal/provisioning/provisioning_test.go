@@ -81,14 +81,17 @@ func TestYealinkProvisioningAndDirectoryXML(t *testing.T) {
 			MAC:         "001122334455",
 			Vendor:      tm.Vendor,
 			Model:       tm.Model,
-			BLFKeysJSON: `[{"key":1,"type":"blf","value":"1002","label":"Reception"}]`,
+			BLFKeysJSON: `[{"key":2,"type":"line","label":"Line 2"},{"key":3,"type":"blf","value":"1002","label":"Reception"},{"key":4,"type":"intercom","value":"1003","label":"Front Desk"}]`,
 		}
 		out, rErr := RenderPhoneConfig(p, &exts[0], &tm, "pbx.example.com", 5060, "udp", "https://pbx.example.com/directory/yealink.xml")
 		if rErr != nil || !strings.Contains(out, exts[0].Number) {
 			t.Fatalf("failed rendering template %s (%s): err=%v", tm.Name, tm.Vendor, rErr)
 		}
-		if tm.Vendor == "fanvil" && (!strings.Contains(out, "<EnableReg>1</EnableReg>") || !strings.Contains(out, "<dsskey>")) {
-			t.Fatalf("expected Fanvil template to include EnableReg and dsskey, got:\n%s", out)
+		if tm.Vendor == "fanvil" && (!strings.Contains(out, "<EnableReg>1</EnableReg>") || !strings.Contains(out, "<dsskey>") || !strings.Contains(out, "<Type>2</Type>") || !strings.Contains(out, "*901003")) {
+			t.Fatalf("expected Fanvil template to include EnableReg, dsskey Line, and intercom *901003, got:\n%s", out)
+		}
+		if tm.Vendor == "yealink" && (!strings.Contains(out, "linekey.2.type = 15") || !strings.Contains(out, "linekey.4.value = *901003")) {
+			t.Fatalf("expected Yealink template to include Line (15) and intercom *901003, got:\n%s", out)
 		}
 	}
 	if !foundX3U || !foundT46S {

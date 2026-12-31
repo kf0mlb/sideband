@@ -214,7 +214,7 @@
     this.newPhone.template_id = match ? String(match.id) : '';
   },
   addBLFKey() {
-    const nextKey = this.newPhone.blf_keys.length ? Math.max(...this.newPhone.blf_keys.map(k => Number(k.key) || 0)) + 1 : 1;
+    const nextKey = this.newPhone.blf_keys.length ? Math.max(...this.newPhone.blf_keys.map(k => Number(k.key) || 0)) + 1 : 2;
     this.newPhone.blf_keys.push({ key: nextKey, type: 'blf', value: '', label: '' });
   },
   removeBLFKey(idx) {
@@ -222,11 +222,11 @@
   },
   blfKeysJSON() {
     const cleaned = (this.newPhone.blf_keys || [])
-      .filter(k => String(k.value || '').trim() !== '')
+      .filter(k => k.type === 'line' || String(k.value || '').trim() !== '')
       .map((k, idx) => ({
-        key: Number(k.key) || (idx + 1),
+        key: Number(k.key) || (idx + 2),
         type: k.type || 'blf',
-        value: String(k.value || '').trim(),
+        value: k.type === 'line' ? '' : String(k.value || '').trim(),
         label: String(k.label || '').trim()
       }));
     return JSON.stringify(cleaned);
@@ -3316,18 +3316,20 @@
             <button type="button" class="btn-secondary" style="width:auto;padding:0.25rem 0.6rem;font-size:0.78rem" @click="addBLFKey()">+ Add Key</button>
           </div>
           <template x-if="newPhone.blf_keys.length === 0">
-            <div style="font-size:0.82rem;color:var(--muted);padding:0.45rem 0.6rem;border:1px dashed var(--border);border-radius:6px">No BLF or speed-dial keys configured.</div>
+            <div style="font-size:0.82rem;color:var(--muted);padding:0.45rem 0.6rem;border:1px dashed var(--border);border-radius:6px">No extra line or BLF keys configured (Key 1 defaults to Line 1).</div>
           </template>
           <div style="display:flex;flex-direction:column;gap:0.4rem" x-show="newPhone.blf_keys.length > 0">
             <template x-for="(k, idx) in newPhone.blf_keys" :key="idx">
               <div style="display:grid;grid-template-columns:68px 115px 1fr 1fr auto;gap:0.4rem;align-items:center">
                 <input type="number" min="1" max="99" x-model.number="k.key" placeholder="Key #" title="Line Key #" />
                 <select x-model="k.type">
+                  <option value="line">Line</option>
                   <option value="blf">BLF</option>
                   <option value="speeddial">Speed Dial</option>
                   <option value="park">Park Orbit</option>
+                  <option value="intercom">Intercom</option>
                 </select>
-                <input x-model="k.value" placeholder="Value (e.g. 1002 or 701)" />
+                <input x-model="k.value" :disabled="k.type==='line'" :placeholder="k.type==='line' ? '(SIP Account 1)' : (k.type==='intercom' ? 'Ext (e.g. 1002)' : 'Value (e.g. 1002 or 701)')" />
                 <input x-model="k.label" placeholder="Label (e.g. Reception)" />
                 <button type="button" class="btn-danger" style="padding:0.35rem 0.55rem" @click="removeBLFKey(idx)" title="Remove key">&times;</button>
               </div>

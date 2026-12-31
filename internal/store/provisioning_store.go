@@ -25,10 +25,10 @@ remote_phonebook.data.1.url = {{.DirectoryURL}}
 remote_phonebook.data.1.name = Company Directory
 
 # DSS / BLF Keys
-{{range .BLFKeys}}linekey.{{.Key}}.type = {{if eq .Type "speeddial"}}13{{else if eq .Type "park"}}10{{else}}16{{end}}
+{{range .BLFKeys}}linekey.{{.Key}}.type = {{if eq .Type "line"}}15{{else if eq .Type "speeddial"}}13{{else if eq .Type "intercom"}}13{{else if eq .Type "park"}}10{{else}}16{{end}}
 linekey.{{.Key}}.line = 1
-linekey.{{.Key}}.value = {{.Value}}
-linekey.{{.Key}}.label = {{.Label}}
+{{if ne .Type "line"}}linekey.{{.Key}}.value = {{.Value}}
+{{end}}linekey.{{.Key}}.label = {{.Label}}
 {{end}}`
 
 const defaultPolyTemplate = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -108,11 +108,17 @@ const defaultFanvilTemplate = `<?xml version="1.0" encoding="UTF-8"?>
   <dsskey>
 {{- range .BLFKeys}}
     <internal index="{{.Key}}">
+{{- if eq .Type "line"}}
+      <Type>2</Type>
+      <Title>{{.Label}}</Title>
+      <Line>1</Line>
+{{- else}}
       <Type>1</Type>
-      <SubType>{{if eq .Type "speeddial"}}1{{else if eq .Type "park"}}4{{else}}2{{end}}</SubType>
+      <SubType>{{if or (eq .Type "speeddial") (eq .Type "intercom")}}1{{else if eq .Type "park"}}4{{else}}2{{end}}</SubType>
       <Value>{{.Value}}</Value>
       <Title>{{.Label}}</Title>
       <Line>1</Line>
+{{- end}}
     </internal>
 {{- end}}
   </dsskey>
