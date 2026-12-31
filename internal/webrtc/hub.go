@@ -2,10 +2,13 @@ package webrtc
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -47,13 +50,15 @@ type SignalMessage struct {
 }
 
 type clientConn struct {
-	mu     sync.Mutex
-	ws     *websocket.Conn
-	ext    string
-	pc     *webrtc.PeerConnection
-	callID string
-	relay  *media.RelaySession
-	// pendingIncoming holds an incoming call waiting for the browser user to answer.
+	wsMu     sync.Mutex
+	ws       *websocket.Conn
+	clientIP string
+
+	mu            sync.Mutex
+	ext           string
+	pc            *webrtc.PeerConnection
+	callID        string
+	relay         *media.RelaySession
 	pendingAnswer chan string
 	pendingReject chan struct{}
 	remoteDescSet bool
@@ -61,9 +66,70 @@ type clientConn struct {
 }
 
 func (c *clientConn) send(msg SignalMessage) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.wsMu.Lock()
+	defer c.wsMu.Unlock()
 	return c.ws.WriteJSON(msg)
+}
+
+type wsAuthAttempt struct {
+	failures  int
+	windowEnd time.Time
+}
+
+type wsAuthLimiter struct {
+	mu       sync.Mutex
+	maxFails int
+	window   time.Duration
+	attempts map[string]*wsAuthAttempt
+}
+
+func newWSAuthLimiter(maxFails int, window time.Duration) *wsAuthLimiter {
+	return &wsAuthLimiter{
+		maxFails: maxFails,
+		window:   window,
+		attempts: make(map[string]*wsAuthAttempt),
+	}
+}
+
+func (l *wsAuthLimiter) isBlocked(ip string) bool {
+	if l == nil || ip == "" {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st, ok := l.attempts[ip]
+	if !ok {
+		return false
+	}
+	if time.Now().After(st.windowEnd) {
+		delete(l.attempts, ip)
+		return false
+	}
+	return st.failures >= l.maxFails
+}
+
+func (l *wsAuthLimiter) recordFailure(ip string) {
+	if l == nil || ip == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	st, ok := l.attempts[ip]
+	if !ok || now.After(st.windowEnd) {
+		l.attempts[ip] = &wsAuthAttempt{failures: 1, windowEnd: now.Add(l.window)}
+		return
+	}
+	st.failures++
+}
+
+func (l *wsAuthLimiter) clear(ip string) {
+	if l == nil || ip == "" {
+		return
+	}
+	l.mu.Lock()
+	delete(l.attempts, ip)
+	l.mu.Unlock()
 }
 
 // Hub manages connected browser WebRTC softphone clients.
@@ -74,6 +140,7 @@ type Hub struct {
 	iceURLs  []string
 	turnUser string
 	turnPass string
+	limiter  *wsAuthLimiter
 
 	mu      sync.RWMutex
 	clients map[string]*clientConn // keyed by extension number
@@ -89,6 +156,7 @@ func NewHub(st *store.Store, pool *media.PortPool, iceURLs []string, turnUser, t
 		iceURLs:  iceURLs,
 		turnUser: turnUser,
 		turnPass: turnPass,
+		limiter:  newWSAuthLimiter(10, 5*time.Minute),
 		clients:  make(map[string]*clientConn),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: checkWSOrigin,
@@ -97,19 +165,19 @@ func NewHub(st *store.Store, pool *media.PortPool, iceURLs []string, turnUser, t
 }
 
 func checkWSOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return true
 	}
-	// Match Origin host against Request Host or allow loopback for local dev.
-	host := r.Host
-	if strings.Contains(origin, "://"+host) {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
 		return true
 	}
-	return strings.HasPrefix(origin, "http://localhost") ||
-		strings.HasPrefix(origin, "https://localhost") ||
-		strings.HasPrefix(origin, "http://127.0.0.1") ||
-		strings.HasPrefix(origin, "https://127.0.0.1")
+	h := strings.ToLower(u.Hostname())
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 // SetRouter wires the B2BUA CallRouter after initialization.
@@ -131,7 +199,11 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	client := &clientConn{ws: ws}
+	clientIP := r.RemoteAddr
+	if host, _, splitErr := net.SplitHostPort(clientIP); splitErr == nil {
+		clientIP = host
+	}
+	client := &clientConn{ws: ws, clientIP: clientIP}
 	_ = ws.SetReadDeadline(time.Now().Add(65 * time.Second))
 	ws.SetPongHandler(func(string) error {
 		return ws.SetReadDeadline(time.Now().Add(65 * time.Second))
@@ -144,9 +216,9 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		for {
 			select {
 			case <-ticker.C:
-				client.mu.Lock()
+				client.wsMu.Lock()
 				err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
-				client.mu.Unlock()
+				client.wsMu.Unlock()
 				if err != nil {
 					return
 				}
@@ -175,16 +247,24 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) handleMessage(c *clientConn, msg SignalMessage) {
 	switch msg.Type {
 	case "register":
+		if h.limiter.isBlocked(c.clientIP) {
+			_ = c.send(SignalMessage{Type: "error", Error: "too many failed attempts, please wait"})
+			return
+		}
 		ext, err := h.store.GetExtensionByNumber(msg.Extension)
-		if err != nil || !ext.Enabled || ext.SIPSecret != msg.Secret {
+		if err != nil || !ext.Enabled || subtle.ConstantTimeCompare([]byte(ext.SIPSecret), []byte(msg.Secret)) != 1 {
+			h.limiter.recordFailure(c.clientIP)
 			_ = c.send(SignalMessage{Type: "error", Error: "invalid extension or secret"})
 			return
 		}
+		h.limiter.clear(c.clientIP)
+		c.mu.Lock()
+		c.ext = ext.Number
+		c.mu.Unlock()
 		h.mu.Lock()
 		if old, exists := h.clients[ext.Number]; exists && old != c {
 			_ = old.ws.Close()
 		}
-		c.ext = ext.Number
 		h.clients[ext.Number] = c
 		h.mu.Unlock()
 		if h.router != nil {
@@ -194,24 +274,33 @@ func (h *Hub) handleMessage(c *clientConn, msg SignalMessage) {
 		_ = c.send(SignalMessage{Type: "registered", Extension: ext.Number, DIDs: dids})
 
 	case "call":
-		if c.ext == "" || h.router == nil {
+		c.mu.Lock()
+		ext := c.ext
+		c.mu.Unlock()
+		if ext == "" || h.router == nil {
 			_ = c.send(SignalMessage{Type: "error", Error: "not registered"})
 			return
 		}
-		go h.startOutboundWebRTCCall(c, msg.Target, msg.FromDID, msg.SDP)
+		go h.startOutboundWebRTCCall(c, ext, msg.Target, msg.FromDID, msg.SDP)
 
 	case "answer":
-		if c.pendingAnswer != nil {
+		c.mu.Lock()
+		ch := c.pendingAnswer
+		c.mu.Unlock()
+		if ch != nil {
 			select {
-			case c.pendingAnswer <- msg.SDP:
+			case ch <- msg.SDP:
 			default:
 			}
 		}
 
 	case "reject":
-		if c.pendingReject != nil {
+		c.mu.Lock()
+		ch := c.pendingReject
+		c.mu.Unlock()
+		if ch != nil {
 			select {
-			case c.pendingReject <- struct{}{}:
+			case ch <- struct{}{}:
 			default:
 			}
 		}
@@ -231,24 +320,30 @@ func (h *Hub) handleMessage(c *clientConn, msg SignalMessage) {
 		}
 
 	case "hangup":
-		if c.callID != "" && h.router != nil {
-			h.router.HangupCall(c.callID)
+		c.mu.Lock()
+		callID := c.callID
+		c.mu.Unlock()
+		if callID != "" && h.router != nil {
+			h.router.HangupCall(callID)
 		}
 		h.closePeerConnection(c)
 
 	case "record_toggle":
-		if c.callID == "" || h.router == nil {
+		c.mu.Lock()
+		callID := c.callID
+		c.mu.Unlock()
+		if callID == "" || h.router == nil {
 			_ = c.send(SignalMessage{Type: "error", Error: "no active call"})
 			return
 		}
-		active, locked, err := h.router.ToggleCallRecording(c.callID, msg.RecordStart)
+		active, locked, err := h.router.ToggleCallRecording(callID, msg.RecordStart)
 		errStr := ""
 		if err != nil {
 			errStr = err.Error()
 		}
 		_ = c.send(SignalMessage{
 			Type:             "recording_state",
-			CallID:           c.callID,
+			CallID:           callID,
 			RecordingEnabled: err == nil || locked,
 			RecordingActive:  active,
 			RecordingLocked:  locked,
@@ -359,7 +454,7 @@ func (h *Hub) flushPendingICE(c *clientConn, pc *webrtc.PeerConnection) {
 	}
 }
 
-func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, fromDID, offerSDP string) {
+func (h *Hub) startOutboundWebRTCCall(c *clientConn, fromExt, target, fromDID, offerSDP string) {
 	relay := media.NewRelaySession(h.pool)
 	pc, err := h.newPeerConnection(c, relay, true)
 	if err != nil {
@@ -390,8 +485,11 @@ func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, fromDID, offerSDP s
 		return
 	}
 
-	callID, err := h.router.DialFromWebRTC(context.Background(), c.ext, target, fromDID, relay, func() {
-		_ = c.send(SignalMessage{Type: "hangup", CallID: c.callID})
+	callID, err := h.router.DialFromWebRTC(context.Background(), fromExt, target, fromDID, relay, func() {
+		c.mu.Lock()
+		cid := c.callID
+		c.mu.Unlock()
+		_ = c.send(SignalMessage{Type: "hangup", CallID: cid})
 		h.closePeerConnection(c)
 	})
 	if err != nil {
@@ -399,7 +497,9 @@ func (h *Hub) startOutboundWebRTCCall(c *clientConn, target, fromDID, offerSDP s
 		h.closePeerConnection(c)
 		return
 	}
+	c.mu.Lock()
 	c.callID = callID
+	c.mu.Unlock()
 
 	_ = c.send(SignalMessage{
 		Type:   "answer",
@@ -432,9 +532,13 @@ func (h *Hub) OfferIncomingCall(ctx context.Context, ext, callID, from string, r
 		return err
 	}
 
+	ansCh := make(chan string, 1)
+	rejCh := make(chan struct{}, 1)
+	c.mu.Lock()
 	c.callID = callID
-	c.pendingAnswer = make(chan string, 1)
-	c.pendingReject = make(chan struct{}, 1)
+	c.pendingAnswer = ansCh
+	c.pendingReject = rejCh
+	c.mu.Unlock()
 
 	if err := c.send(SignalMessage{
 		Type:   "incoming_call",
@@ -447,7 +551,7 @@ func (h *Hub) OfferIncomingCall(ctx context.Context, ext, callID, from string, r
 	}
 
 	select {
-	case answerSDP := <-c.pendingAnswer:
+	case answerSDP := <-ansCh:
 		if err := pc.SetRemoteDescription(webrtc.SessionDescription{
 			Type: webrtc.SDPTypeAnswer,
 			SDP:  answerSDP,
@@ -467,7 +571,7 @@ func (h *Hub) OfferIncomingCall(ctx context.Context, ext, callID, from string, r
 			})
 		}
 		return nil
-	case <-c.pendingReject:
+	case <-rejCh:
 		h.closePeerConnection(c)
 		return fmt.Errorf("call rejected by webrtc user")
 	case <-ctx.Done():
@@ -489,7 +593,10 @@ func (h *Hub) NotifyConnected(ext, callID string) {
 	if !ok {
 		return
 	}
-	if c.callID == callID {
+	c.mu.Lock()
+	matches := c.callID == callID
+	c.mu.Unlock()
+	if matches {
 		_ = c.send(SignalMessage{Type: "connected", CallID: callID})
 		if h.router != nil {
 			enabled, active, locked := h.router.GetCallRecordingState(callID)
@@ -512,39 +619,54 @@ func (h *Hub) NotifyHangup(ext, callID string) {
 	if !ok {
 		return
 	}
-	if c.callID == callID {
+	c.mu.Lock()
+	matches := c.callID == callID
+	c.mu.Unlock()
+	if matches {
 		_ = c.send(SignalMessage{Type: "hangup", CallID: callID})
 		h.closePeerConnection(c)
 	}
 }
 
 func (h *Hub) closePeerConnection(c *clientConn) {
-	if c.pc != nil {
-		_ = c.pc.Close()
-		c.pc = nil
-	}
-	if c.relay != nil {
-		c.relay.Close()
-		c.relay = nil
-	}
+	c.mu.Lock()
+	pc := c.pc
+	relay := c.relay
+	c.pc = nil
+	c.relay = nil
 	c.callID = ""
+	c.pendingAnswer = nil
+	c.pendingReject = nil
+	c.remoteDescSet = false
+	c.pendingICE = nil
+	c.mu.Unlock()
+	if pc != nil {
+		_ = pc.Close()
+	}
+	if relay != nil {
+		relay.Close()
+	}
 }
 
 func (h *Hub) cleanupClient(c *clientConn) {
-	if c.callID != "" && h.router != nil {
-		h.router.HangupCall(c.callID)
+	c.mu.Lock()
+	callID := c.callID
+	ext := c.ext
+	c.mu.Unlock()
+	if callID != "" && h.router != nil {
+		h.router.HangupCall(callID)
 	}
 	h.closePeerConnection(c)
-	if c.ext != "" {
+	if ext != "" {
 		h.mu.Lock()
-		if cur, ok := h.clients[c.ext]; ok && cur == c {
-			delete(h.clients, c.ext)
+		if cur, ok := h.clients[ext]; ok && cur == c {
+			delete(h.clients, ext)
 			if h.router != nil {
-				h.router.RegisterWebRTC(c.ext, false)
+				h.router.RegisterWebRTC(ext, false)
 			}
 		}
 		h.mu.Unlock()
-		log.Printf("webrtc: extension %s disconnected", c.ext)
+		log.Printf("webrtc: extension %s disconnected", ext)
 	}
 }
 

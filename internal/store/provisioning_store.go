@@ -25,7 +25,7 @@ remote_phonebook.data.1.url = {{.DirectoryURL}}
 remote_phonebook.data.1.name = Company Directory
 
 # DSS / BLF Keys
-{{range .BLFKeys}}linekey.{{.Key}}.type = {{if eq .Type "speeddial"}}13{{else}}16{{end}}
+{{range .BLFKeys}}linekey.{{.Key}}.type = {{if eq .Type "speeddial"}}13{{else if eq .Type "park"}}10{{else}}16{{end}}
 linekey.{{.Key}}.line = 1
 linekey.{{.Key}}.value = {{.Value}}
 linekey.{{.Key}}.label = {{.Label}}
@@ -91,16 +91,32 @@ const defaultFanvilTemplate = `<?xml version="1.0" encoding="UTF-8"?>
   <Version>2.0000000000</Version>
   <sip>
     <line index="1">
-      <Enable>1</Enable>
+      <PhoneNumber>{{.Extension}}</PhoneNumber>
       <DisplayName>{{.CallerID}}</DisplayName>
       <RegisterAddr>{{.SIPServer}}</RegisterAddr>
       <RegisterPort>{{.SIPPort}}</RegisterPort>
       <RegisterUser>{{.Extension}}</RegisterUser>
       <RegisterPswd>{{.SIPSecret}}</RegisterPswd>
-      <PhoneNumber>{{.Extension}}</PhoneNumber>
+      <EnableReg>1</EnableReg>
       <Transport>{{.TransportCode}}</Transport>
+      <RPort>1</RPort>
+      <KeepAliveType>1</KeepAliveType>
+      <KeepAliveTime>30</KeepAliveTime>
     </line>
   </sip>
+{{- if .BLFKeys}}
+  <dsskey>
+{{- range .BLFKeys}}
+    <internal index="{{.Key}}">
+      <Type>1</Type>
+      <SubType>{{if eq .Type "speeddial"}}1{{else if eq .Type "park"}}4{{else}}2{{end}}</SubType>
+      <Value>{{.Value}}</Value>
+      <Title>{{.Label}}</Title>
+      <Line>1</Line>
+    </internal>
+{{- end}}
+  </dsskey>
+{{- end}}
 </sysConf>`
 
 func (s *Store) seedProvisioningDefaults() error {
@@ -108,11 +124,13 @@ func (s *Store) seedProvisioningDefaults() error {
 		name, vendor, model, body string
 	}{
 		{"Yealink T54W Default", "yealink", "T54W", defaultYealinkT54WTemplate},
+		{"Yealink T46S Default", "yealink", "T46S", defaultYealinkT54WTemplate},
 		{"Poly VVX / Edge Default", "poly", "VVX", defaultPolyTemplate},
 		{"Grandstream GRP/GXP Default", "grandstream", "GRP261x", defaultGrandstreamTemplate},
 		{"Cisco MPP 88xx Default", "cisco", "88xx-MPP", defaultCiscoMPPTemplate},
 		{"Snom D7xx Default", "snom", "D7xx", defaultSnomTemplate},
-		{"Fanvil X-Series Default", "fanvil", "X4U", defaultFanvilTemplate},
+		{"Fanvil X3U Default", "fanvil", "X3U", defaultFanvilTemplate},
+		{"Fanvil X4U Default", "fanvil", "X4U", defaultFanvilTemplate},
 	}
 	for _, tpl := range builtIns {
 		var count int
@@ -126,6 +144,8 @@ func (s *Store) seedProvisioningDefaults() error {
 			}
 		}
 	}
+	// Upgrade legacy Fanvil skeleton (<Enable>1</Enable>) on existing DBs if unmodified.
+	_, _ = s.db.Exec(`UPDATE phone_templates SET config_body = ? WHERE vendor = 'fanvil' AND config_body LIKE '%<Enable>1</Enable>%'`, defaultFanvilTemplate)
 
 	var emailCount int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM email_templates`).Scan(&emailCount); err != nil {
@@ -177,6 +197,13 @@ func (s *Store) CreatePhoneTemplate(t PhoneTemplate) (int64, error) {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// UpdatePhoneTemplate updates an existing provisioning template.
+func (s *Store) UpdatePhoneTemplate(t PhoneTemplate) error {
+	_, err := s.db.Exec(`UPDATE phone_templates SET name = ?, vendor = ?, model = ?, config_body = ? WHERE id = ?`,
+		t.Name, t.Vendor, t.Model, t.ConfigBody, t.ID)
+	return err
 }
 
 // ListProvisionedPhones returns all provisioned hardware phones.
@@ -286,7 +313,14 @@ func (s *Store) CreateEmailTemplate(t EmailTemplate) (int64, error) {
 	return res.LastInsertId()
 }
 
-// ListPhoneBookEntries returns all Company Phone Book contacts (owner_ext = '').
+// UpdateEmailTemplate updates an existing email template.
+func (s *Store) UpdateEmailTemplate(t EmailTemplate) error {
+	_, err := s.db.Exec(`UPDATE email_templates SET name = ?, event_type = ?, subject = ?, body = ? WHERE id = ?`,
+		t.Name, t.EventType, t.Subject, t.Body, t.ID)
+	return err
+}
+
+// ListPhoneBookEntries returns all Company Phone Book contacts (owner_ext = ”).
 func (s *Store) ListPhoneBookEntries() ([]PhoneBookEntry, error) {
 	return s.ListPhoneBookForUser("")
 }
@@ -322,6 +356,19 @@ func (s *Store) CreatePhoneBookEntry(c PhoneBookEntry) (int64, error) {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// GetPhoneBookEntry fetches a phone book entry by ID.
+func (s *Store) GetPhoneBookEntry(id int64) (*PhoneBookEntry, error) {
+	var c PhoneBookEntry
+	err := s.db.QueryRow(`
+		SELECT id, owner_ext, first_name, last_name, company, title, department, phone_number, mobile_number, fax_number, extension, email, location_id
+		FROM phonebook_entries WHERE id = ?`, id).
+		Scan(&c.ID, &c.OwnerExt, &c.FirstName, &c.LastName, &c.Company, &c.Title, &c.Department, &c.PhoneNumber, &c.MobileNumber, &c.FaxNumber, &c.Extension, &c.Email, &c.LocationID)
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 // DeletePhoneBookEntry deletes a Company Phone Book entry by ID.

@@ -32,9 +32,11 @@ type nonceState struct {
 
 // Registrar manages multi-device SIP and WebRTC registrations in memory.
 type Registrar struct {
-	mu       sync.RWMutex
-	bindings map[string][]ContactBinding
-	nonces   map[string]*nonceState
+	mu        sync.RWMutex
+	bindings  map[string][]ContactBinding
+	nonces    map[string]*nonceState
+	stopCh    chan struct{}
+	closeOnce sync.Once
 }
 
 // NewRegistrar creates an in-memory Registrar and starts background expiration cleanup.
@@ -42,36 +44,49 @@ func NewRegistrar() *Registrar {
 	r := &Registrar{
 		bindings: make(map[string][]ContactBinding),
 		nonces:   make(map[string]*nonceState),
+		stopCh:   make(chan struct{}),
 	}
 	go r.reapLoop()
 	return r
 }
 
+// Close stops the background expiration goroutine.
+func (r *Registrar) Close() {
+	r.closeOnce.Do(func() {
+		close(r.stopCh)
+	})
+}
+
 func (r *Registrar) reapLoop() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
-	for range ticker.C {
-		now := time.Now()
-		r.mu.Lock()
-		for ext, list := range r.bindings {
-			kept := list[:0]
-			for _, b := range list {
-				if b.ExpiresAt.After(now) {
-					kept = append(kept, b)
+	for {
+		select {
+		case <-r.stopCh:
+			return
+		case <-ticker.C:
+			now := time.Now()
+			r.mu.Lock()
+			for ext, list := range r.bindings {
+				kept := list[:0]
+				for _, b := range list {
+					if b.ExpiresAt.After(now) {
+						kept = append(kept, b)
+					}
+				}
+				if len(kept) == 0 {
+					delete(r.bindings, ext)
+				} else {
+					r.bindings[ext] = kept
 				}
 			}
-			if len(kept) == 0 {
-				delete(r.bindings, ext)
-			} else {
-				r.bindings[ext] = kept
+			for nonce, st := range r.nonces {
+				if now.After(st.expiresAt) {
+					delete(r.nonces, nonce)
+				}
 			}
+			r.mu.Unlock()
 		}
-		for nonce, st := range r.nonces {
-			if now.After(st.expiresAt) {
-				delete(r.nonces, nonce)
-			}
-		}
-		r.mu.Unlock()
 	}
 }
 

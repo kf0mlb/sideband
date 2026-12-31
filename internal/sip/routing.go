@@ -251,7 +251,7 @@ func (s *Server) executeIVR(ctx context.Context, call *ActiveCall, fromNum strin
 
 func (s *Server) executeCallQueue(ctx context.Context, call *ActiveCall, fromNum string, q *store.CallQueue, legALocalPort int) error {
 	call.appendRoute("Queue " + q.Number)
-	if s.cfg.RecordCalls && q.RecordCalls {
+	if s.currentConfig().RecordCalls && q.RecordCalls {
 		s.ensureRecording(call, true)
 	}
 	if err := s.answerLegAForPBXMedia(call, legALocalPort); err != nil {
@@ -476,7 +476,9 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 			storedPath := filePath
 			s3Key := ""
 			s3URL := ""
-			if s.s3 != nil && s.s3.Enabled() {
+			s3Client := s.currentS3()
+			cfg := s.currentConfig()
+			if s3Client != nil && s3Client.Enabled() {
 				now := time.Now()
 				key := fmt.Sprintf("voicemail/%d/%s_%s_%s.wav",
 					boxID,
@@ -484,9 +486,9 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 					now.Format("150405"),
 					sanitizeS3Part(fromNum),
 				)
-				if upErr := s.s3.PutFile(context.Background(), key, filePath, "audio/wav"); upErr == nil {
+				if upErr := s3Client.PutFile(context.Background(), key, filePath, "audio/wav"); upErr == nil {
 					s3Key = key
-					s3URL = s.s3.ObjectURL(key)
+					s3URL = s3Client.ObjectURL(key)
 					storedPath = ""
 				} else {
 					log.Printf("voicemail: s3 upload failed (box=%d): %v", boxID, upErr)
@@ -495,9 +497,9 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 			}
 			transcript := ""
 			sttCfg := notify.STTConfig{
-				URL:    s.cfg.STTURL,
-				APIKey: s.cfg.STTAPIKey,
-				Model:  s.cfg.STTModel,
+				URL:    cfg.STTURL,
+				APIKey: cfg.STTAPIKey,
+				Model:  cfg.STTModel,
 			}
 			if sttCfg.Enabled() {
 				tCtx, tCancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -525,11 +527,11 @@ func (s *Server) executeVoicemail(ctx context.Context, call *ActiveCall, fromNum
 				}
 				if box.EmailTo != "" && emailMode != "none" {
 					smtpCfg := notify.SMTPConfig{
-						Host: s.cfg.SMTPHost,
-						Port: s.cfg.SMTPPort,
-						User: s.cfg.SMTPUser,
-						Pass: s.cfg.SMTPPass,
-						From: s.cfg.SMTPFrom,
+						Host: cfg.SMTPHost,
+						Port: cfg.SMTPPort,
+						User: cfg.SMTPUser,
+						Pass: cfg.SMTPPass,
+						From: cfg.SMTPFrom,
 					}
 					subj := fmt.Sprintf("New Voicemail from %s", fromNum)
 					body := fmt.Sprintf("You received a %ds voicemail in %s from %s.", dur, box.Name, fromNum)
@@ -764,6 +766,9 @@ func (s *Server) executeLocationRoute(ctx context.Context, call *ActiveCall, fro
 		call.LocationID = loc.ID
 		call.LocationName = loc.Name
 	}
+	if strings.TrimSpace(loc.Name) != "" {
+		call.CallerDisplayPrefix = loc.Name
+	}
 	var rcfg store.LocationRoutingConfig
 	if strings.TrimSpace(loc.RoutingJSON) != "" {
 		_ = json.Unmarshal([]byte(loc.RoutingJSON), &rcfg)
@@ -791,6 +796,11 @@ func (s *Server) executeLocationRoute(ctx context.Context, call *ActiveCall, fro
 	switch dc.DestType {
 	case "", "hangup":
 		return fmt.Errorf("location %s (%s) ended call", loc.Name, state)
+	case "receptionist":
+		if loc.ReceptionistType == "" || loc.ReceptionistID == "" {
+			return fmt.Errorf("location %s has no receptionist configured", loc.Name)
+		}
+		return s.routeDestination(ctx, call, fromNum, loc.ReceptionistType, loc.ReceptionistID, legALocalPort)
 	case "external":
 		return s.connectLegB(ctx, call, fromNum, dc.DestID, legALocalPort)
 	default:

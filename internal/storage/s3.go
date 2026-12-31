@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -180,21 +179,4 @@ func hmacSHA256(key []byte, data string) []byte {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(data))
 	return mac.Sum(nil)
-}
-
-// BackupLocalCopy writes a timestamped copy of srcDB into backupDir and returns its path.
-func BackupLocalCopy(srcDB, backupDir string) (string, error) {
-	if err := os.MkdirAll(backupDir, 0o755); err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(srcDB)
-	if err != nil {
-		return "", err
-	}
-	name := fmt.Sprintf("sideband-%s.db", time.Now().UTC().Format("20060102-150405"))
-	dst := filepath.Join(backupDir, name)
-	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		return "", err
-	}
-	return dst, nil
 }

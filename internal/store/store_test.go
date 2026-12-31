@@ -51,3 +51,78 @@ func TestStoreSeedAndStandaloneVoicemail(t *testing.T) {
 	}
 	_ = confID
 }
+
+func TestBackupToWALConsistent(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "live.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	if _, err := st.CreateExtension(Extension{Number: "1099", SIPSecret: "waltest", Enabled: true}); err != nil {
+		t.Fatalf("CreateExtension: %v", err)
+	}
+	backupPath, err := st.BackupTo(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatalf("BackupTo: %v", err)
+	}
+
+	restored, err := Open(backupPath)
+	if err != nil {
+		t.Fatalf("Open backup: %v", err)
+	}
+	defer restored.Close()
+
+	ext, err := restored.GetExtensionByNumber("1099")
+	if err != nil || ext.Number != "1099" {
+		t.Fatalf("expected extension 1099 in WAL backup, got ext=%+v err=%v", ext, err)
+	}
+}
+
+func TestLocationReceptionistDerivedAccess(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "rec.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// Create 2 receptionists + shared ring group + 3 branches
+	if _, err := st.CreateExtension(Extension{Number: "2001", SIPSecret: "s1", Enabled: true}); err != nil {
+		t.Fatalf("CreateExtension 2001: %v", err)
+	}
+	if _, err := st.CreateExtension(Extension{Number: "2002", SIPSecret: "s2", Enabled: true}); err != nil {
+		t.Fatalf("CreateExtension 2002: %v", err)
+	}
+	if _, err := st.CreateRingGroup(RingGroup{Number: "6000", Name: "Shared Reception", Members: "2001,2002"}); err != nil {
+		t.Fatalf("CreateRingGroup: %v", err)
+	}
+	locA, err := st.CreateLocation(Location{Name: "Branch A", SiteCode: "02", ReceptionistType: "extension", ReceptionistID: "2001"})
+	if err != nil {
+		t.Fatalf("CreateLocation A: %v", err)
+	}
+	locShared, err := st.CreateLocation(Location{Name: "Branch Shared", SiteCode: "03", ReceptionistType: "ring_group", ReceptionistID: "6000"})
+	if err != nil {
+		t.Fatalf("CreateLocation Shared: %v", err)
+	}
+	locB, err := st.CreateLocation(Location{Name: "Branch B", SiteCode: "04", ReceptionistType: "extension", ReceptionistID: "2002"})
+	if err != nil {
+		t.Fatalf("CreateLocation B: %v", err)
+	}
+
+	got2001, err := st.ListAccessibleLocationIDs("2001")
+	if err != nil {
+		t.Fatalf("ListAccessibleLocationIDs 2001: %v", err)
+	}
+	has := func(list []int64, id int64) bool {
+		for _, v := range list {
+			if v == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(got2001, locA) || !has(got2001, locShared) || has(got2001, locB) {
+		t.Fatalf("unexpected accessible locations for 2001: %v (want %d and %d, not %d)", got2001, locA, locShared, locB)
+	}
+}

@@ -450,8 +450,8 @@ func (s *Store) CreateConferenceRoom(number, name string) (int64, error) {
 // GetLocationByID fetches a location by ID.
 func (s *Store) GetLocationByID(id int64) (*Location, error) {
 	var l Location
-	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, assigned_dids, schedule_json, holidays_json, routing_json FROM locations WHERE id = ?`, id).
-		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON)
+	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, receptionist_type, receptionist_id, assigned_dids, schedule_json, holidays_json, routing_json FROM locations WHERE id = ?`, id).
+		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.ReceptionistType, &l.ReceptionistID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -461,8 +461,8 @@ func (s *Store) GetLocationByID(id int64) (*Location, error) {
 // GetLocationBySiteCode fetches a location by its short numeric site code.
 func (s *Store) GetLocationBySiteCode(code string) (*Location, error) {
 	var l Location
-	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, assigned_dids, schedule_json, holidays_json, routing_json FROM locations WHERE site_code = ?`, code).
-		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON)
+	err := s.db.QueryRow(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, receptionist_type, receptionist_id, assigned_dids, schedule_json, holidays_json, routing_json FROM locations WHERE site_code = ?`, code).
+		Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.ReceptionistType, &l.ReceptionistID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +502,9 @@ func (s *Store) SetExtensionLocations(extensionID int64, locationIDs []int64) er
 	return nil
 }
 
-// ListAccessibleLocationIDs returns the extension's primary LocationID plus all granted extension_locations IDs.
+// ListAccessibleLocationIDs returns the extension's primary LocationID plus all locations
+// where the extension is assigned as Receptionist (directly or via Ring Group / Call Queue),
+// plus any legacy extension_locations grants.
 func (s *Store) ListAccessibleLocationIDs(extNumber string) ([]int64, error) {
 	ext, err := s.GetExtensionByNumber(extNumber)
 	if err != nil {
@@ -510,10 +512,52 @@ func (s *Store) ListAccessibleLocationIDs(extNumber string) ([]int64, error) {
 	}
 	seen := make(map[int64]bool)
 	var out []int64
-	if ext.LocationID != nil && *ext.LocationID > 0 {
-		seen[*ext.LocationID] = true
-		out = append(out, *ext.LocationID)
+	add := func(id int64) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
 	}
+	if ext.LocationID != nil {
+		add(*ext.LocationID)
+	}
+
+	// Derive coverage from Location.Receptionist (direct extension, ring_group, or queue).
+	memberRGs := make(map[string]bool)
+	if rgs, rgErr := s.ListRingGroups(); rgErr == nil {
+		for _, rg := range rgs {
+			if csvContains(rg.Members, ext.Number) {
+				memberRGs[rg.Number] = true
+			}
+		}
+	}
+	memberQueues := make(map[string]bool)
+	if qs, qErr := s.ListCallQueues(); qErr == nil {
+		for _, q := range qs {
+			if csvContains(q.Agents, ext.Number) {
+				memberQueues[q.Number] = true
+			}
+		}
+	}
+	if locs, lErr := s.ListLocations(); lErr == nil {
+		for _, loc := range locs {
+			switch loc.ReceptionistType {
+			case "extension":
+				if strings.TrimSpace(loc.ReceptionistID) == ext.Number {
+					add(loc.ID)
+				}
+			case "ring_group":
+				if memberRGs[strings.TrimSpace(loc.ReceptionistID)] {
+					add(loc.ID)
+				}
+			case "queue":
+				if memberQueues[strings.TrimSpace(loc.ReceptionistID)] {
+					add(loc.ID)
+				}
+			}
+		}
+	}
+
 	rows, err := s.db.Query(`SELECT location_id FROM extension_locations WHERE extension_id = ?`, ext.ID)
 	if err != nil {
 		return out, err
@@ -521,10 +565,22 @@ func (s *Store) ListAccessibleLocationIDs(extNumber string) ([]int64, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var locID int64
-		if err := rows.Scan(&locID); err == nil && !seen[locID] {
-			seen[locID] = true
-			out = append(out, locID)
+		if err := rows.Scan(&locID); err == nil {
+			add(locID)
 		}
 	}
 	return out, rows.Err()
+}
+
+func csvContains(csv, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	for _, part := range strings.Split(csv, ",") {
+		if strings.TrimSpace(part) == target {
+			return true
+		}
+	}
+	return false
 }

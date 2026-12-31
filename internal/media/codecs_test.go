@@ -39,6 +39,7 @@ func TestG722EncodeDecodeRoundTripAndPT9(t *testing.T) {
 
 func TestCallRecorderStereoAndCompressedG711(t *testing.T) {
 	rec := NewCallRecorder()
+	defer rec.Close()
 	// 1 second (50 packets * 160 bytes) of PCMU on Leg A and PCMA on Leg B
 	pktA := make([]byte, 12+160)
 	pktA[0] = 0x80

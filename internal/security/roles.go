@@ -102,3 +102,33 @@ func HasPermission(role Role, perm Permission) bool {
 	}
 	return perms[perm]
 }
+
+// RoleRank returns a numeric privilege rank for role (higher is more privileged, 0 for unknown).
+func RoleRank(role Role) int {
+	if role == "" {
+		role = RoleUser
+	}
+	switch role {
+	case RoleUser:
+		return 1
+	case RoleReceptionist:
+		return 2
+	case RoleSupervisor:
+		return 3
+	case RoleLocationAdmin:
+		return 4
+	case RoleSystemAdmin:
+		return 5
+	case RoleSystemOwner:
+		return 6
+	default:
+		return 0
+	}
+}
+
+// CanManageRole returns true if actorRole is permitted to assign or manage targetRole.
+func CanManageRole(actorRole, targetRole Role) bool {
+	actorRank := RoleRank(actorRole)
+	targetRank := RoleRank(targetRole)
+	return actorRank > 0 && targetRank > 0 && actorRank >= targetRank
+}

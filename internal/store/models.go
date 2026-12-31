@@ -4,8 +4,8 @@ import "time"
 
 // LocationHoliday represents a date or recurring rule when a location is closed all day.
 type LocationHoliday struct {
-	Type    string `json:"type,omitempty"` // once, yearly_date, yearly_nth
-	Date    string `json:"date,omitempty"` // YYYY-MM-DD (for once)
+	Type    string `json:"type,omitempty"`    // once, yearly_date, yearly_nth
+	Date    string `json:"date,omitempty"`    // YYYY-MM-DD (for once)
 	Month   int    `json:"month,omitempty"`   // 1..12
 	Day     int    `json:"day,omitempty"`     // 1..31
 	Nth     int    `json:"nth,omitempty"`     // 1..4 or -1 (last)
@@ -32,16 +32,18 @@ type LocationRoutingConfig struct {
 
 // Location represents a physical site or branch with its own caller ID, site code, timezone, schedule, and DID routing.
 type Location struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	SiteCode        string `json:"site_code"`
-	Timezone        string `json:"timezone"`
-	DefaultCallerID string `json:"default_caller_id"`
-	EmergencyCID    string `json:"emergency_cid"`
-	AssignedDIDs    string `json:"assigned_dids"`
-	ScheduleJSON    string `json:"schedule_json"`
-	HolidaysJSON    string `json:"holidays_json"`
-	RoutingJSON     string `json:"routing_json"`
+	ID               int64  `json:"id"`
+	Name             string `json:"name"`
+	SiteCode         string `json:"site_code"`
+	Timezone         string `json:"timezone"`
+	DefaultCallerID  string `json:"default_caller_id"`
+	EmergencyCID     string `json:"emergency_cid"`
+	ReceptionistType string `json:"receptionist_type"` // "", extension, ring_group, queue
+	ReceptionistID   string `json:"receptionist_id"`
+	AssignedDIDs     string `json:"assigned_dids"`
+	ScheduleJSON     string `json:"schedule_json"`
+	HolidaysJSON     string `json:"holidays_json"`
+	RoutingJSON      string `json:"routing_json"`
 }
 
 // VoicemailBox is a standalone mailbox decoupled from user extensions so it can
@@ -71,24 +73,24 @@ type User struct {
 // Extension is a dialable internal endpoint that supports multiple simultaneous
 // device registrations (e.g., Yealink desk phone + WebRTC browser + mobile).
 type Extension struct {
-	ID             int64     `json:"id"`
-	Number         string    `json:"number"`
-	FirstName      string    `json:"first_name"`
-	LastName       string    `json:"last_name"`
-	Email          string    `json:"email"`
-	MobileNumber   string    `json:"mobile_number"`
-	AssignedDID    string    `json:"assigned_did"`
-	OutboundCID    string    `json:"outbound_cid"`
-	Role           string    `json:"role"` // system_owner, system_admin, location_admin, supervisor, receptionist, user
-	UserID         *int64    `json:"user_id"`
-	LocationID     *int64    `json:"location_id"`
-	SIPSecret       string    `json:"sip_secret"`
-	WebPasswordHash string    `json:"-"`
-	TOTPSecret      string    `json:"-"`
-	TOTPEnabled     bool      `json:"totp_enabled"`
-	CallerID        string    `json:"caller_id"`
-	MaxContacts     int       `json:"max_contacts"`
-	VoicemailBoxID  *int64    `json:"voicemail_box_id"`
+	ID               int64     `json:"id"`
+	Number           string    `json:"number"`
+	FirstName        string    `json:"first_name"`
+	LastName         string    `json:"last_name"`
+	Email            string    `json:"email"`
+	MobileNumber     string    `json:"mobile_number"`
+	AssignedDID      string    `json:"assigned_did"`
+	OutboundCID      string    `json:"outbound_cid"`
+	Role             string    `json:"role"` // system_owner, system_admin, location_admin, supervisor, receptionist, user
+	UserID           *int64    `json:"user_id"`
+	LocationID       *int64    `json:"location_id"`
+	SIPSecret        string    `json:"-"`
+	WebPasswordHash  string    `json:"-"`
+	TOTPSecret       string    `json:"-"`
+	TOTPEnabled      bool      `json:"totp_enabled"`
+	CallerID         string    `json:"caller_id"`
+	MaxContacts      int       `json:"max_contacts"`
+	VoicemailBoxID   *int64    `json:"voicemail_box_id"`
 	PresenceStatus   string    `json:"presence_status"` // available, away, dnd
 	ForwardNoAnswer  string    `json:"forward_no_answer"`
 	ForwardBusy      string    `json:"forward_busy"`
@@ -98,7 +100,7 @@ type Extension struct {
 	RecordCallsMode  string    `json:"record_calls_mode"` // off, all, external
 	RecordCalls      bool      `json:"record_calls"`
 	Enabled          bool      `json:"enabled"`
-	CreatedAt      time.Time `json:"created_at"`
+	CreatedAt        time.Time `json:"created_at"`
 
 	// Joined display fields
 	UserName     string `json:"user_name,omitempty"`
@@ -107,22 +109,22 @@ type Extension struct {
 
 // ExtensionStatusRule defines forwarding and call-handling options for an extension status.
 type ExtensionStatusRule struct {
-	NoAnswerTimeout  int    `json:"no_answer_timeout,omitempty"`
-	NoAnswerExtDest  string `json:"no_answer_ext_dest,omitempty"`   // voicemail, extension, mobile, external, busy
+	NoAnswerTimeout   int    `json:"no_answer_timeout,omitempty"`
+	NoAnswerExtDest   string `json:"no_answer_ext_dest,omitempty"` // voicemail, extension, mobile, external, busy
 	NoAnswerExtTarget string `json:"no_answer_ext_target,omitempty"`
-	NoAnswerIntDest  string `json:"no_answer_int_dest,omitempty"`   // same, voicemail, extension, mobile, external, busy
+	NoAnswerIntDest   string `json:"no_answer_int_dest,omitempty"` // same, voicemail, extension, mobile, external, busy
 	NoAnswerIntTarget string `json:"no_answer_int_target,omitempty"`
-	BusyExtDest      string `json:"busy_ext_dest,omitempty"`
-	BusyExtTarget    string `json:"busy_ext_target,omitempty"`
-	BusyIntDest      string `json:"busy_int_dest,omitempty"`
-	BusyIntTarget    string `json:"busy_int_target,omitempty"`
-	ExtDest          string `json:"ext_dest,omitempty"` // for away / dnd
-	ExtTarget        string `json:"ext_target,omitempty"`
-	IntDest          string `json:"int_dest,omitempty"`
-	IntTarget        string `json:"int_target,omitempty"`
-	RingMobile       bool   `json:"ring_mobile,omitempty"`
-	LogoutQueues     bool   `json:"logout_queues,omitempty"`
-	AcceptRingGroups bool   `json:"accept_ring_groups"`
+	BusyExtDest       string `json:"busy_ext_dest,omitempty"`
+	BusyExtTarget     string `json:"busy_ext_target,omitempty"`
+	BusyIntDest       string `json:"busy_int_dest,omitempty"`
+	BusyIntTarget     string `json:"busy_int_target,omitempty"`
+	ExtDest           string `json:"ext_dest,omitempty"` // for away / dnd
+	ExtTarget         string `json:"ext_target,omitempty"`
+	IntDest           string `json:"int_dest,omitempty"`
+	IntTarget         string `json:"int_target,omitempty"`
+	RingMobile        bool   `json:"ring_mobile,omitempty"`
+	LogoutQueues      bool   `json:"logout_queues,omitempty"`
+	AcceptRingGroups  bool   `json:"accept_ring_groups"`
 }
 
 // CallExceptionRule routes calls matching CallerPattern and time window to a specific destination.
@@ -160,23 +162,23 @@ type ExtensionScheduleConfig struct {
 
 // Trunk represents an external SIP trunk (e.g., Twilio Elastic SIP Trunking or Yealink SBC).
 type Trunk struct {
-	ID           int64     `json:"id"`
-	Name         string    `json:"name"`
-	Host         string    `json:"host"`
-	Port         int       `json:"port"`
-	Transport    string    `json:"transport"` // udp, tcp, tls
-	Username     string    `json:"username"`
-	Password     string    `json:"password"`
-	FromDomain   string    `json:"from_domain"`
+	ID               int64     `json:"id"`
+	Name             string    `json:"name"`
+	Host             string    `json:"host"`
+	Port             int       `json:"port"`
+	Transport        string    `json:"transport"` // udp, tcp, tls
+	Username         string    `json:"username"`
+	Password         string    `json:"-"`
+	FromDomain       string    `json:"from_domain"`
 	DefaultCID       string    `json:"default_cid"`
 	OriginationCIDRs string    `json:"origination_cidrs"` // comma-separated IPs/CIDRs allowed for inbound trunk calls
 	Codecs           string    `json:"codecs"`            // comma-separated, e.g. "PCMU,PCMA,G722"
 	IsSBCGateway     bool      `json:"is_sbc_gateway"`
-	SecureRTP        bool      `json:"secure_rtp"` // SDES-SRTP (RTP/SAVP) for Twilio Secure Trunking
+	SecureRTP        bool      `json:"secure_rtp"`        // SDES-SRTP (RTP/SAVP) for Twilio Secure Trunking
 	DefaultDestType  string    `json:"default_dest_type"` // extension, ring_group, ivr, queue
 	DefaultDestID    string    `json:"default_dest_id"`
 	Enabled          bool      `json:"enabled"`
-	CreatedAt    time.Time `json:"created_at"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // CountryRuleRecord persists allowed/blocked dialing country codes.
@@ -392,15 +394,15 @@ type CallRecording struct {
 
 // CallStats summarizes CDR reporting metrics.
 type CallStats struct {
-	TotalCalls      int `json:"total_calls"`
-	AnsweredCalls   int `json:"answered_calls"`
-	MissedCalls     int `json:"missed_calls"`
-	BlockedCalls    int `json:"blocked_calls"`
-	InboundCalls    int `json:"inbound_calls"`
-	OutboundCalls   int `json:"outbound_calls"`
-	InternalCalls   int `json:"internal_calls"`
-	TotalDuration   int `json:"total_duration_sec"`
-	AvgDurationSec  int `json:"avg_duration_sec"`
+	TotalCalls     int `json:"total_calls"`
+	AnsweredCalls  int `json:"answered_calls"`
+	MissedCalls    int `json:"missed_calls"`
+	BlockedCalls   int `json:"blocked_calls"`
+	InboundCalls   int `json:"inbound_calls"`
+	OutboundCalls  int `json:"outbound_calls"`
+	InternalCalls  int `json:"internal_calls"`
+	TotalDuration  int `json:"total_duration_sec"`
+	AvgDurationSec int `json:"avg_duration_sec"`
 }
 
 // DID represents an inbound/outbound phone number pinned to a specific SIP trunk and assignable to extensions.

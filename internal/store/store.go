@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +59,20 @@ func Open(path string) (*Store, error) {
 // Close closes the underlying database connection.
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+// BackupTo creates a consistent, WAL-safe snapshot of the SQLite database in backupDir using VACUUM INTO.
+func (s *Store) BackupTo(backupDir string) (string, error) {
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		return "", fmt.Errorf("create backup dir: %w", err)
+	}
+	name := fmt.Sprintf("sideband-%s.db", time.Now().UTC().Format("20060102-150405.000"))
+	dst := filepath.Join(backupDir, name)
+	if _, err := s.db.Exec(`VACUUM INTO ?`, dst); err != nil {
+		return "", fmt.Errorf("vacuum into backup: %w", err)
+	}
+	_ = os.Chmod(dst, 0o600)
+	return dst, nil
 }
 
 func (s *Store) migrate() error {
@@ -445,6 +461,8 @@ CREATE TABLE IF NOT EXISTS extension_dids (
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN schedule_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN holidays_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN routing_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN receptionist_type TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE locations ADD COLUMN receptionist_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE dids ADD COLUMN target_type TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE dids ADD COLUMN target_id TEXT NOT NULL DEFAULT ''`)
 	// Ensure at least one system_owner exists for initial login (1001).
@@ -551,6 +569,15 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 	}
 	ext.Enabled = enabledInt == 1
 	return &ext, nil
+}
+
+// GetExtensionByID fetches an extension by its primary key ID.
+func (s *Store) GetExtensionByID(id int64) (*Extension, error) {
+	var num string
+	if err := s.db.QueryRow(`SELECT number FROM extensions WHERE id = ?`, id).Scan(&num); err != nil {
+		return nil, err
+	}
+	return s.GetExtensionByNumber(num)
 }
 
 // SetExtensionWebPassword updates the bcrypt-hashed web login password for an extension.
@@ -752,7 +779,6 @@ func (s *Store) UpdateExtension(ext Extension) error {
 	return err
 }
 
-
 // DeleteExtension deletes an extension by ID.
 func (s *Store) DeleteExtension(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM extensions WHERE id = ?`, id)
@@ -761,7 +787,7 @@ func (s *Store) DeleteExtension(id int64) error {
 
 // ListLocations returns all configured locations.
 func (s *Store) ListLocations() ([]Location, error) {
-	rows, err := s.db.Query(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, assigned_dids, schedule_json, holidays_json, routing_json FROM locations ORDER BY name ASC`)
+	rows, err := s.db.Query(`SELECT id, name, site_code, timezone, default_caller_id, emergency_cid, receptionist_type, receptionist_id, assigned_dids, schedule_json, holidays_json, routing_json FROM locations ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -769,7 +795,7 @@ func (s *Store) ListLocations() ([]Location, error) {
 	var out []Location
 	for rows.Next() {
 		var l Location
-		if err := rows.Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON); err != nil {
+		if err := rows.Scan(&l.ID, &l.Name, &l.SiteCode, &l.Timezone, &l.DefaultCallerID, &l.EmergencyCID, &l.ReceptionistType, &l.ReceptionistID, &l.AssignedDIDs, &l.ScheduleJSON, &l.HolidaysJSON, &l.RoutingJSON); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -845,8 +871,8 @@ func (s *Store) CreateLocation(l Location) (int64, error) {
 		}
 		l.SiteCode = code
 	}
-	res, err := s.db.Exec(`INSERT INTO locations (name, site_code, timezone, default_caller_id, emergency_cid, assigned_dids, schedule_json, holidays_json, routing_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID, l.AssignedDIDs, l.ScheduleJSON, l.HolidaysJSON, l.RoutingJSON)
+	res, err := s.db.Exec(`INSERT INTO locations (name, site_code, timezone, default_caller_id, emergency_cid, receptionist_type, receptionist_id, assigned_dids, schedule_json, holidays_json, routing_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID, l.ReceptionistType, l.ReceptionistID, l.AssignedDIDs, l.ScheduleJSON, l.HolidaysJSON, l.RoutingJSON)
 	if err != nil {
 		return 0, err
 	}
@@ -863,8 +889,8 @@ func (s *Store) UpdateLocation(l Location) error {
 		return err
 	}
 	l.SiteCode = code
-	_, err = s.db.Exec(`UPDATE locations SET name = ?, site_code = ?, timezone = ?, default_caller_id = ?, emergency_cid = ?, assigned_dids = ?, schedule_json = ?, holidays_json = ?, routing_json = ? WHERE id = ?`,
-		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID, l.AssignedDIDs, l.ScheduleJSON, l.HolidaysJSON, l.RoutingJSON, l.ID)
+	_, err = s.db.Exec(`UPDATE locations SET name = ?, site_code = ?, timezone = ?, default_caller_id = ?, emergency_cid = ?, receptionist_type = ?, receptionist_id = ?, assigned_dids = ?, schedule_json = ?, holidays_json = ?, routing_json = ? WHERE id = ?`,
+		l.Name, l.SiteCode, l.Timezone, l.DefaultCallerID, l.EmergencyCID, l.ReceptionistType, l.ReceptionistID, l.AssignedDIDs, l.ScheduleJSON, l.HolidaysJSON, l.RoutingJSON, l.ID)
 	return err
 }
 
@@ -880,7 +906,6 @@ func (s *Store) UpdateVoicemailBox(v VoicemailBox) error {
 		v.Name, v.PIN, v.EmailTo, v.EmailMode, v.GreetingMode, v.GreetingPromptID, v.TTSText, v.ID)
 	return err
 }
-
 
 // ListVoicemailBoxes returns all standalone voicemail boxes.
 func (s *Store) ListVoicemailBoxes() ([]VoicemailBox, error) {
@@ -918,7 +943,6 @@ func (s *Store) CreateVoicemailBox(v VoicemailBox) (int64, error) {
 	}
 	return res.LastInsertId()
 }
-
 
 // ListTrunks returns all SIP trunks.
 func (s *Store) ListTrunks() ([]Trunk, error) {
@@ -976,7 +1000,6 @@ func (s *Store) CreateTrunk(t Trunk) (int64, error) {
 	}
 	return res.LastInsertId()
 }
-
 
 // UpdateTrunk updates an existing SIP trunk.
 func (s *Store) UpdateTrunk(t Trunk) error {
@@ -1048,7 +1071,6 @@ func (s *Store) CreateInboundRoute(r InboundRoute) (int64, error) {
 	return res.LastInsertId()
 }
 
-
 // ListOutboundRoutes returns outbound dialing rules ordered by priority.
 func (s *Store) ListOutboundRoutes() ([]OutboundRoute, error) {
 	rows, err := s.db.Query(`SELECT id, name, pattern, from_extensions, number_length, trunk_id, failover_trunk_id, strip_digits, prepend, priority, enabled FROM outbound_routes ORDER BY priority ASC`)
@@ -1109,7 +1131,6 @@ func (s *Store) UpdateExtensionPresence(number, status, fwdNoAns, fwdBusy string
 		status, fwdNoAns, fwdBusy, number)
 	return err
 }
-
 
 // InsertCDR records a call detail record.
 func (s *Store) InsertCDR(c CDR) error {
@@ -1182,7 +1203,6 @@ func (s *Store) CreateCountryRule(r CountryRuleRecord) (int64, error) {
 	return res.LastInsertId()
 }
 
-
 // DeleteCountryRule deletes a country rule by ID.
 func (s *Store) DeleteCountryRule(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM country_rules WHERE id = ?`, id)
@@ -1240,7 +1260,6 @@ func (s *Store) CreateCIDBlacklist(pattern, reason string) (int64, error) {
 	return res.LastInsertId()
 }
 
-
 // DeleteCIDBlacklist removes an entry from the CID blacklist.
 func (s *Store) DeleteCIDBlacklist(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM cid_blacklist WHERE id = ?`, id)
@@ -1293,4 +1312,3 @@ func (s *Store) DeleteInboundCIDRule(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM inbound_cid_rules WHERE id = ?`, id)
 	return err
 }
-

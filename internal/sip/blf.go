@@ -18,9 +18,9 @@ import (
 type BLFState string
 
 const (
-	BLFIdle      BLFState = "terminated"
-	BLFRinging   BLFState = "early"
-	BLFBusy      BLFState = "confirmed"
+	BLFIdle    BLFState = "terminated"
+	BLFRinging BLFState = "early"
+	BLFBusy    BLFState = "confirmed"
 )
 
 type blfSubscription struct {

@@ -285,6 +285,17 @@ func (s *Store) ResolveSpeedDial(ownerExt, code string) (*SpeedDial, error) {
 	return &sd, nil
 }
 
+// GetSpeedDial looks up a speed dial by ID.
+func (s *Store) GetSpeedDial(id int64) (*SpeedDial, error) {
+	var sd SpeedDial
+	err := s.db.QueryRow(`SELECT id, code, owner_ext, destination, label FROM speed_dials WHERE id = ?`, id).
+		Scan(&sd.ID, &sd.Code, &sd.OwnerExt, &sd.Destination, &sd.Label)
+	if err != nil {
+		return nil, err
+	}
+	return &sd, nil
+}
+
 // DeleteSpeedDial removes a speed dial by ID.
 func (s *Store) DeleteSpeedDial(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM speed_dials WHERE id = ?`, id)

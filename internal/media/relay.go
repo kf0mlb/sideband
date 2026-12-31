@@ -81,7 +81,7 @@ const (
 type RelaySession struct {
 	pool *PortPool
 
-	mu          sync.RWMutex
+	mu           sync.RWMutex
 	legAConn     *net.UDPConn
 	legARTCPConn *net.UDPConn
 	legAPort     int
@@ -91,23 +91,23 @@ type RelaySession struct {
 	legATxSRTP   *srtp.Context
 	legARxSRTP   *srtp.Context
 
-	legBConn         *net.UDPConn
-	legBRTCPConn     *net.UDPConn
-	legBPort         int
-	legBRemote       *net.UDPAddr
-	legBWebRTC       func([]byte) error
-	legBKind         LegKind
-	legBTxSRTP       *srtp.Context
-	legBRxSRTP       *srtp.Context
-	legBExpectsSRTP  atomic.Bool
+	legBConn        *net.UDPConn
+	legBRTCPConn    *net.UDPConn
+	legBPort        int
+	legBRemote      *net.UDPAddr
+	legBWebRTC      func([]byte) error
+	legBKind        LegKind
+	legBTxSRTP      *srtp.Context
+	legBRxSRTP      *srtp.Context
+	legBExpectsSRTP atomic.Bool
 
-	legAPacketHook   func([]byte)
-	legBPacketHook   func([]byte)
-	loggedLegARx     atomic.Bool
-	loggedLegBRx     atomic.Bool
-	loggedSRTPErr    atomic.Bool
-	isT38            atomic.Bool
-	closed           atomic.Bool
+	legAPacketHook func([]byte)
+	legBPacketHook func([]byte)
+	loggedLegARx   atomic.Bool
+	loggedLegBRx   atomic.Bool
+	loggedSRTPErr  atomic.Bool
+	isT38          atomic.Bool
+	closed         atomic.Bool
 }
 
 // SetT38Mode enables or disables T.38 UDPTL pass-through (allows packets <12 bytes and skips SRTP).

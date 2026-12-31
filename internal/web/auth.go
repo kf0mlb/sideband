@@ -283,6 +283,10 @@ func (s *Server) verifyScopedToken(scope, token string) (string, bool) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -412,6 +416,14 @@ func (s *Server) handleAPITOTPDisable(w http.ResponseWriter, r *http.Request) {
 	ext, ok := s.currentExtension(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	curPass := r.FormValue("current_password")
+	code := strings.TrimSpace(r.FormValue("code"))
+	verified := (curPass != "" && verifyExtensionPassword(ext, curPass)) ||
+		(code != "" && ext.TOTPSecret != "" && security.VerifyTOTP(ext.TOTPSecret, code, time.Now()))
+	if !verified {
+		http.Error(w, "current password or valid 2FA code required to disable 2FA", http.StatusForbidden)
 		return
 	}
 	if err := s.store.SetExtensionTOTP(ext.Number, "", false); err != nil {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"sideband/internal/config"
@@ -27,12 +28,13 @@ import (
 //go:embed templates/*.html
 var templateFS embed.FS
 
-//go:embed static/*.svg
+//go:embed static/*
 var staticFS embed.FS
 
 // Server serves the unified Admin Console, WebRTC Softphone, and JSON API.
 type Server struct {
 	cfgPath       string
+	cfgMu         sync.RWMutex
 	cfg           config.Config
 	store         *store.Store
 	sip           *sip.Server
@@ -41,6 +43,18 @@ type Server struct {
 	tmpl          *template.Template
 	sessionSecret []byte
 	loginLimiter  *loginRateLimiter
+}
+
+func (s *Server) getConfig() config.Config {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg
+}
+
+func (s *Server) getS3() *storage.S3Client {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.s3
 }
 
 // NewServer creates the embedded HTTP server.
@@ -75,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("/favicon.svg", s.handleLogoSVG)
 	mux.HandleFunc("/static/logo.svg", s.handleLogoSVG)
+	mux.HandleFunc("/static/alpine.min.js", s.handleAlpineJS)
 	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/favicon.svg", http.StatusMovedPermanently)
 	})
@@ -93,7 +108,6 @@ func (s *Server) Handler() http.Handler {
 	// HTMX / Form actions (role-protected)
 	mux.HandleFunc("/extensions/create", s.requirePerm(security.PermManageUsers, s.handleCreateExtension))
 	mux.HandleFunc("/extensions/update", s.requirePerm(security.PermManageUsers, s.handleUpdateExtension))
-	mux.HandleFunc("/extensions/locations", s.requirePerm(security.PermManageUsers, s.handleSetExtensionLocations))
 	mux.HandleFunc("/extensions/delete", s.requirePerm(security.PermManageUsers, s.handleDeleteExtension))
 	mux.HandleFunc("/trunks/create", s.requirePerm(security.PermManageTrunks, s.handleCreateTrunk))
 	mux.HandleFunc("/trunks/update", s.requirePerm(security.PermManageTrunks, s.handleUpdateTrunk))
@@ -138,7 +152,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/phones/delete", s.requirePerm(security.PermManageSettings, s.handleDeleteProvisionedPhone))
 	mux.HandleFunc("/phones/sync", s.requirePerm(security.PermManageSettings, s.handleSyncPhone))
 	mux.HandleFunc("/templates/phone/create", s.requirePerm(security.PermManageSettings, s.handleCreatePhoneTemplate))
+	mux.HandleFunc("/templates/phone/update", s.requirePerm(security.PermManageSettings, s.handleUpdatePhoneTemplate))
 	mux.HandleFunc("/templates/email/create", s.requirePerm(security.PermManageSettings, s.handleCreateEmailTemplate))
+	mux.HandleFunc("/templates/email/update", s.requirePerm(security.PermManageSettings, s.handleUpdateEmailTemplate))
 	mux.HandleFunc("/phonebook/create", s.requireAuth(s.handleCreatePhoneBookEntry))
 	mux.HandleFunc("/phonebook/delete", s.requireAuth(s.handleDeletePhoneBookEntry))
 	mux.HandleFunc("/api/speeddials", s.requireAuth(s.handleAPISpeedDials))
@@ -199,44 +215,107 @@ func (s *Server) handleLogoSVG(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+func (s *Server) handleAlpineJS(w http.ResponseWriter, r *http.Request) {
+	data, err := staticFS.ReadFile("static/alpine.min.js")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(data)
+}
+
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
 	}
-	exts, _ := s.store.ListExtensions()
-	locs, _ := s.store.ListLocations()
-	vms, _ := s.store.ListVoicemailBoxes()
-	trunks, _ := s.store.ListTrunks()
-	dids, _ := s.store.ListDIDs()
-	prompts, _ := s.store.ListAudioPrompts()
-	inRoutes, _ := s.store.ListInboundRoutes()
-	outRoutes, _ := s.store.ListOutboundRoutes()
-	countryRules, _ := s.store.ListCountryRules()
-	cidBlacklist, _ := s.store.ListCIDBlacklist()
-	cidRules, _ := s.store.ListInboundCIDRules()
-	depts, _ := s.store.ListDepartments()
-	ringGroups, _ := s.store.ListRingGroups()
-	ivrs, _ := s.store.ListIVRs()
-	queues, _ := s.store.ListCallQueues()
-	confRooms, _ := s.store.ListConferenceRooms()
-	phones, _ := s.store.ListProvisionedPhones()
-	phoneTemplates, _ := s.store.ListPhoneTemplates()
-	emailTemplates, _ := s.store.ListEmailTemplates()
-	phoneBook, _ := s.store.ListPhoneBookEntries()
-	ipRules, _ := s.store.ListIPRules()
-	stats, _ := s.store.GetCallStats(30)
-	auditLogs, _ := s.store.ListAuditLogs(30)
-	eventLogs, _ := s.store.ListEventLogs(30)
-	recordings, _ := s.store.ListCallRecordings(30)
-	cdrs, _ := s.store.ListRecentCDRs(25)
-
-	nextSiteCode, _ := s.store.NextAvailableSiteCode()
 	curUser, _ := s.currentExtension(r)
 	curRole := security.RoleUser
 	if curUser != nil && curUser.Role != "" {
 		curRole = security.Role(curUser.Role)
 	}
+	canCallOps := security.HasPermission(curRole, security.PermCallOps)
+	canWhisperBarge := security.HasPermission(curRole, security.PermWhisperBarge)
+	canViewReports := security.HasPermission(curRole, security.PermViewReports)
+	canManageRouting := security.HasPermission(curRole, security.PermManageRouting)
+	canManageUsers := security.HasPermission(curRole, security.PermManageUsers)
+	canManageTrunks := security.HasPermission(curRole, security.PermManageTrunks)
+	canManageSecurity := security.HasPermission(curRole, security.PermManageSecurity)
+	canManageSettings := security.HasPermission(curRole, security.PermManageSettings)
+
+	// Base end-user workspace data (Team, Contacts, My Calls, My Voicemail, Speed Dials).
+	exts, _ := s.store.ListExtensions()
+	locs, _ := s.store.ListLocations()
+	var (
+		vms            []store.VoicemailBox
+		trunks         []store.Trunk
+		dids           []store.DID
+		prompts        []store.AudioPrompt
+		inRoutes       []store.InboundRoute
+		outRoutes      []store.OutboundRoute
+		countryRules   []store.CountryRuleRecord
+		cidBlacklist   []store.CIDBlacklistEntry
+		cidRules       []store.InboundCIDRule
+		depts          []store.Department
+		ringGroups     []store.RingGroup
+		ivrs           []store.IVR
+		queues         []store.CallQueue
+		confRooms      []store.ConferenceRoom
+		phones         []store.ProvisionedPhone
+		phoneTemplates []store.PhoneTemplate
+		emailTemplates []store.EmailTemplate
+		phoneBook      []store.PhoneBookEntry
+		ipRules        []security.IPRule
+		stats          store.CallStats
+		auditLogs      []store.AuditLog
+		eventLogs      []store.EventLog
+		recordings     []store.CallRecording
+		cdrs           []store.CDR
+		nextSiteCode   string
+	)
+	if canManageUsers || canManageRouting {
+		vms, _ = s.store.ListVoicemailBoxes()
+		prompts, _ = s.store.ListAudioPrompts()
+	}
+	if canManageUsers {
+		depts, _ = s.store.ListDepartments()
+		nextSiteCode, _ = s.store.NextAvailableSiteCode()
+	}
+	if canManageTrunks || canManageUsers || canManageRouting {
+		dids, _ = s.store.ListDIDs()
+	}
+	if canManageTrunks {
+		trunks, _ = s.store.ListTrunks()
+		inRoutes, _ = s.store.ListInboundRoutes()
+		outRoutes, _ = s.store.ListOutboundRoutes()
+		countryRules, _ = s.store.ListCountryRules()
+		cidBlacklist, _ = s.store.ListCIDBlacklist()
+		cidRules, _ = s.store.ListInboundCIDRules()
+	}
+	if canManageRouting || canManageTrunks || canManageUsers {
+		ringGroups, _ = s.store.ListRingGroups()
+		ivrs, _ = s.store.ListIVRs()
+		queues, _ = s.store.ListCallQueues()
+		confRooms, _ = s.store.ListConferenceRooms()
+	}
+	if canManageSettings {
+		phones, _ = s.store.ListProvisionedPhones()
+		phoneTemplates, _ = s.store.ListPhoneTemplates()
+		emailTemplates, _ = s.store.ListEmailTemplates()
+	}
+	if canManageSecurity {
+		ipRules, _ = s.store.ListIPRules()
+	}
+	if canViewReports {
+		stats, _ = s.store.GetCallStats(30)
+		auditLogs, _ = s.store.ListAuditLogs(30)
+		eventLogs, _ = s.store.ListEventLogs(30)
+		recordings, _ = s.store.ListCallRecordings(30)
+		cdrs, _ = s.store.ListRecentCDRs(25)
+	}
+
 	var myCalls []store.CDR
 	var myVoicemails []store.VoicemailMessage
 	var speedDials []store.SpeedDial
@@ -259,8 +338,23 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 				myVMPIN = vb.PIN
 			}
 		}
+	} else {
+		phoneBook, _ = s.store.ListPhoneBookEntries()
 	}
 	defaultTab := "team"
+
+	var cfgForTemplate config.Config
+	var codecsCSV string
+	if canManageSettings {
+		cfgForTemplate = s.getConfig()
+		codecsCSV = strings.Join(cfgForTemplate.Codecs, ",")
+	}
+	var regs []sip.ContactBinding
+	var activeCalls []sip.ActiveCallSummary
+	if s.sip != nil {
+		regs = s.sip.Registrar().AllBindings()
+		activeCalls = s.sip.ActiveCallsSnapshot()
+	}
 
 	data := map[string]any{
 		"CurrentUser":  curUser,
@@ -272,16 +366,16 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"MyVMBox":      myVMBox,
 		"MyVMPIN":      myVMPIN,
 		"SpeedDials":   speedDials,
-		"AllRoles":    security.AllRoles(),
+		"AllRoles":     security.AllRoles(),
 		"Can": map[string]bool{
-			"CallOps":        security.HasPermission(curRole, security.PermCallOps),
-			"WhisperBarge":   security.HasPermission(curRole, security.PermWhisperBarge),
-			"ViewReports":    security.HasPermission(curRole, security.PermViewReports),
-			"ManageRouting":  security.HasPermission(curRole, security.PermManageRouting),
-			"ManageUsers":    security.HasPermission(curRole, security.PermManageUsers),
-			"ManageTrunks":   security.HasPermission(curRole, security.PermManageTrunks),
-			"ManageSecurity": security.HasPermission(curRole, security.PermManageSecurity),
-			"ManageSettings": security.HasPermission(curRole, security.PermManageSettings),
+			"CallOps":        canCallOps,
+			"WhisperBarge":   canWhisperBarge,
+			"ViewReports":    canViewReports,
+			"ManageRouting":  canManageRouting,
+			"ManageUsers":    canManageUsers,
+			"ManageTrunks":   canManageTrunks,
+			"ManageSecurity": canManageSecurity,
+			"ManageSettings": canManageSettings,
 		},
 		"Extensions":        exts,
 		"Locations":         locs,
@@ -310,13 +404,14 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"EventLogs":         eventLogs,
 		"Recordings":        recordings,
 		"S3Enabled":         s.isS3Configured(),
-		"Config":            s.cfg,
+		"Config":            cfgForTemplate,
 		"ConfigPath":        s.cfgPath,
-		"CodecsCSV":         strings.Join(s.cfg.Codecs, ","),
+		"CodecsCSV":         codecsCSV,
 		"TrunkPresets":      provisioning.BuiltinTrunkPresets(),
 		"CDRs":              cdrs,
-		"Registrations":  s.sip.Registrar().AllBindings(),
-		"ActiveCalls":    s.sip.ActiveCallsSnapshot(),
+		"Registrations":     regs,
+		"ActiveCalls":       activeCalls,
+		"AssignmentsJSON":   buildAssignmentsJSON(exts, locs, dids, ringGroups, queues, ivrs, cidRules),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tmpl.ExecuteTemplate(w, "index.html", data); err != nil {
@@ -341,6 +436,19 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateExtension(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	actor, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	targetRole := security.Role(strings.TrimSpace(r.FormValue("role")))
+	if targetRole == "" {
+		targetRole = security.RoleUser
+	}
+	if !security.CanManageRole(security.Role(actor.Role), targetRole) {
+		http.Error(w, "Forbidden: cannot assign a role higher than your own", http.StatusForbidden)
 		return
 	}
 	var locID, vmID *int64
@@ -390,7 +498,23 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	actor, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+	if existing, err := s.store.GetExtensionByID(id); err == nil {
+		if !security.CanManageRole(security.Role(actor.Role), security.Role(existing.Role)) {
+			http.Error(w, "Forbidden: cannot modify an extension with a higher role", http.StatusForbidden)
+			return
+		}
+	}
+	targetRole := security.Role(strings.TrimSpace(r.FormValue("role")))
+	if targetRole != "" && !security.CanManageRole(security.Role(actor.Role), targetRole) {
+		http.Error(w, "Forbidden: cannot assign a role higher than your own", http.StatusForbidden)
+		return
+	}
 	var locID, vmID *int64
 	if v, err := strconv.ParseInt(r.FormValue("location_id"), 10, 64); err == nil && v > 0 {
 		locID = &v
@@ -471,7 +595,18 @@ func (s *Server) handleDeleteExtension(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	actor, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
+		if existing, gErr := s.store.GetExtensionByID(id); gErr == nil {
+			if !security.CanManageRole(security.Role(actor.Role), security.Role(existing.Role)) {
+				http.Error(w, "Forbidden: cannot delete an extension with a higher role", http.StatusForbidden)
+				return
+			}
+		}
 		_ = s.store.DeleteExtension(id)
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -727,11 +862,13 @@ func (s *Server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err := s.store.CreateLocation(store.Location{
-		Name:            r.FormValue("name"),
-		SiteCode:        r.FormValue("site_code"),
-		Timezone:        r.FormValue("timezone"),
-		DefaultCallerID: r.FormValue("default_caller_id"),
-		EmergencyCID:    r.FormValue("emergency_cid"),
+		Name:             r.FormValue("name"),
+		SiteCode:         r.FormValue("site_code"),
+		Timezone:         r.FormValue("timezone"),
+		DefaultCallerID:  r.FormValue("default_caller_id"),
+		EmergencyCID:     r.FormValue("emergency_cid"),
+		ReceptionistType: strings.TrimSpace(r.FormValue("receptionist_type")),
+		ReceptionistID:   strings.TrimSpace(r.FormValue("receptionist_id")),
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -740,24 +877,20 @@ func (s *Server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (s *Server) handleSetExtensionLocations(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost {
-		extID, _ := strconv.ParseInt(r.FormValue("extension_id"), 10, 64)
-		var locIDs []int64
-		for _, v := range r.Form["location_ids"] {
-			if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
-				locIDs = append(locIDs, id)
-			}
-		}
-		if extID > 0 {
-			_ = s.store.SetExtensionLocations(extID, locIDs)
-		}
-	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
 func (s *Server) handleAPIParked(w http.ResponseWriter, r *http.Request) {
-	ext := r.URL.Query().Get("ext")
+	cur, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ext := cur.Number
+	if reqExt := strings.TrimSpace(r.URL.Query().Get("ext")); reqExt != "" && reqExt != cur.Number {
+		if !security.HasPermission(security.Role(cur.Role), security.PermCallOps) {
+			http.Error(w, "Forbidden: cannot view parked calls for another extension", http.StatusForbidden)
+			return
+		}
+		ext = reqExt
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.sip.ListParkedCallsForExtension(ext))
 }
@@ -767,7 +900,19 @@ func (s *Server) handleAPIParkedPickup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ext := r.FormValue("ext")
+	cur, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ext := cur.Number
+	if reqExt := strings.TrimSpace(r.FormValue("ext")); reqExt != "" && reqExt != cur.Number {
+		if !security.HasPermission(security.Role(cur.Role), security.PermCallOps) {
+			http.Error(w, "Forbidden: cannot pick up parked calls for another extension", http.StatusForbidden)
+			return
+		}
+		ext = reqExt
+	}
 	key := r.FormValue("key")
 	if err := s.sip.PickupParkedToExtension(ext, key); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -917,11 +1062,32 @@ func (s *Server) handleCreateSpeedDial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteSpeedDial(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost {
-		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
-		if id > 0 {
-			_ = s.store.DeleteSpeedDial(id)
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	cur, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+	if id > 0 {
+		sd, err := s.store.GetSpeedDial(id)
+		if err != nil {
+			http.NotFound(w, r)
+			return
 		}
+		isAdmin := security.HasPermission(security.Role(cur.Role), security.PermManageRouting)
+		if sd.OwnerExt == "" && !isAdmin {
+			http.Error(w, "Forbidden: cannot delete system speed dial", http.StatusForbidden)
+			return
+		}
+		if sd.OwnerExt != "" && sd.OwnerExt != cur.Number && !isAdmin {
+			http.Error(w, "Forbidden: cannot delete another user's speed dial", http.StatusForbidden)
+			return
+		}
+		_ = s.store.DeleteSpeedDial(id)
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -930,10 +1096,24 @@ func (s *Server) handleCreateProvisionedPhone(w http.ResponseWriter, r *http.Req
 	if r.Method == http.MethodPost {
 		extID, _ := strconv.ParseInt(r.FormValue("extension_id"), 10, 64)
 		tmplID, _ := strconv.ParseInt(r.FormValue("template_id"), 10, 64)
+		vendor := strings.TrimSpace(r.FormValue("vendor"))
+		model := strings.TrimSpace(r.FormValue("model"))
+		if tmplID <= 0 && vendor != "" && model != "" {
+			if tpls, err := s.store.ListPhoneTemplates(); err == nil {
+				for _, t := range tpls {
+					if strings.EqualFold(t.Vendor, vendor) && strings.EqualFold(t.Model, model) {
+						tmplID = t.ID
+						vendor = t.Vendor
+						model = t.Model
+						break
+					}
+				}
+			}
+		}
 		if _, err := s.store.CreateProvisionedPhone(store.ProvisionedPhone{
 			MAC:         r.FormValue("mac"),
-			Vendor:      r.FormValue("vendor"),
-			Model:       r.FormValue("model"),
+			Vendor:      vendor,
+			Model:       model,
 			ExtensionID: extID,
 			TemplateID:  tmplID,
 			BLFKeysJSON: r.FormValue("blf_keys_json"),
@@ -966,6 +1146,25 @@ func (s *Server) handleCreatePhoneTemplate(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (s *Server) handleUpdatePhoneTemplate(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		if id > 0 {
+			if err := s.store.UpdatePhoneTemplate(store.PhoneTemplate{
+				ID:         id,
+				Name:       r.FormValue("name"),
+				Vendor:     r.FormValue("vendor"),
+				Model:      r.FormValue("model"),
+				ConfigBody: r.FormValue("config_body"),
+			}); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 func (s *Server) handleCreateEmailTemplate(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		_, _ = s.store.CreateEmailTemplate(store.EmailTemplate{
@@ -978,36 +1177,85 @@ func (s *Server) handleCreateEmailTemplate(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (s *Server) handleCreatePhoneBookEntry(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateEmailTemplate(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
-		ownerExt := ""
-		if r.FormValue("scope") == "personal" {
-			if cur, ok := s.currentExtension(r); ok {
-				ownerExt = cur.Number
+		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		if id > 0 {
+			if err := s.store.UpdateEmailTemplate(store.EmailTemplate{
+				ID:        id,
+				Name:      r.FormValue("name"),
+				EventType: r.FormValue("event_type"),
+				Subject:   r.FormValue("subject"),
+				Body:      r.FormValue("body"),
+			}); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
 			}
 		}
-		_, _ = s.store.CreatePhoneBookEntry(store.PhoneBookEntry{
-			OwnerExt:     ownerExt,
-			FirstName:    r.FormValue("first_name"),
-			LastName:     r.FormValue("last_name"),
-			Company:      r.FormValue("company"),
-			Title:        r.FormValue("title"),
-			Department:   r.FormValue("department"),
-			PhoneNumber:  r.FormValue("phone_number"),
-			MobileNumber: r.FormValue("mobile_number"),
-			FaxNumber:    r.FormValue("fax_number"),
-			Extension:    r.FormValue("extension"),
-			Email:        r.FormValue("email"),
-		})
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (s *Server) handleDeletePhoneBookEntry(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost {
-		if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil {
-			_ = s.store.DeletePhoneBookEntry(id)
+func (s *Server) handleCreatePhoneBookEntry(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	cur, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ownerExt := cur.Number
+	if r.FormValue("scope") != "personal" {
+		if !security.HasPermission(security.Role(cur.Role), security.PermManageUsers) {
+			http.Error(w, "Forbidden: insufficient role permissions for company phonebook", http.StatusForbidden)
+			return
 		}
+		ownerExt = ""
+	}
+	_, _ = s.store.CreatePhoneBookEntry(store.PhoneBookEntry{
+		OwnerExt:     ownerExt,
+		FirstName:    r.FormValue("first_name"),
+		LastName:     r.FormValue("last_name"),
+		Company:      r.FormValue("company"),
+		Title:        r.FormValue("title"),
+		Department:   r.FormValue("department"),
+		PhoneNumber:  r.FormValue("phone_number"),
+		MobileNumber: r.FormValue("mobile_number"),
+		FaxNumber:    r.FormValue("fax_number"),
+		Extension:    r.FormValue("extension"),
+		Email:        r.FormValue("email"),
+	})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeletePhoneBookEntry(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	cur, ok := s.currentExtension(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil && id > 0 {
+		entry, gErr := s.store.GetPhoneBookEntry(id)
+		if gErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		isAdmin := security.HasPermission(security.Role(cur.Role), security.PermManageUsers)
+		if entry.OwnerExt == "" && !isAdmin {
+			http.Error(w, "Forbidden: cannot delete company phonebook entry", http.StatusForbidden)
+			return
+		}
+		if entry.OwnerExt != "" && entry.OwnerExt != cur.Number && !isAdmin {
+			http.Error(w, "Forbidden: cannot delete another user's contact", http.StatusForbidden)
+			return
+		}
+		_ = s.store.DeletePhoneBookEntry(id)
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1043,21 +1291,22 @@ func (s *Server) handleVoipTest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRunBackup(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
-		localPath, err := storage.BackupLocalCopy(s.cfg.DBPath, "backups")
+		localPath, err := s.store.BackupTo("backups")
 		if err != nil {
 			s.store.InsertEventLog("error", "backup", err.Error())
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		msg := "Local backup saved: " + localPath
-		if s.cfg.S3Bucket != "" && s.cfg.S3Endpoint != "" {
+		s3Client := s.getS3()
+		if s3Client != nil && s3Client.Enabled() {
 			key := "backups/" + filepath.Base(localPath)
-			if err := s.s3.PutFile(context.Background(), key, localPath, "application/x-sqlite3"); err != nil {
+			if err := s3Client.PutFile(context.Background(), key, localPath, "application/x-sqlite3"); err != nil {
 				s.store.InsertEventLog("error", "backup", "S3 upload failed: "+err.Error())
 			} else {
 				msg = "Backup uploaded to S3: " + key
 				if s.cfgPath != "" {
-					_ = s.s3.PutFile(context.Background(), "backups/"+filepath.Base(s.cfgPath), s.cfgPath, "text/plain")
+					_ = s3Client.PutFile(context.Background(), "backups/"+filepath.Base(s.cfgPath), s.cfgPath, "text/plain")
 				}
 			}
 		}
@@ -1072,10 +1321,12 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.cfg.ExternalIP = strings.TrimSpace(r.FormValue("external_ip"))
-	s.cfg.STUNServer = strings.TrimSpace(r.FormValue("stun_server"))
-	s.cfg.SIPRealm = strings.TrimSpace(r.FormValue("sip_realm"))
-	s.cfg.DefaultCountryCode = strings.TrimSpace(r.FormValue("default_country_code"))
+	s.cfgMu.Lock()
+	cfg := s.cfg
+	cfg.ExternalIP = strings.TrimSpace(r.FormValue("external_ip"))
+	cfg.STUNServer = strings.TrimSpace(r.FormValue("stun_server"))
+	cfg.SIPRealm = strings.TrimSpace(r.FormValue("sip_realm"))
+	cfg.DefaultCountryCode = strings.TrimSpace(r.FormValue("default_country_code"))
 	if raw := r.FormValue("codecs"); raw != "" {
 		var list []string
 		for _, p := range strings.Split(raw, ",") {
@@ -1084,68 +1335,84 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(list) > 0 {
-			s.cfg.Codecs = list
+			cfg.Codecs = list
 		}
 	}
 	if n, err := strconv.Atoi(r.FormValue("auth_rate_limit_per_min")); err == nil && n > 0 {
-		s.cfg.AuthRateLimitPerMin = n
+		cfg.AuthRateLimitPerMin = n
 	}
-	s.cfg.ACMEDomain = strings.TrimSpace(r.FormValue("acme_domain"))
-	s.cfg.ACMEEmail = strings.TrimSpace(r.FormValue("acme_email"))
-	s.cfg.S3Endpoint = strings.TrimSpace(r.FormValue("s3_endpoint"))
-	s.cfg.S3Bucket = strings.TrimSpace(r.FormValue("s3_bucket"))
-	s.cfg.S3Region = strings.TrimSpace(r.FormValue("s3_region"))
-	s.cfg.S3AccessKey = strings.TrimSpace(r.FormValue("s3_access_key"))
+	cfg.ACMEDomain = strings.TrimSpace(r.FormValue("acme_domain"))
+	cfg.ACMEEmail = strings.TrimSpace(r.FormValue("acme_email"))
+	cfg.S3Endpoint = strings.TrimSpace(r.FormValue("s3_endpoint"))
+	cfg.S3Bucket = strings.TrimSpace(r.FormValue("s3_bucket"))
+	cfg.S3Region = strings.TrimSpace(r.FormValue("s3_region"))
+	cfg.S3AccessKey = strings.TrimSpace(r.FormValue("s3_access_key"))
 	if sec := strings.TrimSpace(r.FormValue("s3_secret_key")); sec != "" {
-		s.cfg.S3SecretKey = sec
+		cfg.S3SecretKey = sec
 	}
-	s3Ready := s.cfg.S3Endpoint != "" && s.cfg.S3Bucket != "" && s.cfg.S3AccessKey != "" && s.cfg.S3SecretKey != ""
-	s.cfg.RecordCalls = r.FormValue("record_calls") == "on" && s3Ready
-	s.cfg.SMTPHost = strings.TrimSpace(r.FormValue("smtp_host"))
+	s3Ready := cfg.S3Endpoint != "" && cfg.S3Bucket != "" && cfg.S3AccessKey != "" && cfg.S3SecretKey != ""
+	cfg.RecordCalls = r.FormValue("record_calls") == "on" && s3Ready
+	cfg.SMTPHost = strings.TrimSpace(r.FormValue("smtp_host"))
 	if p, err := strconv.Atoi(r.FormValue("smtp_port")); err == nil && p > 0 {
-		s.cfg.SMTPPort = p
+		cfg.SMTPPort = p
 	}
-	s.cfg.SMTPUser = strings.TrimSpace(r.FormValue("smtp_user"))
+	cfg.SMTPUser = strings.TrimSpace(r.FormValue("smtp_user"))
 	if sp := strings.TrimSpace(r.FormValue("smtp_pass")); sp != "" {
-		s.cfg.SMTPPass = sp
+		cfg.SMTPPass = sp
 	}
-	s.cfg.SMTPFrom = strings.TrimSpace(r.FormValue("smtp_from"))
-	s.cfg.STTURL = strings.TrimSpace(r.FormValue("stt_url"))
+	cfg.SMTPFrom = strings.TrimSpace(r.FormValue("smtp_from"))
+	cfg.STTURL = strings.TrimSpace(r.FormValue("stt_url"))
 	if sk := strings.TrimSpace(r.FormValue("stt_api_key")); sk != "" {
-		s.cfg.STTAPIKey = sk
+		cfg.STTAPIKey = sk
 	}
-	s.cfg.STTModel = strings.TrimSpace(r.FormValue("stt_model"))
+	cfg.STTModel = strings.TrimSpace(r.FormValue("stt_model"))
 
-	if err := config.Save(s.cfgPath, s.cfg); err != nil {
+	if err := config.Save(s.cfgPath, cfg); err != nil {
+		s.cfgMu.Unlock()
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.cfg = cfg
 	s.s3 = storage.NewS3Client(storage.S3Config{
-		Endpoint:  s.cfg.S3Endpoint,
-		Bucket:    s.cfg.S3Bucket,
-		Region:    s.cfg.S3Region,
-		AccessKey: s.cfg.S3AccessKey,
-		SecretKey: s.cfg.S3SecretKey,
+		Endpoint:  cfg.S3Endpoint,
+		Bucket:    cfg.S3Bucket,
+		Region:    cfg.S3Region,
+		AccessKey: cfg.S3AccessKey,
+		SecretKey: cfg.S3SecretKey,
 	})
+	s.cfgMu.Unlock()
+
+	if s.sip != nil {
+		s.sip.UpdateConfig(cfg)
+	}
 	s.store.InsertAuditLog("admin", "save_settings", s.cfgPath, "updated sideband.toml")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) isS3Configured() bool {
-	return s.s3 != nil && s.s3.Enabled()
+	s3Client := s.getS3()
+	return s3Client != nil && s3Client.Enabled()
 }
 
 func (s *Server) handleToggleRecording(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		want := r.FormValue("record_calls") == "on"
 		if want && !s.isS3Configured() {
+			s.cfgMu.Lock()
 			s.cfg.RecordCalls = false
+			s.cfgMu.Unlock()
 			http.Error(w, "S3 storage must be configured in Settings before enabling call recording", http.StatusBadRequest)
 			return
 		}
+		s.cfgMu.Lock()
 		s.cfg.RecordCalls = want
-		_ = config.Save(s.cfgPath, s.cfg)
-		s.store.InsertAuditLog("admin", "toggle_recording", strconv.FormatBool(s.cfg.RecordCalls), "")
+		cfg := s.cfg
+		s.cfgMu.Unlock()
+		_ = config.Save(s.cfgPath, cfg)
+		if s.sip != nil {
+			s.sip.UpdateConfig(cfg)
+		}
+		s.store.InsertAuditLog("admin", "toggle_recording", strconv.FormatBool(cfg.RecordCalls), "")
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -1184,8 +1451,8 @@ func (s *Server) handleAPISetAgentState(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) serveAudioFromS3OrLocal(w http.ResponseWriter, r *http.Request, s3Key, filePath, downloadName string) bool {
-	if s3Key != "" && s.isS3Configured() {
-		body, ct, cl, gErr := s.s3.GetObject(r.Context(), s3Key)
+	if s3Client := s.getS3(); s3Key != "" && s3Client != nil && s3Client.Enabled() {
+		body, ct, cl, gErr := s3Client.GetObject(r.Context(), s3Key)
 		if gErr != nil {
 			http.Error(w, "failed to load audio from S3: "+gErr.Error(), http.StatusBadGateway)
 			return true
@@ -1571,16 +1838,18 @@ func (s *Server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
 		if err := s.store.UpdateLocation(store.Location{
-			ID:              id,
-			Name:            r.FormValue("name"),
-			SiteCode:        r.FormValue("site_code"),
-			Timezone:        r.FormValue("timezone"),
-			DefaultCallerID: r.FormValue("default_caller_id"),
-			EmergencyCID:    r.FormValue("emergency_cid"),
-			AssignedDIDs:    r.FormValue("assigned_dids"),
-			ScheduleJSON:    r.FormValue("schedule_json"),
-			HolidaysJSON:    r.FormValue("holidays_json"),
-			RoutingJSON:     r.FormValue("routing_json"),
+			ID:               id,
+			Name:             r.FormValue("name"),
+			SiteCode:         r.FormValue("site_code"),
+			Timezone:         r.FormValue("timezone"),
+			DefaultCallerID:  r.FormValue("default_caller_id"),
+			EmergencyCID:     r.FormValue("emergency_cid"),
+			ReceptionistType: strings.TrimSpace(r.FormValue("receptionist_type")),
+			ReceptionistID:   strings.TrimSpace(r.FormValue("receptionist_id")),
+			AssignedDIDs:     r.FormValue("assigned_dids"),
+			ScheduleJSON:     r.FormValue("schedule_json"),
+			HolidaysJSON:     r.FormValue("holidays_json"),
+			RoutingJSON:      r.FormValue("routing_json"),
 		}); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -1779,4 +2048,144 @@ func (s *Server) handleDeleteConferenceRoom(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+type assignmentRef struct {
+	Category string `json:"category"`
+	Label    string `json:"label"`
+}
+
+// buildAssignmentsJSON computes a read-only reverse-lookup map of where each
+// extension, ring_group, queue, and ivr is referenced across locations, DIDs,
+// groups, queues, IVRs, and inbound CID rules.
+func buildAssignmentsJSON(
+	exts []store.Extension,
+	locs []store.Location,
+	dids []store.DID,
+	rgs []store.RingGroup,
+	queues []store.CallQueue,
+	ivrs []store.IVR,
+	cidRules []store.InboundCIDRule,
+) template.JS {
+	out := map[string]map[string][]assignmentRef{
+		"extension":  {},
+		"ring_group": {},
+		"queue":      {},
+		"ivr":        {},
+	}
+	add := func(kind, key, category, label string) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return
+		}
+		m, ok := out[kind]
+		if !ok {
+			return
+		}
+		m[key] = append(m[key], assignmentRef{Category: category, Label: label})
+	}
+
+	// Extension primary location
+	for _, e := range exts {
+		if e.LocationName != "" {
+			add("extension", e.Number, "Primary Location", e.LocationName)
+		}
+	}
+
+	// Ring Group & Call Queue memberships
+	rgMembers := make(map[string][]string, len(rgs))
+	rgNames := make(map[string]string, len(rgs))
+	for _, rg := range rgs {
+		rgNames[rg.Number] = rg.Name
+		for _, m := range strings.Split(rg.Members, ",") {
+			m = strings.TrimSpace(m)
+			if m != "" {
+				rgMembers[rg.Number] = append(rgMembers[rg.Number], m)
+				add("extension", m, "Ring Group", fmt.Sprintf("%s (%s)", rg.Number, rg.Name))
+			}
+		}
+	}
+	qAgents := make(map[string][]string, len(queues))
+	qNames := make(map[string]string, len(queues))
+	for _, q := range queues {
+		qNames[q.Number] = q.Name
+		for _, a := range strings.Split(q.Agents, ",") {
+			a = strings.TrimSpace(a)
+			if a != "" {
+				qAgents[q.Number] = append(qAgents[q.Number], a)
+				add("extension", a, "Call Queue", fmt.Sprintf("%s (%s)", q.Number, q.Name))
+			}
+		}
+	}
+
+	// Location Receptionist + Schedule Destinations
+	for _, loc := range locs {
+		locLabel := fmt.Sprintf("%s (Site %s)", loc.Name, loc.SiteCode)
+		if loc.ReceptionistType != "" && loc.ReceptionistID != "" {
+			add(loc.ReceptionistType, loc.ReceptionistID, "Location Receptionist", locLabel)
+			if loc.ReceptionistType == "ring_group" {
+				for _, m := range rgMembers[loc.ReceptionistID] {
+					add("extension", m, "Receptionist Coverage", fmt.Sprintf("%s via RG %s (%s)", loc.Name, loc.ReceptionistID, rgNames[loc.ReceptionistID]))
+				}
+			} else if loc.ReceptionistType == "queue" {
+				for _, a := range qAgents[loc.ReceptionistID] {
+					add("extension", a, "Receptionist Coverage", fmt.Sprintf("%s via Queue %s (%s)", loc.Name, loc.ReceptionistID, qNames[loc.ReceptionistID]))
+				}
+			}
+		}
+		if strings.TrimSpace(loc.RoutingJSON) != "" {
+			var rcfg store.LocationRoutingConfig
+			if json.Unmarshal([]byte(loc.RoutingJSON), &rcfg) == nil {
+				for _, st := range []struct {
+					name string
+					dc   store.LocationDestConfig
+				}{
+					{"Open", rcfg.Open},
+					{"Closed", rcfg.Closed},
+					{"Break", rcfg.Break},
+					{"Holiday", rcfg.Holiday},
+				} {
+					if st.dc.DestType != "" && st.dc.DestID != "" {
+						add(st.dc.DestType, st.dc.DestID, "Location Routing", fmt.Sprintf("%s (%s)", loc.Name, st.name))
+					}
+				}
+			}
+		}
+	}
+
+	// DIDs
+	for _, d := range dids {
+		if d.TargetType != "" && d.TargetID != "" {
+			lbl := d.Number
+			if d.Label != "" {
+				lbl += " (" + d.Label + ")"
+			}
+			add(d.TargetType, d.TargetID, "DID", lbl)
+		}
+	}
+
+	// IVR DTMF options
+	for _, ivr := range ivrs {
+		var opts map[string]store.IVROption
+		if strings.TrimSpace(ivr.OptionsJSON) != "" && json.Unmarshal([]byte(ivr.OptionsJSON), &opts) == nil {
+			for digit, opt := range opts {
+				if opt.DestType != "" && opt.DestID != "" {
+					add(opt.DestType, opt.DestID, "IVR Option", fmt.Sprintf("IVR %s (%s) — Press %s", ivr.Number, ivr.Name, digit))
+				}
+			}
+		}
+	}
+
+	// Inbound CID Rules
+	for _, r := range cidRules {
+		if r.DestinationType != "" && r.DestinationID != "" {
+			add(r.DestinationType, r.DestinationID, "Inbound CID Rule", fmt.Sprintf("%s (%s)", r.Name, r.CIDPattern))
+		}
+	}
+
+	b, err := json.Marshal(out)
+	if err != nil {
+		return template.JS(`{"extension":{},"ring_group":{},"queue":{},"ivr":{}}`)
+	}
+	return template.JS(b)
 }

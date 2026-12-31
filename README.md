@@ -48,6 +48,11 @@ Open:
 Sideband stores settings in `sideband.toml` (auto-created on first launch and editable from **Admin → Settings**). Pass `-config path/to/sideband.toml` to use a custom config path.
 
 ## Documentation
+* **[Sideband PBX Wiki (Admin & User Guide)](docs/wiki/README.md)**
+  * [Users, Extensions, Roles & Locations](docs/wiki/users-and-locations.md)
+  * [Trunks, DIDs, Call Routing & Filters](docs/wiki/call-routing-and-trunks.md)
+  * [Phones, Auto-Provisioning & WebRTC Softphone](docs/wiki/phones-and-provisioning.md)
+  * [Feature Codes, Voicemail, Recording & Operations](docs/wiki/dial-codes-and-features.md)
 * [Technical Requirements & Expectations](docs/requirements.md)
 * [RFC & Standards Compliance Matrix](docs/rfc-compliance.md)
 * [Hardware Profiles & Sizing Reference](docs/hardware-profiles.md)

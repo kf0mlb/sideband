@@ -85,6 +85,7 @@ func main() {
 
 	var acmeMgr *autocert.Manager
 	var localCert *tls.Certificate
+	var acmeHTTPServer *http.Server
 	if cfg.ACMEDomain != "" {
 		acmeMgr = &autocert.Manager{
 			Prompt:     autocert.AcceptTOS,
@@ -111,9 +112,16 @@ func main() {
 		}
 		sipSrv.SetTLSConfig(sipTLS)
 
+		acmeHTTPServer = &http.Server{
+			Addr:              ":80",
+			Handler:           acmeMgr.HTTPHandler(nil),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
 		go func() {
 			log.Printf("acme: listening HTTP-01 challenge on :80 for %s", cfg.ACMEDomain)
-			_ = http.ListenAndServe(":80", acmeMgr.HTTPHandler(nil))
+			if err := acmeHTTPServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("acme: http-01 server error: %v", err)
+			}
 		}()
 	}
 
@@ -139,31 +147,47 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	errCh := make(chan error, 2)
 	go func() {
 		if acmeMgr != nil {
 			log.Printf("web: HTTPS Admin Console at https://%s%s", cfg.ACMEDomain, cfg.HTTPAddr)
 			if err := httpServer.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-				log.Fatalf("https server: %v", err)
+				errCh <- err
 			}
 		} else {
 			log.Printf("web: Admin Console at http://localhost%s  |  Softphone at http://localhost%s/phone", cfg.HTTPAddr, cfg.HTTPAddr)
 			if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				log.Fatalf("http server: %v", err)
+				errCh <- err
 			}
 		}
 	}()
 
 	go func() {
 		if err := sipSrv.ListenAndServe(ctx); err != nil {
-			log.Fatalf("sip server: %v", err)
+			errCh <- err
 		}
 	}()
 
-	<-ctx.Done()
+	var fatalErr error
+	select {
+	case <-ctx.Done():
+	case fatalErr = <-errCh:
+		log.Printf("sideband: fatal server error: %v", fatalErr)
+		stop()
+	}
+
 	log.Println("sideband: shutting down...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+	if acmeHTTPServer != nil {
+		_ = acmeHTTPServer.Shutdown(shutdownCtx)
+	}
+	if fatalErr != nil {
+		// Ensure deferred resources close cleanly before exiting non-zero.
+		st.Close()
+		os.Exit(1)
+	}
 }
 
 func generateLocalhostCert() *tls.Certificate {

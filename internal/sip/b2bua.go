@@ -37,21 +37,22 @@ import (
 
 // ActiveCall represents a live B2BUA call bridging two legs (SIP or WebRTC).
 type ActiveCall struct {
-	ID              string
-	Direction       string
-	FromNumber      string
-	ToNumber        string
-	FromDID         string
-	DIDCalled       string
-	RoutePath       string
-	IVROption       string
-	AnsweredBy      string
-	HangupBy        string
-	TrunkName       string
-	LocationID      int64
-	LocationName    string
-	StartedAt       time.Time
-	AnsweredAt      *time.Time
+	ID                  string
+	Direction           string
+	FromNumber          string
+	ToNumber            string
+	FromDID             string
+	DIDCalled           string
+	RoutePath           string
+	IVROption           string
+	AnsweredBy          string
+	HangupBy            string
+	TrunkName           string
+	LocationID          int64
+	LocationName        string
+	CallerDisplayPrefix string
+	StartedAt           time.Time
+	AnsweredAt          *time.Time
 
 	Relay           *media.RelaySession
 	Recorder        *media.CallRecorder
@@ -98,6 +99,7 @@ type ActiveCallSummary struct {
 
 // Server is the Sideband SIP Server, Registrar, and B2BUA engine.
 type Server struct {
+	cfgMu     sync.RWMutex
 	cfg       config.Config
 	store     *store.Store
 	registrar *Registrar
@@ -125,6 +127,34 @@ type Server struct {
 // SetTLSConfig overrides the SIP TLS certificate config (e.g., with ACME autocert).
 func (s *Server) SetTLSConfig(cfg *tls.Config) {
 	s.tlsOverride = cfg
+}
+
+// UpdateConfig atomically updates runtime settings (recording, S3, SMTP, STT, codecs, etc.)
+// saved via the Web Admin Console without requiring a process restart.
+func (s *Server) UpdateConfig(cfg config.Config) {
+	s3Client := storage.NewS3Client(storage.S3Config{
+		Endpoint:  cfg.S3Endpoint,
+		Bucket:    cfg.S3Bucket,
+		Region:    cfg.S3Region,
+		AccessKey: cfg.S3AccessKey,
+		SecretKey: cfg.S3SecretKey,
+	})
+	s.cfgMu.Lock()
+	s.cfg = cfg
+	s.s3 = s3Client
+	s.cfgMu.Unlock()
+}
+
+func (s *Server) currentConfig() config.Config {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg
+}
+
+func (s *Server) currentS3() *storage.S3Client {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.s3
 }
 
 // NewServer creates and wires the SIP Server and B2BUA.
@@ -239,6 +269,7 @@ func (s *Server) ActiveCallsSnapshot() []ActiveCallSummary {
 
 // ListenAndServe starts SIP listeners on UDP, TCP, and optional TLS.
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	defer s.registrar.Close()
 	go s.processQueueCallbacksLoop(ctx)
 	errCh := make(chan error, 3)
 
@@ -454,7 +485,7 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 		s.sendChallenge(req, tx, 401, "Unauthorized")
 		return
 	}
-	user, ok := s.registrar.VerifyDigestRequest(authHdr.Value(), string(req.Method), req.Recipient.String(), s.cfg.SIPRealm, ext.SIPSecret)
+	user, ok := s.registrar.VerifyDigestRequest(authHdr.Value(), string(req.Method), req.Recipient.String(), s.currentConfig().SIPRealm, ext.SIPSecret)
 	if !ok || user != ext.Number {
 		s.limiter.RecordFailure(srcIP)
 		s.store.InsertEventLog("warn", "auth", fmt.Sprintf("SIP registration auth failed for %s from %s", extNum, srcIP))
@@ -535,7 +566,7 @@ func (s *Server) sendChallenge(req *sip.Request, tx sip.ServerTransaction, code 
 	if code == 407 {
 		hdrName = "Proxy-Authenticate"
 	}
-	val := fmt.Sprintf(`Digest realm="%s", nonce="%s", algorithm=MD5, qop="auth"`, s.cfg.SIPRealm, nonce)
+	val := fmt.Sprintf(`Digest realm="%s", nonce="%s", algorithm=MD5, qop="auth"`, s.currentConfig().SIPRealm, nonce)
 	res.AppendHeader(sip.NewHeader(hdrName, val))
 	_ = tx.Respond(res)
 }
@@ -638,7 +669,7 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 			s.sendChallenge(req, tx, 407, "Proxy Authentication Required")
 			return
 		}
-		user, ok := s.registrar.VerifyDigestRequest(authHdr.Value(), string(req.Method), req.Recipient.String(), s.cfg.SIPRealm, callerExt.SIPSecret)
+		user, ok := s.registrar.VerifyDigestRequest(authHdr.Value(), string(req.Method), req.Recipient.String(), s.currentConfig().SIPRealm, callerExt.SIPSecret)
 		if !ok || user != callerExt.Number {
 			s.limiter.RecordFailure(srcIP)
 			s.sendChallenge(req, tx, 407, "Proxy Authentication Required")
@@ -934,9 +965,14 @@ func (s *Server) ringExtensionWithHeaders(ctx context.Context, call *ActiveCall,
 	}
 	resCh := make(chan legResult, len(bindings)+1)
 
+	displayFrom := fromNum
+	if call != nil && strings.TrimSpace(call.CallerDisplayPrefix) != "" {
+		displayFrom = fmt.Sprintf("[%s] %s", strings.TrimSpace(call.CallerDisplayPrefix), fromNum)
+	}
+
 	if hasWebRTC {
 		go func() {
-			err := s.hub.OfferIncomingCall(forkCtx, targetExt, call.ID, fromNum, call.Relay)
+			err := s.hub.OfferIncomingCall(forkCtx, targetExt, call.ID, displayFrom, call.Relay)
 			resCh <- legResult{err: err, isWebRTC: true}
 		}()
 	}
@@ -952,13 +988,13 @@ func (s *Server) ringExtensionWithHeaders(ctx context.Context, call *ActiveCall,
 				resCh <- legResult{err: err}
 				return
 			}
-			sdp := media.BuildSDPAudioWithCodecs(s.advertiseIP(), legBPort, time.Now().Unix(), s.cfg.Codecs)
+			sdp := media.BuildSDPAudioWithCodecs(s.advertiseIP(), legBPort, time.Now().Unix(), s.currentConfig().Codecs)
 			recipient, err := parseTargetURI(binding)
 			if err != nil {
 				resCh <- legResult{err: err}
 				return
 			}
-			fromHdr := newFromHeader(fromNum, fromNum, s.advertiseIP())
+			fromHdr := newFromHeader(displayFrom, fromNum, s.advertiseIP())
 			hdrs := append([]sip.Header{fromHdr}, extraHeaders...)
 			sess, err := s.dialogUA.Invite(forkCtx, recipient, sdp, hdrs...)
 			if err != nil {
@@ -993,7 +1029,7 @@ func (s *Server) ringExtensionWithHeaders(ctx context.Context, call *ActiveCall,
 		now := time.Now().UTC()
 		call.AnsweredAt = &now
 		call.AnsweredBy = targetExt
-		if s.cfg.RecordCalls {
+		if s.currentConfig().RecordCalls {
 			if destExt, extErr := s.store.GetExtensionByNumber(targetExt); extErr == nil && shouldEnforceRecording(destExt, call) {
 				s.ensureRecording(call, true)
 			}
@@ -1028,7 +1064,7 @@ func (s *Server) dialSIPTrunk(ctx context.Context, call *ActiveCall, fromNum, di
 	if err != nil {
 		return err
 	}
-	codecs := s.cfg.Codecs
+	codecs := s.currentConfig().Codecs
 	if trunk.Codecs != "" {
 		codecs = strings.Split(trunk.Codecs, ",")
 	}
@@ -1237,7 +1273,9 @@ func (s *Server) HangupCall(callID string) {
 
 // ToggleCallRecording starts or stops on-demand call recording for an active call.
 func (s *Server) ToggleCallRecording(callID string, start bool) (active bool, locked bool, err error) {
-	if !s.cfg.RecordCalls || s.s3 == nil || !s.s3.Enabled() {
+	cfg := s.currentConfig()
+	s3Client := s.currentS3()
+	if !cfg.RecordCalls || s3Client == nil || !s3Client.Enabled() {
 		return false, false, fmt.Errorf("call recording requires system recording and S3 storage to be enabled")
 	}
 	s.mu.RLock()
@@ -1271,7 +1309,9 @@ func (s *Server) ToggleCallRecording(callID string, start bool) (active bool, lo
 
 // GetCallRecordingState returns whether system recording is enabled and the call's current recording state.
 func (s *Server) GetCallRecordingState(callID string) (enabled bool, active bool, locked bool) {
-	if !s.cfg.RecordCalls || s.s3 == nil || !s.s3.Enabled() {
+	cfg := s.currentConfig()
+	s3Client := s.currentS3()
+	if !cfg.RecordCalls || s3Client == nil || !s3Client.Enabled() {
 		return false, false, false
 	}
 	s.mu.RLock()
@@ -1539,12 +1579,13 @@ func (s *Server) notifyEmergencyCall(fromNum, dialNum, locName, emergencyCID str
 	msg := fmt.Sprintf("EMERGENCY CALL ALERT: Extension %s dialed %s (Location: %s, Emergency CID: %s)", fromNum, dialNum, locName, emergencyCID)
 	log.Printf("sip: %s", msg)
 	s.store.InsertEventLog("warn", "emergency", msg)
+	cfg := s.currentConfig()
 	smtpCfg := notify.SMTPConfig{
-		Host: s.cfg.SMTPHost,
-		Port: s.cfg.SMTPPort,
-		User: s.cfg.SMTPUser,
-		Pass: s.cfg.SMTPPass,
-		From: s.cfg.SMTPFrom,
+		Host: cfg.SMTPHost,
+		Port: cfg.SMTPPort,
+		User: cfg.SMTPUser,
+		Pass: cfg.SMTPPass,
+		From: cfg.SMTPFrom,
 	}
 	if !smtpCfg.Enabled() {
 		return
@@ -1773,8 +1814,8 @@ func (s *Server) handleVoicemailRetrieval(ctx context.Context, call *ActiveCall,
 	idx := 0
 	for idx >= 0 && idx < len(msgs) && ctx.Err() == nil {
 		var pcmu []byte
-		if msgs[idx].S3Key != "" && s.s3 != nil && s.s3.Enabled() {
-			if body, _, _, gErr := s.s3.GetObject(ctx, msgs[idx].S3Key); gErr == nil {
+		if s3Client := s.currentS3(); msgs[idx].S3Key != "" && s3Client != nil && s3Client.Enabled() {
+			if body, _, _, gErr := s3Client.GetObject(ctx, msgs[idx].S3Key); gErr == nil {
 				if wavBytes, rErr := io.ReadAll(body); rErr == nil {
 					pcmu, _ = media.WAVBytesToPCMU(wavBytes)
 				}
@@ -2100,7 +2141,9 @@ func (s *Server) handleDialCode(ctx context.Context, call *ActiveCall, fromNum, 
 }
 
 func (s *Server) ensureRecording(call *ActiveCall, locked bool) {
-	if !s.cfg.RecordCalls || s.s3 == nil || !s.s3.Enabled() || call.Relay == nil {
+	cfg := s.currentConfig()
+	s3Client := s.currentS3()
+	if !cfg.RecordCalls || s3Client == nil || !s3Client.Enabled() || call.Relay == nil {
 		return
 	}
 	call.mu.Lock()
@@ -2141,7 +2184,7 @@ func shouldEnforceRecording(ext *store.Extension, call *ActiveCall) bool {
 }
 
 func (s *Server) trackCall(call *ActiveCall, dialogID string) {
-	if s.cfg.RecordCalls && call.Relay != nil {
+	if s.currentConfig().RecordCalls && call.Relay != nil {
 		if fromExt, err := s.store.GetExtensionByNumber(call.FromNumber); err == nil && shouldEnforceRecording(fromExt, call) {
 			s.ensureRecording(call, true)
 		}
@@ -2192,45 +2235,50 @@ func (s *Server) endCall(call *ActiveCall, defaultDisp string) {
 	if call.Relay != nil {
 		call.Relay.Close()
 	}
-	if call.Recorder != nil && call.AnsweredAt != nil {
-		recPath := filepath.Join("recordings", call.ID+".wav")
-		go func(r *media.CallRecorder, cID, from, to, path string) {
-			dur, err := r.SaveWAV(path)
-			if err != nil || dur == 0 {
-				return
-			}
-			storedPath := path
-			s3Key := ""
-			s3URL := ""
-			if s.s3 != nil && s.s3.Enabled() {
-				now := time.Now()
-				key := fmt.Sprintf("recordings/%s/%s_%s_%s_%s.wav",
-					sanitizeS3Part(to),
-					now.Format("20060102"),
-					now.Format("150405"),
-					sanitizeS3Part(from),
-					sanitizeS3Part(to),
-				)
-				if upErr := s.s3.PutFile(context.Background(), key, path, "audio/wav"); upErr == nil {
-					s3Key = key
-					s3URL = s.s3.ObjectURL(key)
-					_ = os.Remove(path)
-					storedPath = ""
-				} else {
-					log.Printf("sip: s3 recording upload failed (call=%s): %v", cID, upErr)
-					s.store.InsertEventLog("error", "s3", fmt.Sprintf("Recording upload failed (call=%s): %v", cID, upErr))
+	if call.Recorder != nil {
+		if call.AnsweredAt == nil {
+			call.Recorder.Close()
+		} else {
+			recPath := filepath.Join("recordings", call.ID+".wav")
+			go func(r *media.CallRecorder, cID, from, to, path string) {
+				defer r.Close()
+				dur, err := r.SaveWAV(path)
+				if err != nil || dur == 0 {
+					return
 				}
-			}
-			_ = s.store.InsertCallRecording(store.CallRecording{
-				CallID:      cID,
-				FromNumber:  from,
-				ToNumber:    to,
-				FilePath:    storedPath,
-				S3Key:       s3Key,
-				S3URL:       s3URL,
-				DurationSec: dur,
-			})
-		}(call.Recorder, call.ID, call.FromNumber, call.ToNumber, recPath)
+				storedPath := path
+				s3Key := ""
+				s3URL := ""
+				if s3Client := s.currentS3(); s3Client != nil && s3Client.Enabled() {
+					now := time.Now()
+					key := fmt.Sprintf("recordings/%s/%s_%s_%s_%s.wav",
+						sanitizeS3Part(to),
+						now.Format("20060102"),
+						now.Format("150405"),
+						sanitizeS3Part(from),
+						sanitizeS3Part(to),
+					)
+					if upErr := s3Client.PutFile(context.Background(), key, path, "audio/wav"); upErr == nil {
+						s3Key = key
+						s3URL = s3Client.ObjectURL(key)
+						_ = os.Remove(path)
+						storedPath = ""
+					} else {
+						log.Printf("sip: s3 recording upload failed (call=%s): %v", cID, upErr)
+						s.store.InsertEventLog("error", "s3", fmt.Sprintf("Recording upload failed (call=%s): %v", cID, upErr))
+					}
+				}
+				_ = s.store.InsertCallRecording(store.CallRecording{
+					CallID:      cID,
+					FromNumber:  from,
+					ToNumber:    to,
+					FilePath:    storedPath,
+					S3Key:       s3Key,
+					S3URL:       s3URL,
+					DurationSec: dur,
+				})
+			}(call.Recorder, call.ID, call.FromNumber, call.ToNumber, recPath)
+		}
 	}
 	if s.blf != nil {
 		s.blf.PublishState(call.FromNumber, BLFIdle)
@@ -2543,10 +2591,11 @@ var (
 )
 
 func (s *Server) advertiseIP() string {
-	if s.cfg.ExternalIP != "" {
-		return s.cfg.ExternalIP
+	cfg := s.currentConfig()
+	if cfg.ExternalIP != "" {
+		return cfg.ExternalIP
 	}
-	if s.cfg.ACMEDomain != "" {
+	if cfg.ACMEDomain != "" {
 		acmeIPMu.Lock()
 		cached, fresh := acmeIPCache, time.Since(acmeIPAt) < 5*time.Minute
 		acmeIPMu.Unlock()

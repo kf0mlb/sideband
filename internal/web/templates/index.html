@@ -6,7 +6,8 @@
   <title>Sideband PBX</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <script>document.documentElement.dataset.theme = localStorage.getItem('sideband_theme') || 'dark';</script>
-  <script defer src="https://unpkg.com/alpinejs@3.14.8/dist/cdn.min.js"></script>
+  <script defer src="/static/alpine.min.js"></script>
+  <script id="sb-assignments" type="application/json">{{if .AssignmentsJSON}}{{.AssignmentsJSON}}{{else}}{}{{end}}</script>
   <style>
     :root, [data-theme="dark"] {
       --bg:#04232e; --sidebar:#052c39; --page-sidebar:#063342; --card:#073b4c;
@@ -174,6 +175,62 @@
   editQueue: {},
   editConf: {},
   editLoc: {},
+  editPhoneTmpl: {},
+  editEmailTmpl: {},
+  phoneTemplates: [{{range .PhoneTemplates}}{id:{{.ID}}, name:{{printf "%q" .Name}}, vendor:{{printf "%q" .Vendor}}, model:{{printf "%q" .Model}}},{{end}}],
+  newPhone: { mac: '', vendor: '', model: '', template_id: '', blf_keys: [] },
+  phoneVendors() {
+    const seen = new Set();
+    return this.phoneTemplates.map(t => t.vendor).filter(v => v && !seen.has(v.toLowerCase()) && seen.add(v.toLowerCase()));
+  },
+  phoneModelsFor(vendor) {
+    return this.phoneTemplates.filter(t => t.vendor.toLowerCase() === (vendor || '').toLowerCase());
+  },
+  openNewPhone() {
+    const vendors = this.phoneVendors();
+    const vendor = vendors[0] || '';
+    const models = this.phoneModelsFor(vendor);
+    const first = models[0] || null;
+    this.newPhone = {
+      mac: '',
+      vendor,
+      model: first ? first.model : '',
+      template_id: first ? String(first.id) : '',
+      blf_keys: []
+    };
+    this.modal = 'new-phone';
+  },
+  onPhoneVendorChange() {
+    const models = this.phoneModelsFor(this.newPhone.vendor);
+    const first = models[0] || null;
+    this.newPhone.model = first ? first.model : '';
+    this.newPhone.template_id = first ? String(first.id) : '';
+  },
+  syncPhoneTemplateID() {
+    const match = this.phoneTemplates.find(t =>
+      t.vendor.toLowerCase() === (this.newPhone.vendor || '').toLowerCase() &&
+      t.model.toLowerCase() === (this.newPhone.model || '').toLowerCase()
+    );
+    this.newPhone.template_id = match ? String(match.id) : '';
+  },
+  addBLFKey() {
+    const nextKey = this.newPhone.blf_keys.length ? Math.max(...this.newPhone.blf_keys.map(k => Number(k.key) || 0)) + 1 : 1;
+    this.newPhone.blf_keys.push({ key: nextKey, type: 'blf', value: '', label: '' });
+  },
+  removeBLFKey(idx) {
+    this.newPhone.blf_keys.splice(idx, 1);
+  },
+  blfKeysJSON() {
+    const cleaned = (this.newPhone.blf_keys || [])
+      .filter(k => String(k.value || '').trim() !== '')
+      .map((k, idx) => ({
+        key: Number(k.key) || (idx + 1),
+        type: k.type || 'blf',
+        value: String(k.value || '').trim(),
+        label: String(k.label || '').trim()
+      }));
+    return JSON.stringify(cleaned);
+  },
   locModalTab: 'general',
   locSchedTab: 'office',
   filtersTab: 'blacklist',
@@ -297,9 +354,23 @@
     try { holidays = JSON.parse(raw.holidays_json || '[]'); } catch {}
     if (!Array.isArray(holidays)) holidays = [];
     const dids = (raw.assigned_dids || '').split(',').map(s => s.trim()).filter(Boolean);
-    this.editLoc = { ...raw, dids, routing, sched, holidays, newHolType: 'yearly_date', newHolDate: '', newHolMonth: 12, newHolDay: 25, newHolNth: 4, newHolWeekday: 4, newHolName: '' };
+    this.editLoc = { ...raw, receptionist_type: raw.receptionist_type || '', receptionist_id: raw.receptionist_id || '', dids, routing, sched, holidays, newHolType: 'yearly_date', newHolDate: '', newHolMonth: 12, newHolDay: 25, newHolNth: 4, newHolWeekday: 4, newHolName: '' };
     this.locModalTab = 'general';
     this.modal = 'edit-loc';
+  },
+  rgModalTab: 'settings',
+  ivrModalTab: 'settings',
+  queueModalTab: 'settings',
+  assignments: (() => { try { return JSON.parse(document.getElementById('sb-assignments')?.textContent || '{}'); } catch { return {}; } })(),
+  assignmentsFor(kind, key) {
+    const m = (this.assignments && this.assignments[kind]) || {};
+    return m[String(key || '')] || [];
+  },
+  receptionistOptions(t) {
+    if (t === 'extension') return this.allExts;
+    if (t === 'ring_group') return this.allRingGroups;
+    if (t === 'queue') return this.allQueues;
+    return [];
   },
   editVM: {},
   editTrunk: {},
@@ -473,7 +544,9 @@
             <span>Role</span>
             <span class="badge">{{.CurrentRole}}</span>
           </div>
-          <a href="/logout" style="color:var(--danger)" @click="['sb_tab','sb_adminTab','sb_mySettingsTab','sb_callTab','sb_reportsTab','sb_settingsTab'].forEach(k => sessionStorage.removeItem(k))">Sign Out</a>
+          <form method="POST" action="/logout" style="margin:0" @submit="['sb_tab','sb_adminTab','sb_mySettingsTab','sb_callTab','sb_reportsTab','sb_settingsTab'].forEach(k => sessionStorage.removeItem(k))">
+            <button type="submit" style="color:var(--danger)">Sign Out</button>
+          </form>
         </div>
       </div>
     </div>
@@ -1037,7 +1110,15 @@
             </template>
             <template x-if="totpEnabled">
               <button type="button" class="btn-danger" @click="
-                fetch('/api/me/totp/disable', {method:'POST'}).then(r => { if (r.ok) { totpEnabled=false; totpSecret=''; totpURI=''; totpMsg='2FA disabled.'; totpErr=false; } });
+                const verify = prompt('Enter your current password or 6-digit 2FA code to disable 2FA:');
+                if (!verify) return;
+                totpMsg=''; totpErr=false;
+                const fd = new FormData();
+                if (/^\d{6}$/.test(verify.trim())) { fd.append('code', verify.trim()); } else { fd.append('current_password', verify); }
+                fetch('/api/me/totp/disable', {method:'POST', body:fd}).then(async r => {
+                  if (!r.ok) { totpErr=true; totpMsg=await r.text(); return; }
+                  totpEnabled=false; totpSecret=''; totpURI=''; totpMsg='2FA disabled.'; totpErr=false;
+                });
               ">Disable 2FA</button>
             </template>
           </div>
@@ -1190,7 +1271,6 @@
         <div class="card-header">
           <h2>Extensions (4-Digit Standard)</h2>
           <div style="display:flex;gap:0.5rem">
-            <button class="btn-secondary" @click="modal='ext-locations'">Multi-Location Access</button>
             <button class="btn" @click="modal='new-ext'">+ New Extension</button>
           </div>
         </div>
@@ -1552,8 +1632,8 @@
     <section x-show="tab==='admin' && adminTab==='provisioning'" style="display:none">
       <div class="card">
         <div class="card-header">
-          <h2>Provisioned Hardware Phones (Yealink Auto-Provisioning)</h2>
-          <button class="btn" @click="modal='new-phone'">+ Provision Phone</button>
+          <h2>Provisioned Hardware Phones (Auto-Provisioning)</h2>
+          <button class="btn" @click="openNewPhone()">+ Provision Phone</button>
         </div>
         <table>
           <thead><tr><th>MAC</th><th>Model</th><th>Extension</th><th>Template</th><th>Config URL</th><th></th></tr></thead>
@@ -1751,12 +1831,14 @@
           <button class="btn" @click="modal='new-location'">+ New Location</button>
         </div>
         <table>
-          <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Assigned DIDs</th><th>Default CID</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Name</th><th>Site Code</th><th>Timezone</th><th>Receptionist</th><th>Assigned DIDs</th><th>Default CID</th><th>Actions</th></tr></thead>
           <tbody>
             {{range .Locations}}
             <tr>
-              <td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td><td>{{if .AssignedDIDs}}<code>{{.AssignedDIDs}}</code>{{else}}<span style="color:var(--muted)">—</span>{{end}}</td><td>{{.DefaultCallerID}}</td>
-              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="openEditLoc({id:'{{.ID}}', name:{{printf "%q" .Name}}, site_code:'{{.SiteCode}}', timezone:'{{.Timezone}}', cid:{{printf "%q" .DefaultCallerID}}, ecid:{{printf "%q" .EmergencyCID}}, assigned_dids:{{printf "%q" .AssignedDIDs}}, schedule_json:{{printf "%q" .ScheduleJSON}}, holidays_json:{{printf "%q" .HolidaysJSON}}, routing_json:{{printf "%q" .RoutingJSON}}})">Edit</button></td>
+              <td>{{.Name}}</td><td><code>{{.SiteCode}}</code></td><td>{{.Timezone}}</td>
+              <td>{{if and .ReceptionistType .ReceptionistID}}<span class="badge">{{.ReceptionistType}}: {{.ReceptionistID}}</span>{{else}}<span style="color:var(--muted)">—</span>{{end}}</td>
+              <td>{{if .AssignedDIDs}}<code>{{.AssignedDIDs}}</code>{{else}}<span style="color:var(--muted)">—</span>{{end}}</td><td>{{.DefaultCallerID}}</td>
+              <td><button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem" @click="openEditLoc({id:'{{.ID}}', name:{{printf "%q" .Name}}, site_code:'{{.SiteCode}}', timezone:'{{.Timezone}}', cid:{{printf "%q" .DefaultCallerID}}, ecid:{{printf "%q" .EmergencyCID}}, receptionist_type:{{printf "%q" .ReceptionistType}}, receptionist_id:{{printf "%q" .ReceptionistID}}, assigned_dids:{{printf "%q" .AssignedDIDs}}, schedule_json:{{printf "%q" .ScheduleJSON}}, holidays_json:{{printf "%q" .HolidaysJSON}}, routing_json:{{printf "%q" .RoutingJSON}}})">Edit</button></td>
             </tr>
             {{end}}
           </tbody>
@@ -1867,10 +1949,15 @@
             <button class="btn" @click="modal='new-phone-tmpl'">+ New Template</button>
           </div>
           <table>
-            <thead><tr><th>Name</th><th>Vendor</th><th>Model</th></tr></thead>
+            <thead><tr><th>Name</th><th>Vendor</th><th>Model</th><th></th></tr></thead>
             <tbody>
               {{range .PhoneTemplates}}
-              <tr><td>{{.Name}}</td><td>{{.Vendor}}</td><td>{{.Model}}</td></tr>
+              <tr>
+                <td>{{.Name}}</td><td>{{.Vendor}}</td><td>{{.Model}}</td>
+                <td style="text-align:right">
+                  <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.78rem" @click="editPhoneTmpl={id:'{{.ID}}', name:{{printf "%q" .Name}}, vendor:{{printf "%q" .Vendor}}, model:{{printf "%q" .Model}}, config_body:{{printf "%q" .ConfigBody}}}; modal='edit-phone-tmpl'">Edit</button>
+                </td>
+              </tr>
               {{end}}
             </tbody>
           </table>
@@ -1881,10 +1968,15 @@
             <button class="btn" @click="modal='new-email-tmpl'">+ New Email Template</button>
           </div>
           <table>
-            <thead><tr><th>Name</th><th>Event</th><th>Subject</th></tr></thead>
+            <thead><tr><th>Name</th><th>Event</th><th>Subject</th><th></th></tr></thead>
             <tbody>
               {{range .EmailTemplates}}
-              <tr><td>{{.Name}}</td><td><code>{{.EventType}}</code></td><td>{{.Subject}}</td></tr>
+              <tr>
+                <td>{{.Name}}</td><td><code>{{.EventType}}</code></td><td>{{.Subject}}</td>
+                <td style="text-align:right">
+                  <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.78rem" @click="editEmailTmpl={id:'{{.ID}}', name:{{printf "%q" .Name}}, event_type:{{printf "%q" .EventType}}, subject:{{printf "%q" .Subject}}, body:{{printf "%q" .Body}}}; modal='edit-email-tmpl'">Edit</button>
+                </td>
+              </tr>
               {{end}}
             </tbody>
           </table>
@@ -1989,9 +2081,9 @@
     </div>
 
     <!-- Edit Extension (Tabbed) -->
-    <div class="modal" x-show="modal === 'edit-ext'" style="max-width:860px;width:95vw">
-      <div class="modal-header"><h3>Edit Extension <span x-text="editExt.number"></span></h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <nav style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.9rem;border-bottom:1px solid var(--border);padding-bottom:0.5rem">
+    <div class="modal" x-show="modal === 'edit-ext'" style="width:860px;max-width:95vw;height:740px;max-height:90vh;display:flex;flex-direction:column;overflow:hidden">
+      <div class="modal-header" style="flex-shrink:0"><h3>Edit Extension <span x-text="editExt.number"></span></h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <nav style="flex-shrink:0;display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.9rem;border-bottom:1px solid var(--border);padding-bottom:0.5rem">
         <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='general' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='general'">General</button>
         <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='status' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='status'">Status Options</button>
         <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='schedule' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='schedule'">Schedule</button>
@@ -1999,13 +2091,15 @@
         <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='blf' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='blf'">BLF</button>
         <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='voicemail' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='voicemail'">Voicemail</button>
         <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='options' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='options'">Options</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.32rem 0.7rem;font-size:0.84rem" :style="extModalTab==='assignments' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="extModalTab='assignments'">Assignments</button>
       </nav>
-      <form method="POST" action="/extensions/update" style="max-height:72vh;overflow-y:auto;padding-right:0.25rem">
+      <form method="POST" action="/extensions/update" style="flex:1;min-height:0;display:flex;flex-direction:column">
         <input type="hidden" name="id" :value="editExt.id" />
         <input type="hidden" name="ext_number" :value="editExt.number" />
         <input type="hidden" name="forwarding_json" :value="JSON.stringify(editExt.fwd || {})" />
         <input type="hidden" name="schedule_json" :value="JSON.stringify(editExt.sched || {})" />
         <input type="hidden" name="assigned_dids" :value="(editExt.assigned_dids || []).join(',')" />
+        <div style="flex:1;min-height:0;overflow-y:auto;padding-right:0.25rem">
 
         <!-- TAB 1: GENERAL -->
         <div class="form-grid" x-show="extModalTab==='general'">
@@ -2235,21 +2329,24 @@
           </div>
         </div>
 
-        <div class="modal-actions" style="margin-top:1rem"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Changes</button></div>
-      </form>
-    </div>
+        <!-- TAB 8: ASSIGNMENTS -->
+        <div x-show="extModalTab==='assignments'">
+          <p style="font-size:0.84rem;color:var(--muted);margin-top:0">Read-only overview of locations, groups, queues, DIDs, IVRs, and rules referencing extension <strong x-text="editExt.number"></strong>.</p>
+          <template x-if="assignmentsFor('extension', editExt.number).length === 0">
+            <div style="padding:0.85rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.85rem">No assignments found for this extension.</div>
+          </template>
+          <table x-show="assignmentsFor('extension', editExt.number).length > 0">
+            <thead><tr><th>Type</th><th>Assigned To</th></tr></thead>
+            <tbody>
+              <template x-for="(a, idx) in assignmentsFor('extension', editExt.number)" :key="idx">
+                <tr><td><span class="badge" x-text="a.category"></span></td><td x-text="a.label"></td></tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+        </div>
 
-    <!-- Multi-Location Access -->
-    <div class="modal" x-show="modal === 'ext-locations'">
-      <div class="modal-header"><h3>Receptionist Multi-Location Access</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/extensions/locations">
-        <div class="field"><label>Extension</label>
-          <select name="extension_id" required>{{range .Extensions}}<option value="{{.ID}}">{{.Number}} ({{.CallerID}})</option>{{end}}</select>
-        </div>
-        <div class="field"><label>Accessible Locations (Ctrl/Shift-click for multiple)</label>
-          <select name="location_ids" multiple size="6">{{range .Locations}}<option value="{{.ID}}">{{.Name}} ({{.SiteCode}})</option>{{end}}</select>
-        </div>
-        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Access</button></div>
+        <div class="modal-actions" style="flex-shrink:0;margin-top:0.75rem"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Changes</button></div>
       </form>
     </div>
 
@@ -2292,7 +2389,24 @@
     <!-- Edit Ring Group -->
     <div class="modal" x-show="modal === 'edit-rg'">
       <div class="modal-header"><h3>Edit Ring Group</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/ringgroups/update" x-data="{ q: '' }">
+      <nav style="display:flex;gap:0.4rem;margin-bottom:0.8rem;border-bottom:1px solid var(--border);padding-bottom:0.45rem">
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.3rem 0.65rem;font-size:0.84rem" :style="rgModalTab==='settings' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="rgModalTab='settings'">Settings</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.3rem 0.65rem;font-size:0.84rem" :style="rgModalTab==='assignments' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="rgModalTab='assignments'">Assignments</button>
+      </nav>
+      <div x-show="rgModalTab==='assignments'" style="margin-bottom:0.75rem">
+        <template x-if="assignmentsFor('ring_group', editRG.number).length === 0">
+          <div style="padding:0.85rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.85rem">No locations, DIDs, IVRs, or rules reference this Ring Group yet.</div>
+        </template>
+        <table x-show="assignmentsFor('ring_group', editRG.number).length > 0">
+          <thead><tr><th>Type</th><th>Assigned To</th></tr></thead>
+          <tbody>
+            <template x-for="(a, idx) in assignmentsFor('ring_group', editRG.number)" :key="idx">
+              <tr><td><span class="badge" x-text="a.category"></span></td><td x-text="a.label"></td></tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+      <form class="form-grid" method="POST" action="/ringgroups/update" x-data="{ q: '' }" x-show="rgModalTab==='settings'">
         <input type="hidden" name="id" :value="editRG.id" />
         <div class="field"><label>Ring Group Number</label><input name="number" x-model="editRG.number" required /></div>
         <div class="field"><label>Name</label><input name="name" x-model="editRG.name" required /></div>
@@ -2378,7 +2492,24 @@
     <!-- Edit IVR -->
     <div class="modal" x-show="modal === 'edit-ivr'">
       <div class="modal-header"><h3>Edit IVR</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/ivrs/update" style="max-height:80vh;overflow-y:auto">
+      <nav style="display:flex;gap:0.4rem;margin-bottom:0.8rem;border-bottom:1px solid var(--border);padding-bottom:0.45rem">
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.3rem 0.65rem;font-size:0.84rem" :style="ivrModalTab==='settings' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="ivrModalTab='settings'">Settings</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.3rem 0.65rem;font-size:0.84rem" :style="ivrModalTab==='assignments' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="ivrModalTab='assignments'">Assignments</button>
+      </nav>
+      <div x-show="ivrModalTab==='assignments'" style="margin-bottom:0.75rem">
+        <template x-if="assignmentsFor('ivr', editIVR.number).length === 0">
+          <div style="padding:0.85rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.85rem">No locations, DIDs, IVRs, or rules reference this IVR yet.</div>
+        </template>
+        <table x-show="assignmentsFor('ivr', editIVR.number).length > 0">
+          <thead><tr><th>Type</th><th>Assigned To</th></tr></thead>
+          <tbody>
+            <template x-for="(a, idx) in assignmentsFor('ivr', editIVR.number)" :key="idx">
+              <tr><td><span class="badge" x-text="a.category"></span></td><td x-text="a.label"></td></tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+      <form class="form-grid" method="POST" action="/ivrs/update" style="max-height:80vh;overflow-y:auto" x-show="ivrModalTab==='settings'">
         <input type="hidden" name="id" :value="editIVR.id" />
         <div class="field"><label>IVR Number</label><input name="number" x-model="editIVR.number" required /></div>
         <div class="field"><label>Name</label><input name="name" x-model="editIVR.name" required /></div>
@@ -2470,7 +2601,24 @@
     <!-- Edit Call Queue -->
     <div class="modal" x-show="modal === 'edit-queue'">
       <div class="modal-header"><h3>Edit Call Queue</h3><button class="modal-close" @click="modal=null">&times;</button></div>
-      <form class="form-grid" method="POST" action="/queues/update" x-data="{ q: '' }">
+      <nav style="display:flex;gap:0.4rem;margin-bottom:0.8rem;border-bottom:1px solid var(--border);padding-bottom:0.45rem">
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.3rem 0.65rem;font-size:0.84rem" :style="queueModalTab==='settings' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="queueModalTab='settings'">Settings</button>
+        <button type="button" class="btn-secondary" style="width:auto;padding:0.3rem 0.65rem;font-size:0.84rem" :style="queueModalTab==='assignments' ? 'border-color:var(--accent);color:var(--accent)' : ''" @click="queueModalTab='assignments'">Assignments</button>
+      </nav>
+      <div x-show="queueModalTab==='assignments'" style="margin-bottom:0.75rem">
+        <template x-if="assignmentsFor('queue', editQueue.number).length === 0">
+          <div style="padding:0.85rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.85rem">No locations, DIDs, IVRs, or rules reference this Call Queue yet.</div>
+        </template>
+        <table x-show="assignmentsFor('queue', editQueue.number).length > 0">
+          <thead><tr><th>Type</th><th>Assigned To</th></tr></thead>
+          <tbody>
+            <template x-for="(a, idx) in assignmentsFor('queue', editQueue.number)" :key="idx">
+              <tr><td><span class="badge" x-text="a.category"></span></td><td x-text="a.label"></td></tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+      <form class="form-grid" method="POST" action="/queues/update" x-data="{ q: '' }" x-show="queueModalTab==='settings'">
         <input type="hidden" name="id" :value="editQueue.id" />
         <div class="field"><label>Queue Number</label><input name="number" x-model="editQueue.number" required /></div>
         <div class="field"><label>Name</label><input name="name" x-model="editQueue.name" required /></div>
@@ -2871,6 +3019,16 @@
           </select>
         </div>
         <div class="field"><label>Default Caller ID</label><input name="default_caller_id" /></div>
+        <div class="field"><label>Emergency CID (E911)</label><input name="emergency_cid" /></div>
+        <div class="field" x-data="{ rtype: '' }"><label>Receptionist Type</label>
+          <select name="receptionist_type" x-model="rtype">
+            <option value="">-- None --</option>
+            <option value="extension">Extension</option>
+            <option value="ring_group">Ring Group</option>
+            <option value="queue">Call Queue</option>
+          </select>
+        </div>
+        <div class="field"><label>Receptionist Target (#)</label><input name="receptionist_id" placeholder="Ext, RG #, or Queue #" /></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Create Location</button></div>
       </form>
     </div>
@@ -2909,6 +3067,22 @@
             </div>
             <div class="field"><label>Default Caller ID</label><input name="default_caller_id" x-model="editLoc.cid" /></div>
             <div class="field"><label>Emergency CID (E911)</label><input name="emergency_cid" x-model="editLoc.ecid" /></div>
+            <div class="field"><label>Receptionist Type</label>
+              <select name="receptionist_type" x-model="editLoc.receptionist_type" @change="editLoc.receptionist_id=''">
+                <option value="">-- None --</option>
+                <option value="extension">User Extension</option>
+                <option value="ring_group">Ring Group</option>
+                <option value="queue">Call Queue</option>
+              </select>
+            </div>
+            <div class="field"><label>Receptionist</label>
+              <select name="receptionist_id" x-model="editLoc.receptionist_id" :disabled="!editLoc.receptionist_type">
+                <option value="">-- Select --</option>
+                <template x-for="opt in receptionistOptions(editLoc.receptionist_type)" :key="opt.number">
+                  <option :value="opt.number" x-text="opt.number + ' — ' + opt.name"></option>
+                </template>
+              </select>
+            </div>
             <div class="field span-2">
               <label>Assigned DID Number(s)</label>
               <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem">
@@ -2930,6 +3104,7 @@
                 <div style="font-size:0.84rem;font-weight:600;margin-bottom:0.45rem" x-text="st.lbl"></div>
                 <select x-model="editLoc.routing[st.k].dest_type" @change="editLoc.routing[st.k].dest_id=''; editLoc.routing[st.k].q=''" style="margin-bottom:0.4rem">
                   <option value="">-- Not Set --</option>
+                  <option value="receptionist">Location Receptionist</option>
                   <option value="hangup">End Call</option>
                   <option value="extension">User Extension</option>
                   <option value="voicemail">Voicemail Box</option>
@@ -2941,7 +3116,7 @@
                 <div x-show="editLoc.routing[st.k].dest_type === 'external'" style="margin-bottom:0.45rem">
                   <input x-model="editLoc.routing[st.k].dest_id" placeholder="External E.164 (e.g. +15551234567)" />
                 </div>
-                <div x-show="editLoc.routing[st.k].dest_type && editLoc.routing[st.k].dest_type !== 'hangup' && editLoc.routing[st.k].dest_type !== 'external'" style="margin-bottom:0.45rem" x-data="{ open: false }">
+                <div x-show="editLoc.routing[st.k].dest_type && editLoc.routing[st.k].dest_type !== 'hangup' && editLoc.routing[st.k].dest_type !== 'external' && editLoc.routing[st.k].dest_type !== 'receptionist'" style="margin-bottom:0.45rem" x-data="{ open: false }">
                   <div x-show="editLoc.routing[st.k].dest_id" style="margin-bottom:0.25rem">
                     <span class="badge" style="cursor:pointer" @click="editLoc.routing[st.k].dest_id=''" x-text="targetDisplay(editLoc.routing[st.k].dest_type, editLoc.routing[st.k].dest_id) + ' ×'"></span>
                   </div>
@@ -3115,20 +3290,50 @@
     <div class="modal" x-show="modal === 'new-phone'">
       <div class="modal-header"><h3>Provision Hardware Phone</h3><button class="modal-close" @click="modal=null">&times;</button></div>
       <form class="form-grid" method="POST" action="/phones/create">
-        <div class="field"><label>MAC Address</label><input name="mac" placeholder="80:5E:C0:11:22:33" required /></div>
-        <div class="field"><label>Vendor &amp; Model</label>
-          <div style="display:flex;gap:0.5rem">
-            <select name="vendor"><option value="yealink">Yealink</option></select>
-            <input name="model" value="T54W" required />
-          </div>
-        </div>
+        <input type="hidden" name="template_id" :value="newPhone.template_id" />
+        <input type="hidden" name="blf_keys_json" :value="blfKeysJSON()" />
+        <div class="field"><label>MAC Address</label><input name="mac" x-model="newPhone.mac" placeholder="80:5E:C0:11:22:33" required /></div>
         <div class="field"><label>Assign Extension</label>
           <select name="extension_id" required>{{range .Extensions}}<option value="{{.ID}}">{{.Number}} ({{.CallerID}})</option>{{end}}</select>
         </div>
-        <div class="field"><label>Phone Template</label>
-          <select name="template_id" required>{{range .PhoneTemplates}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+        <div class="field"><label>Vendor</label>
+          <select name="vendor" x-model="newPhone.vendor" @change="onPhoneVendorChange()" required>
+            <template x-for="v in phoneVendors()" :key="v">
+              <option :value="v" x-text="v.charAt(0).toUpperCase() + v.slice(1)"></option>
+            </template>
+          </select>
         </div>
-        <div class="field"><label>BLF Keys JSON (optional)</label><input name="blf_keys_json" placeholder='[{"key":1,"type":"blf","value":"701","label":"Park 1"}]' /></div>
+        <div class="field"><label>Model</label>
+          <select name="model" x-model="newPhone.model" @change="syncPhoneTemplateID()" required>
+            <template x-for="t in phoneModelsFor(newPhone.vendor)" :key="t.id">
+              <option :value="t.model" x-text="t.model + ' (' + t.name + ')'"></option>
+            </template>
+          </select>
+        </div>
+        <div class="field span-2">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.35rem">
+            <label style="margin:0">BLF / Line Keys (optional)</label>
+            <button type="button" class="btn-secondary" style="width:auto;padding:0.25rem 0.6rem;font-size:0.78rem" @click="addBLFKey()">+ Add Key</button>
+          </div>
+          <template x-if="newPhone.blf_keys.length === 0">
+            <div style="font-size:0.82rem;color:var(--muted);padding:0.45rem 0.6rem;border:1px dashed var(--border);border-radius:6px">No BLF or speed-dial keys configured.</div>
+          </template>
+          <div style="display:flex;flex-direction:column;gap:0.4rem" x-show="newPhone.blf_keys.length > 0">
+            <template x-for="(k, idx) in newPhone.blf_keys" :key="idx">
+              <div style="display:grid;grid-template-columns:68px 115px 1fr 1fr auto;gap:0.4rem;align-items:center">
+                <input type="number" min="1" max="99" x-model.number="k.key" placeholder="Key #" title="Line Key #" />
+                <select x-model="k.type">
+                  <option value="blf">BLF</option>
+                  <option value="speeddial">Speed Dial</option>
+                  <option value="park">Park Orbit</option>
+                </select>
+                <input x-model="k.value" placeholder="Value (e.g. 1002 or 701)" />
+                <input x-model="k.label" placeholder="Label (e.g. Reception)" />
+                <button type="button" class="btn-danger" style="padding:0.35rem 0.55rem" @click="removeBLFKey(idx)" title="Remove key">&times;</button>
+              </div>
+            </template>
+          </div>
+        </div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Provision Phone</button></div>
       </form>
     </div>
@@ -3145,6 +3350,19 @@
       </form>
     </div>
 
+    <!-- Edit Phone Template -->
+    <div class="modal" x-show="modal === 'edit-phone-tmpl'">
+      <div class="modal-header"><h3>Edit Phone Provisioning Template</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/templates/phone/update">
+        <input type="hidden" name="id" :value="editPhoneTmpl.id" />
+        <div class="field"><label>Template Name</label><input name="name" x-model="editPhoneTmpl.name" required /></div>
+        <div class="field"><label>Vendor</label><input name="vendor" x-model="editPhoneTmpl.vendor" required /></div>
+        <div class="field"><label>Model</label><input name="model" x-model="editPhoneTmpl.model" required /></div>
+        <div class="field span-2"><label>Config Body (Go text/template)</label><textarea name="config_body" rows="10" x-model="editPhoneTmpl.config_body" style="background:var(--input-bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%;font-family:monospace;font-size:0.84rem" required></textarea></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Template</button></div>
+      </form>
+    </div>
+
     <!-- New Email Template -->
     <div class="modal" x-show="modal === 'new-email-tmpl'">
       <div class="modal-header"><h3>New Email Template</h3><button class="modal-close" @click="modal=null">&times;</button></div>
@@ -3153,6 +3371,19 @@
         <div class="field"><label>Event Type</label><select name="event_type"><option value="voicemail">voicemail</option><option value="missed_call">missed_call</option><option value="system_alert">system_alert</option></select></div>
         <div class="field"><label>Subject</label><input name="subject" required /></div>
         <div class="field span-2"><label>Body</label><textarea name="body" rows="4" style="background:var(--input-bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%" required></textarea></div>
+        <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Template</button></div>
+      </form>
+    </div>
+
+    <!-- Edit Email Template -->
+    <div class="modal" x-show="modal === 'edit-email-tmpl'">
+      <div class="modal-header"><h3>Edit Email Template</h3><button class="modal-close" @click="modal=null">&times;</button></div>
+      <form class="form-grid" method="POST" action="/templates/email/update">
+        <input type="hidden" name="id" :value="editEmailTmpl.id" />
+        <div class="field"><label>Name</label><input name="name" x-model="editEmailTmpl.name" required /></div>
+        <div class="field"><label>Event Type</label><select name="event_type" x-model="editEmailTmpl.event_type"><option value="voicemail">voicemail</option><option value="missed_call">missed_call</option><option value="system_alert">system_alert</option></select></div>
+        <div class="field"><label>Subject</label><input name="subject" x-model="editEmailTmpl.subject" required /></div>
+        <div class="field span-2"><label>Body</label><textarea name="body" rows="6" x-model="editEmailTmpl.body" style="background:var(--input-bg);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:0.5rem;width:100%" required></textarea></div>
         <div class="modal-actions"><button type="button" class="btn-secondary" @click="modal=null">Cancel</button><button class="btn" type="submit">Save Template</button></div>
       </form>
     </div>
