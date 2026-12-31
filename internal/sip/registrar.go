@@ -20,6 +20,7 @@ type ContactBinding struct {
 	SourceAddr string    `json:"source_addr"`
 	Transport  string    `json:"transport"`
 	UserAgent  string    `json:"user_agent"`
+	MAC        string    `json:"mac,omitempty"`
 	IsWebRTC   bool      `json:"is_webrtc"`
 	ExpiresAt  time.Time `json:"expires_at"`
 }
@@ -279,6 +280,44 @@ func md5Hex(s string) string {
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+func isHexMAC12(s string) bool {
+	if len(s) != 12 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeHexMAC(raw string) string {
+	r := strings.NewReplacer(":", "", "-", "", ".", "", " ", "")
+	norm := strings.ToLower(strings.TrimSpace(r.Replace(raw)))
+	if isHexMAC12(norm) {
+		return norm
+	}
+	return ""
+}
+
+// extractSIPMAC extracts a normalized 12-hex hardware MAC from a SIP MAC header or User-Agent.
+func extractSIPMAC(macHeader, userAgent string) string {
+	if m := normalizeHexMAC(macHeader); m != "" {
+		return m
+	}
+	fields := strings.FieldsFunc(userAgent, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '/' || r == ';' || r == ',' || r == '(' || r == ')'
+	})
+	for _, f := range fields {
+		if m := normalizeHexMAC(f); m != "" {
+			return m
+		}
+	}
+	return ""
 }
 
 func parseDigestParams(header string) map[string]string {

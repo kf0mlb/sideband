@@ -563,12 +563,17 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 		if uaHdr := req.GetHeader("User-Agent"); uaHdr != nil {
 			uaStr = uaHdr.Value()
 		}
+		macHdrStr := ""
+		if macHdr := req.GetHeader("MAC"); macHdr != nil {
+			macHdrStr = macHdr.Value()
+		}
 		s.registrar.Register(ContactBinding{
 			Extension:  ext.Number,
 			ContactURI: contactURI,
 			SourceAddr: resolveSourceAddr(req),
 			Transport:  strings.ToLower(req.Transport()),
 			UserAgent:  uaStr,
+			MAC:        extractSIPMAC(macHdrStr, uaStr),
 			ExpiresAt:  time.Now().Add(time.Duration(expires) * time.Second),
 		}, ext.MaxContacts)
 		s.store.InsertEventLog("info", "sip", fmt.Sprintf("Registered SIP ext %s (%s, %s)", ext.Number, strings.ToUpper(req.Transport()), srcIP))

@@ -108,3 +108,21 @@ func TestVerifyDigestSHA256(t *testing.T) {
 		t.Fatalf("expected SHA-256 digest auth to succeed, got user=%q ok=%v", user, ok)
 	}
 }
+
+func TestExtractSIPMAC(t *testing.T) {
+	cases := []struct {
+		macHdr string
+		ua     string
+		want   string
+	}{
+		{"0c:38:3e:3b:20:df", "Fanvil X3U 2.4.12.1", "0c383e3b20df"},
+		{"", "Fanvil X3U 2.4.12.1 0c383e3b20df", "0c383e3b20df"},
+		{"", "Yealink SIP-T54W 96.86.0.70 80:5E:C0:11:22:33", "805ec0112233"},
+		{"", "MicroSIP/3.21.3", ""},
+	}
+	for _, tc := range cases {
+		if got := extractSIPMAC(tc.macHdr, tc.ua); got != tc.want {
+			t.Fatalf("extractSIPMAC(%q, %q) = %q, want %q", tc.macHdr, tc.ua, got, tc.want)
+		}
+	}
+}
