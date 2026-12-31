@@ -56,6 +56,9 @@ func (s *Server) answerLegAForPBXMedia(call *ActiveCall, legALocalPort int) erro
 		sdpA := s.buildLegASDP(call, legALocalPort)
 		return s.respondLegASDP(call, sdpA)
 	}
+	if call.LegAWebRTC != "" && s.hub != nil {
+		s.hub.NotifyConnected(call.LegAWebRTC, call.ID)
+	}
 	return nil
 }
 

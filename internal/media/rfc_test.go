@@ -90,6 +90,34 @@ func TestRTPPayloadAndDTMFDeduplicator(t *testing.T) {
 	}
 }
 
+func TestBuildRFC4733DTMFPacketsRoundTrip(t *testing.T) {
+	var dedup DTMFDeduplicator
+	var got []string
+	var seq uint16 = 10
+	var ts uint32 = 1600
+	ssrc := RandomRTPSSRC()
+
+	for _, d := range []string{"1", "1", "*", "#"} {
+		pkts, nextSeq, ok := BuildRFC4733DTMFPackets(d, 101, ssrc, seq, ts)
+		if !ok || len(pkts) != 4 {
+			t.Fatalf("BuildRFC4733DTMFPackets(%q) failed: ok=%v len=%d", d, ok, len(pkts))
+		}
+		seq = nextSeq
+		ts += 1600
+		for _, pkt := range pkts {
+			if parsed, accepted := dedup.Accept(pkt, 101); accepted {
+				got = append(got, parsed)
+			}
+		}
+	}
+	if strings.Join(got, "") != "11*#" {
+		t.Fatalf("expected round-tripped digits %q, got %q", "11*#", strings.Join(got, ""))
+	}
+	if _, _, ok := BuildRFC4733DTMFPackets("Z", 101, ssrc, seq, ts); ok {
+		t.Fatalf("expected invalid DTMF digit to be rejected")
+	}
+}
+
 func TestPCMAALawAndMKIRejection(t *testing.T) {
 	alaw := Linear16ToALaw(4000)
 	samples, ok := DecodeAudioPayload(8, []byte{alaw})

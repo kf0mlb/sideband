@@ -271,16 +271,43 @@ func (s *Server) ActiveCallsSnapshot() []ActiveCallSummary {
 func (s *Server) ListenAndServe(ctx context.Context) error {
 	defer s.registrar.Close()
 	go s.processQueueCallbacksLoop(ctx)
-	go s.listenPnPMulticast(ctx)
 	errCh := make(chan error, 3)
 
+	pnpShared := false
 	if s.cfg.SIPUDPAddr != "" {
+		laddr, err := net.ResolveUDPAddr("udp4", s.cfg.SIPUDPAddr)
+		if err != nil {
+			return fmt.Errorf("sip udp resolve %q: %w", s.cfg.SIPUDPAddr, err)
+		}
+		if laddr.Port == 5060 {
+			pnpShared = true
+		}
 		go func() {
 			log.Printf("sip: listening UDP on %s", s.cfg.SIPUDPAddr)
-			if err := s.srv.ListenAndServe(ctx, "udp", s.cfg.SIPUDPAddr); err != nil {
+			udpConn, err := net.ListenUDP("udp4", laddr)
+			if err != nil {
+				errCh <- fmt.Errorf("sip udp: %w", err)
+				return
+			}
+			go func() {
+				<-ctx.Done()
+				_ = udpConn.Close()
+			}()
+			var pktConn net.PacketConn = udpConn
+			if pnpShared {
+				joinPnPMulticast(udpConn)
+				pktConn = &pnpPacketConn{
+					PacketConn: udpConn,
+					onPnP:      s.handleRawPnPPacket,
+				}
+			}
+			if err := s.srv.ServeUDP(pktConn); err != nil && ctx.Err() == nil {
 				errCh <- fmt.Errorf("sip udp: %w", err)
 			}
 		}()
+	}
+	if !pnpShared {
+		go s.listenPnPMulticast(ctx)
 	}
 	if s.cfg.SIPTCPAddr != "" {
 		go func() {

@@ -187,8 +187,25 @@
       playNote(pair[1], 0, 0.15, 0.035, 'sine');
     }
 
+    function isInCall() {
+      return !!(pc && ws && ws.readyState === WebSocket.OPEN);
+    }
+
+    function sendDTMF(d) {
+      const digit = String(d);
+      if (!DTMF_FREQS[digit]) return;
+      playDTMF(digit);
+      if (isInCall()) {
+        ws.send(JSON.stringify({ type: 'dtmf', digit }));
+      }
+    }
+
     function setLog(msg) { document.getElementById('log').textContent = msg; }
     function press(d) {
+      if (isInCall()) {
+        sendDTMF(d);
+        return;
+      }
       document.getElementById('target').value += d;
       playDTMF(d);
     }
@@ -278,12 +295,19 @@
         targetEl.addEventListener('keydown', ev => {
           if (ev.key === 'Enter') {
             ev.preventDefault();
-            startCall();
-          } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && DTMF_FREQS[ev.key]) {
+            if (!isInCall()) startCall();
+          } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && DTMF_FREQS[ev.key] && !isInCall()) {
             playDTMF(ev.key);
           }
         });
       }
+      document.addEventListener('keydown', ev => {
+        if (!isInCall() || ev.ctrlKey || ev.metaKey || ev.altKey || !DTMF_FREQS[ev.key]) return;
+        const activeId = ev.target && ev.target.id;
+        if (activeId === 'ext' || activeId === 'secret') return;
+        ev.preventDefault();
+        sendDTMF(ev.key);
+      });
       const extVal = document.getElementById('ext').value.trim();
       const secVal = document.getElementById('secret').value.trim();
       if (extVal && secVal) {

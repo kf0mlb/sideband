@@ -279,6 +279,72 @@ func cryptoRandUint32() uint32 {
 	return binary.BigEndian.Uint32(b[:])
 }
 
+// RandomRTPSSRC returns a non-zero random 32-bit RTP SSRC.
+func RandomRTPSSRC() uint32 {
+	ssrc := cryptoRandUint32()
+	if ssrc == 0 {
+		return 1
+	}
+	return ssrc
+}
+
+// BuildRFC4733DTMFPackets synthesizes RFC 4733 §2.5.1.4 telephone-event RTP packets
+// (1 start packet + 3 redundant end-of-event packets) for a single DTMF digit.
+func BuildRFC4733DTMFPackets(digit string, pt byte, ssrc uint32, seq uint16, ts uint32) ([][]byte, uint16, bool) {
+	if len(digit) != 1 {
+		return nil, seq, false
+	}
+	var event byte
+	switch digit[0] {
+	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		event = digit[0] - '0'
+	case '*':
+		event = 10
+	case '#':
+		event = 11
+	case 'A', 'a':
+		event = 12
+	case 'B', 'b':
+		event = 13
+	case 'C', 'c':
+		event = 14
+	case 'D', 'd':
+		event = 15
+	default:
+		return nil, seq, false
+	}
+	if pt == 0 {
+		pt = 101
+	}
+	const volume = byte(10)
+	makePkt := func(marker, end bool, duration uint16) []byte {
+		pkt := make([]byte, 16)
+		pkt[0] = 0x80 // RTP v2
+		pkt[1] = pt & 0x7F
+		if marker {
+			pkt[1] |= 0x80
+		}
+		binary.BigEndian.PutUint16(pkt[2:4], seq)
+		seq++
+		binary.BigEndian.PutUint32(pkt[4:8], ts)
+		binary.BigEndian.PutUint32(pkt[8:12], ssrc)
+		pkt[12] = event
+		pkt[13] = volume & 0x3F
+		if end {
+			pkt[13] |= 0x80
+		}
+		binary.BigEndian.PutUint16(pkt[14:16], duration)
+		return pkt
+	}
+	pkts := [][]byte{
+		makePkt(true, false, 160),
+		makePkt(false, true, 960),
+		makePkt(false, true, 960),
+		makePkt(false, true, 960),
+	}
+	return pkts, seq, true
+}
+
 // PlayPCMU streams 8kHz PCMU audio frames in 20ms (160-byte) RTP packets into Leg A.
 func (s *RelaySession) PlayPCMU(ctx context.Context, pcmu []byte, loop bool) {
 	s.PlayPCMUOnLeg(ctx, pcmu, loop, true)

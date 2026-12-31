@@ -52,22 +52,33 @@ type SignalMessage struct {
 type clientConn struct {
 	wsMu     sync.Mutex
 	ws       *websocket.Conn
+	sendFn   func(SignalMessage) error
 	clientIP string
 
-	mu            sync.Mutex
-	ext           string
-	pc            *webrtc.PeerConnection
-	callID        string
-	relay         *media.RelaySession
-	pendingAnswer chan string
-	pendingReject chan struct{}
-	remoteDescSet bool
-	pendingICE    []webrtc.ICECandidateInit
+	mu                 sync.Mutex
+	ext                string
+	pc                 *webrtc.PeerConnection
+	callID             string
+	relay              *media.RelaySession
+	isLegA             bool
+	answerSent         bool
+	connectedSent      bool
+	pendingConnectedID string
+	dtmfSSRC           uint32
+	dtmfSeq            uint16
+	dtmfTS             uint32
+	pendingAnswer      chan string
+	pendingReject      chan struct{}
+	remoteDescSet      bool
+	pendingICE         []webrtc.ICECandidateInit
 }
 
 func (c *clientConn) send(msg SignalMessage) error {
 	c.wsMu.Lock()
 	defer c.wsMu.Unlock()
+	if c.sendFn != nil {
+		return c.sendFn(msg)
+	}
 	return c.ws.WriteJSON(msg)
 }
 
@@ -328,6 +339,34 @@ func (h *Hub) handleMessage(c *clientConn, msg SignalMessage) {
 		}
 		h.closePeerConnection(c)
 
+	case "dtmf":
+		digit := strings.TrimSpace(msg.Digit)
+		if len(digit) != 1 {
+			return
+		}
+		c.mu.Lock()
+		relay := c.relay
+		isLegA := c.isLegA
+		if relay == nil {
+			c.mu.Unlock()
+			return
+		}
+		if c.dtmfSSRC == 0 {
+			c.dtmfSSRC = media.RandomRTPSSRC()
+		}
+		c.dtmfTS += 1600
+		pkts, nextSeq, ok := media.BuildRFC4733DTMFPackets(digit, 101, c.dtmfSSRC, c.dtmfSeq, c.dtmfTS)
+		if ok {
+			c.dtmfSeq = nextSeq
+		}
+		c.mu.Unlock()
+		if !ok {
+			return
+		}
+		for _, pkt := range pkts {
+			relay.PushFromWebRTC(isLegA, pkt)
+		}
+
 	case "record_toggle":
 		c.mu.Lock()
 		callID := c.callID
@@ -437,6 +476,13 @@ func (h *Hub) newPeerConnection(c *clientConn, relay *media.RelaySession, isLegA
 	c.mu.Lock()
 	c.pc = pc
 	c.relay = relay
+	c.isLegA = isLegA
+	c.answerSent = false
+	c.connectedSent = false
+	c.pendingConnectedID = ""
+	c.dtmfSSRC = 0
+	c.dtmfSeq = 0
+	c.dtmfTS = 0
 	c.remoteDescSet = false
 	c.pendingICE = nil
 	c.mu.Unlock()
@@ -497,6 +543,10 @@ func (h *Hub) startOutboundWebRTCCall(c *clientConn, fromExt, target, fromDID, o
 		h.closePeerConnection(c)
 		return
 	}
+	h.completeOutboundAnswer(c, callID, answer.SDP)
+}
+
+func (h *Hub) completeOutboundAnswer(c *clientConn, callID, sdp string) {
 	c.mu.Lock()
 	c.callID = callID
 	c.mu.Unlock()
@@ -504,8 +554,21 @@ func (h *Hub) startOutboundWebRTCCall(c *clientConn, fromExt, target, fromDID, o
 	_ = c.send(SignalMessage{
 		Type:   "answer",
 		CallID: callID,
-		SDP:    answer.SDP,
+		SDP:    sdp,
 	})
+
+	c.mu.Lock()
+	c.answerSent = true
+	sendConnected := c.pendingConnectedID == callID && !c.connectedSent
+	if sendConnected {
+		c.connectedSent = true
+		c.pendingConnectedID = ""
+	}
+	c.mu.Unlock()
+
+	if sendConnected {
+		h.sendConnectedMessages(c, callID)
+	}
 }
 
 // OfferIncomingCall rings a connected WebRTC softphone and waits for answer/reject/cancel.
@@ -594,20 +657,34 @@ func (h *Hub) NotifyConnected(ext, callID string) {
 		return
 	}
 	c.mu.Lock()
-	matches := c.callID == callID
-	c.mu.Unlock()
-	if matches {
-		_ = c.send(SignalMessage{Type: "connected", CallID: callID})
-		if h.router != nil {
-			enabled, active, locked := h.router.GetCallRecordingState(callID)
-			_ = c.send(SignalMessage{
-				Type:             "recording_state",
-				CallID:           callID,
-				RecordingEnabled: enabled,
-				RecordingActive:  active,
-				RecordingLocked:  locked,
-			})
+	if c.callID == "" || !c.answerSent {
+		if c.callID == "" || c.callID == callID {
+			c.pendingConnectedID = callID
 		}
+		c.mu.Unlock()
+		return
+	}
+	sendNow := c.callID == callID && !c.connectedSent
+	if sendNow {
+		c.connectedSent = true
+	}
+	c.mu.Unlock()
+	if sendNow {
+		h.sendConnectedMessages(c, callID)
+	}
+}
+
+func (h *Hub) sendConnectedMessages(c *clientConn, callID string) {
+	_ = c.send(SignalMessage{Type: "connected", CallID: callID})
+	if h.router != nil {
+		enabled, active, locked := h.router.GetCallRecordingState(callID)
+		_ = c.send(SignalMessage{
+			Type:             "recording_state",
+			CallID:           callID,
+			RecordingEnabled: enabled,
+			RecordingActive:  active,
+			RecordingLocked:  locked,
+		})
 	}
 }
 
@@ -635,6 +712,13 @@ func (h *Hub) closePeerConnection(c *clientConn) {
 	c.pc = nil
 	c.relay = nil
 	c.callID = ""
+	c.isLegA = false
+	c.answerSent = false
+	c.connectedSent = false
+	c.pendingConnectedID = ""
+	c.dtmfSSRC = 0
+	c.dtmfSeq = 0
+	c.dtmfTS = 0
 	c.pendingAnswer = nil
 	c.pendingReject = nil
 	c.remoteDescSet = false

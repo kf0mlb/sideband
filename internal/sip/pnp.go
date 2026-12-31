@@ -9,9 +9,79 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/ipv4"
 )
 
 const pnpMulticastAddr = "224.0.1.75:5060"
+
+// pnpPacketConn wraps the primary SIP UDP socket so SIP Plug-and-Play multicast
+// SUBSCRIBE (Event: ua-profile) packets are handled without binding a second
+// port-5060 UDP socket (which steals unicast SIP traffic on Windows).
+type pnpPacketConn struct {
+	net.PacketConn
+	onPnP func(raw string, src *net.UDPAddr)
+}
+
+func (c *pnpPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := c.PacketConn.ReadFrom(p)
+		if err != nil {
+			return n, addr, err
+		}
+		if n > 0 && isPnPSubscribePacket(p[:n]) {
+			if udpAddr, ok := addr.(*net.UDPAddr); ok && c.onPnP != nil {
+				raw := string(p[:n])
+				go c.onPnP(raw, udpAddr)
+				continue
+			}
+		}
+		return n, addr, nil
+	}
+}
+
+func isPnPSubscribePacket(pkt []byte) bool {
+	raw := string(pkt)
+	if !strings.HasPrefix(raw, "SUBSCRIBE ") {
+		return false
+	}
+	hdrs := parseRawSIPHeaders(raw)
+	return strings.Contains(strings.ToLower(hdrs["event"]), "ua-profile")
+}
+
+// joinPnPMulticast joins the SIP Plug-and-Play multicast group (224.0.1.75) on
+// an existing IPv4 UDP socket across all active routable LAN interfaces.
+func joinPnPMulticast(conn net.PacketConn) int {
+	maddr, err := net.ResolveUDPAddr("udp4", pnpMulticastAddr)
+	if err != nil {
+		log.Printf("sip: pnp multicast resolve failed: %v", err)
+		return 0
+	}
+	pconn := ipv4.NewPacketConn(conn)
+	joined := 0
+	ifaces, _ := net.Interfaces()
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagMulticast == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if !ifaceHasRoutableIPv4(ifc) {
+			continue
+		}
+		ifaceCopy := ifc
+		if err := pconn.JoinGroup(&ifaceCopy, maddr); err == nil {
+			joined++
+		}
+	}
+	if joined == 0 {
+		if err := pconn.JoinGroup(nil, maddr); err == nil {
+			joined = 1
+		} else {
+			log.Printf("sip: pnp multicast %s join failed (%v)", pnpMulticastAddr, err)
+			return 0
+		}
+	}
+	log.Printf("sip: pnp multicast %s joined on shared UDP socket (%d interface(s))", pnpMulticastAddr, joined)
+	return joined
+}
 
 // listenPnPMulticast joins the standard SIP Plug-and-Play multicast group (224.0.1.75:5060)
 // on active LAN IPv4 interfaces so newly booted Fanvil/Yealink/Poly/Snom phones auto-discover /prov/.
