@@ -23,6 +23,11 @@ account.1.nat.rport = 1
 # Company Phone Book (Yealink Remote Directory)
 remote_phonebook.data.1.url = {{.DirectoryURL}}
 remote_phonebook.data.1.name = Company Directory
+{{if .WallpaperURL}}
+# Phone Wallpaper
+wallpaper_upload.url = {{.WallpaperURL}}
+phone_setting.backgrounds = Config:wallpaper.jpg
+{{end}}
 
 # DSS / BLF Keys
 {{range .BLFKeys}}linekey.{{.Key}}.type = {{if eq .Type "line"}}15{{else if eq .Type "speeddial"}}13{{else if eq .Type "intercom"}}13{{else if eq .Type "park"}}10{{else}}16{{end}}
@@ -122,6 +127,11 @@ const defaultFanvilTemplate = `<?xml version="1.0" encoding="UTF-8"?>
     </internal>
 {{- end}}
   </dsskey>
+{{- end}}
+{{- if .WallpaperURL}}
+  <mmi>
+    <BackgroundUrl>{{.WallpaperURL}}</BackgroundUrl>
+  </mmi>
 {{- end}}
 </sysConf>`
 
@@ -251,9 +261,9 @@ func (s *Store) GetProvisionedPhoneByMAC(rawMAC string) (*ProvisionedPhone, *Ext
 	var ext Extension
 	var en int
 	err = s.db.QueryRow(`
-		SELECT id, number, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, enabled, created_at
+		SELECT id, number, user_id, location_id, sip_secret, caller_id, max_contacts, voicemail_box_id, blf_keys_json, enabled, created_at
 		FROM extensions WHERE id = ?`, p.ExtensionID).
-		Scan(&ext.ID, &ext.Number, &ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &en, &ext.CreatedAt)
+		Scan(&ext.ID, &ext.Number, &ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.BLFKeysJSON, &en, &ext.CreatedAt)
 	if err != nil {
 		return nil, nil, nil, err
 	}

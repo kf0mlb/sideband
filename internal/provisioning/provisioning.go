@@ -22,11 +22,12 @@ type PhoneRenderData struct {
 	SIPPort       int
 	TransportCode int // Yealink: 0=UDP, 1=TCP, 2=TLS
 	DirectoryURL  string
+	WallpaperURL  string
 	BLFKeys       []store.BLFKeyConfig
 }
 
 // RenderPhoneConfig renders a vendor provisioning file from a PhoneTemplate.
-func RenderPhoneConfig(phone *store.ProvisionedPhone, ext *store.Extension, tmpl *store.PhoneTemplate, sipServer string, sipPort int, transport, directoryURL string) (string, error) {
+func RenderPhoneConfig(phone *store.ProvisionedPhone, ext *store.Extension, tmpl *store.PhoneTemplate, sipServer string, sipPort int, transport, directoryURL, wallpaperURL string) (string, error) {
 	tCode := 0
 	switch strings.ToLower(transport) {
 	case "tcp":
@@ -42,8 +43,12 @@ func RenderPhoneConfig(phone *store.ProvisionedPhone, ext *store.Extension, tmpl
 	}
 
 	var blfKeys []store.BLFKeyConfig
-	if phone.BLFKeysJSON != "" {
-		_ = json.Unmarshal([]byte(phone.BLFKeysJSON), &blfKeys)
+	rawBLF := strings.TrimSpace(phone.BLFKeysJSON)
+	if rawBLF == "" || rawBLF == "[]" {
+		rawBLF = strings.TrimSpace(ext.BLFKeysJSON)
+	}
+	if rawBLF != "" {
+		_ = json.Unmarshal([]byte(rawBLF), &blfKeys)
 		for i := range blfKeys {
 			if blfKeys[i].Type == "intercom" && blfKeys[i].Value != "" && !strings.HasPrefix(blfKeys[i].Value, "*90") {
 				blfKeys[i].Value = "*90" + blfKeys[i].Value
@@ -67,6 +72,7 @@ func RenderPhoneConfig(phone *store.ProvisionedPhone, ext *store.Extension, tmpl
 		SIPPort:       sipPort,
 		TransportCode: tCode,
 		DirectoryURL:  directoryURL,
+		WallpaperURL:  wallpaperURL,
 		BLFKeys:       blfKeys,
 	}
 

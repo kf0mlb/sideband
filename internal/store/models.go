@@ -96,6 +96,7 @@ type Extension struct {
 	ForwardBusy      string    `json:"forward_busy"`
 	ForwardingJSON   string    `json:"forwarding_json"`
 	ScheduleJSON     string    `json:"schedule_json"`
+	BLFKeysJSON      string    `json:"blf_keys_json"`
 	VoicemailEnabled bool      `json:"voicemail_enabled"`
 	RecordCallsMode  string    `json:"record_calls_mode"` // off, all, external
 	RecordCalls      bool      `json:"record_calls"`

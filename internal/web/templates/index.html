@@ -465,10 +465,34 @@
     const assigned = this.allDIDs.filter(d => (d.assigned_to || '').split(',').map(s=>s.trim()).includes(raw.number)).map(d => d.number);
     if (raw.did && !assigned.includes(raw.did)) assigned.push(raw.did);
     const vm = this.allVMBoxes[String(raw.voicemail_box_id || '')] || { pin: '', email_mode: 'attach_delete', greeting_mode: 'tts', greeting_prompt_id: '', tts_text: '' };
-    this.editExt = { ...raw, voicemail_enabled: !!raw.voicemail_enabled, assigned_dids: assigned, did_q: '', fwd, sched, vm_pin: vm.pin, vm_email_mode: vm.email_mode, vm_greeting_mode: vm.greeting_mode, vm_greeting_prompt_id: vm.greeting_prompt_id, vm_tts_text: vm.tts_text };
+    let blf_keys = [];
+    try {
+      const parsedBLF = JSON.parse(raw.blf_keys_json || '[]');
+      if (Array.isArray(parsedBLF)) blf_keys = parsedBLF;
+    } catch {}
+    this.editExt = { ...raw, voicemail_enabled: !!raw.voicemail_enabled, assigned_dids: assigned, did_q: '', fwd, sched, blf_keys, vm_pin: vm.pin, vm_email_mode: vm.email_mode, vm_greeting_mode: vm.greeting_mode, vm_greeting_prompt_id: vm.greeting_prompt_id, vm_tts_text: vm.tts_text };
     this.extModalTab = 'general';
     this.extStatusTab = 'available';
     this.modal = 'edit-ext';
+  },
+  addExtBLFKey() {
+    if (!Array.isArray(this.editExt.blf_keys)) this.editExt.blf_keys = [];
+    const nextKey = this.editExt.blf_keys.length ? Math.max(...this.editExt.blf_keys.map(k => Number(k.key) || 0)) + 1 : 2;
+    this.editExt.blf_keys.push({ key: nextKey, type: 'blf', value: '', label: '' });
+  },
+  removeExtBLFKey(idx) {
+    if (Array.isArray(this.editExt.blf_keys)) this.editExt.blf_keys.splice(idx, 1);
+  },
+  extBLFKeysJSON() {
+    const cleaned = (this.editExt.blf_keys || [])
+      .filter(k => k.type === 'line' || String(k.value || '').trim() !== '')
+      .map((k, idx) => ({
+        key: Number(k.key) || (idx + 2),
+        type: k.type || 'blf',
+        value: k.type === 'line' ? '' : String(k.value || '').trim(),
+        label: String(k.label || '').trim()
+      }));
+    return JSON.stringify(cleaned);
   },
   dialNumber(target) {
     if (!target) return;
@@ -1288,7 +1312,7 @@
               <td>{{.LocationName}}</td>
               <td>
                 <button type="button" class="btn-secondary" style="padding:0.25rem 0.55rem;font-size:0.8rem"
-                  @click="openEditExt({id:'{{.ID}}', number:'{{.Number}}', first:{{printf "%q" .FirstName}}, last:{{printf "%q" .LastName}}, role:'{{.Role}}', email:{{printf "%q" .Email}}, mobile:{{printf "%q" .MobileNumber}}, did:'{{.AssignedDID}}', cid:'{{.OutboundCID}}', secret:{{printf "%q" .SIPSecret}}, caller_id:{{printf "%q" .CallerID}}, location_id:'{{if .LocationID}}{{.LocationID}}{{end}}', voicemail_box_id:'{{if .VoicemailBoxID}}{{.VoicemailBoxID}}{{end}}', voicemail_enabled:{{.VoicemailEnabled}}, record_calls_mode:'{{if .RecordCallsMode}}{{.RecordCallsMode}}{{else}}off{{end}}', forwarding_json:{{printf "%q" .ForwardingJSON}}, schedule_json:{{printf "%q" .ScheduleJSON}}})">Edit</button>
+                  @click="openEditExt({id:'{{.ID}}', number:'{{.Number}}', first:{{printf "%q" .FirstName}}, last:{{printf "%q" .LastName}}, role:'{{.Role}}', email:{{printf "%q" .Email}}, mobile:{{printf "%q" .MobileNumber}}, did:'{{.AssignedDID}}', cid:'{{.OutboundCID}}', secret:{{printf "%q" .SIPSecret}}, caller_id:{{printf "%q" .CallerID}}, location_id:'{{if .LocationID}}{{.LocationID}}{{end}}', voicemail_box_id:'{{if .VoicemailBoxID}}{{.VoicemailBoxID}}{{end}}', voicemail_enabled:{{.VoicemailEnabled}}, record_calls_mode:'{{if .RecordCallsMode}}{{.RecordCallsMode}}{{else}}off{{end}}', forwarding_json:{{printf "%q" .ForwardingJSON}}, schedule_json:{{printf "%q" .ScheduleJSON}}, blf_keys_json:{{printf "%q" .BLFKeysJSON}}})">Edit</button>
                 <form method="POST" action="/extensions/delete" style="display:inline">
                   <input type="hidden" name="id" value="{{.ID}}" />
                   <button class="btn-danger" type="submit">Delete</button>
@@ -1942,6 +1966,29 @@
       </div>
       {{end}}
 
+      <div class="card" x-show="settingsTab==='templates'">
+        <div class="card-header">
+          <h2>Desk Phone Wallpaper</h2>
+          <a href="/prov/wallpaper.jpg" target="_blank" style="color:var(--accent);font-size:0.84rem">/prov/wallpaper.jpg ↗</a>
+        </div>
+        <div style="display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap">
+          <img src="/prov/wallpaper.jpg" alt="Desk Phone Wallpaper" style="width:200px;height:113px;object-fit:cover;border-radius:8px;border:1px solid var(--border);background:#04232e" />
+          <div style="flex:1;min-width:240px">
+            <p style="margin:0 0 0.6rem;font-size:0.84rem;color:var(--muted)">Served publicly at <code>/prov/wallpaper.jpg</code> and referenced as <code>{{"{{.WallpaperURL}}"}}</code> in phone templates. Upload a JPG or PNG (recommended 480×272 for Yealink T46S/T54W or 320×240 for Fanvil X3U/X4U).</p>
+            <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+              <form method="POST" action="/settings/wallpaper" enctype="multipart/form-data" style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+                <input type="file" name="wallpaper" accept="image/jpeg,image/png" required style="width:auto;max-width:260px" />
+                <button class="btn" type="submit">Upload Wallpaper</button>
+              </form>
+              <form method="POST" action="/settings/wallpaper" style="display:inline">
+                <input type="hidden" name="reset" value="1" />
+                <button class="btn-secondary" type="submit">Reset to Default</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="grid" x-show="settingsTab==='templates'">
         <div class="card">
           <div class="card-header">
@@ -2098,6 +2145,7 @@
         <input type="hidden" name="ext_number" :value="editExt.number" />
         <input type="hidden" name="forwarding_json" :value="JSON.stringify(editExt.fwd || {})" />
         <input type="hidden" name="schedule_json" :value="JSON.stringify(editExt.sched || {})" />
+        <input type="hidden" name="blf_keys_json" :value="extBLFKeysJSON()" />
         <input type="hidden" name="assigned_dids" :value="(editExt.assigned_dids || []).join(',')" />
         <div style="flex:1;min-height:0;overflow-y:auto;padding-right:0.25rem">
 
@@ -2271,8 +2319,37 @@
         </div>
 
         <!-- TAB 5: BLF -->
-        <div x-show="extModalTab==='blf'" style="padding:1rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.88rem">
-          BLF / DSS key assignments for this user's desk phone will be expanded here when configuring phones.
+        <div x-show="extModalTab==='blf'">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.65rem">
+            <div>
+              <strong style="font-size:0.9rem">BLF &amp; Line Keys</strong>
+              <div style="font-size:0.8rem;color:var(--muted)">Applied automatically to provisioned desk phones assigned to this extension (Key 1 defaults to Line 1).</div>
+            </div>
+            <button type="button" class="btn-secondary" style="width:auto;padding:0.3rem 0.65rem;font-size:0.8rem" @click="addExtBLFKey()">+ Add Key</button>
+          </div>
+          <template x-if="!editExt.blf_keys || editExt.blf_keys.length === 0">
+            <div style="padding:0.85rem;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:0.85rem">No BLF or extra line keys configured for this extension.</div>
+          </template>
+          <div style="display:flex;flex-direction:column;gap:0.45rem" x-show="editExt.blf_keys && editExt.blf_keys.length > 0">
+            <div style="display:grid;grid-template-columns:68px 120px 1fr 1fr 34px;gap:0.4rem;font-size:0.75rem;color:var(--muted);font-weight:600;padding:0 0.1rem">
+              <span>Key #</span><span>Type</span><span>Target / Value</span><span>Label</span><span></span>
+            </div>
+            <template x-for="(k, idx) in (editExt.blf_keys || [])" :key="idx">
+              <div style="display:grid;grid-template-columns:68px 120px 1fr 1fr 34px;gap:0.4rem;align-items:center">
+                <input type="number" min="1" max="99" x-model.number="k.key" placeholder="Key #" />
+                <select x-model="k.type">
+                  <option value="line">Line</option>
+                  <option value="blf">BLF</option>
+                  <option value="speeddial">Speed Dial</option>
+                  <option value="park">Park Orbit</option>
+                  <option value="intercom">Intercom</option>
+                </select>
+                <input x-model="k.value" :disabled="k.type==='line'" :placeholder="k.type==='line' ? '(SIP Account 1)' : (k.type==='intercom' ? 'Ext (e.g. 1002)' : 'Value (e.g. 1002 or 701)')" />
+                <input x-model="k.label" placeholder="Label (e.g. Reception)" />
+                <button type="button" class="btn-danger" style="padding:0.35rem 0.55rem" @click="removeExtBLFKey(idx)" title="Remove key">&times;</button>
+              </div>
+            </template>
+          </div>
         </div>
 
         <!-- TAB 6: VOICEMAIL -->

@@ -448,6 +448,7 @@ CREATE TABLE IF NOT EXISTS extension_dids (
 	_, _ = s.db.Exec(`ALTER TABLE call_queues ADD COLUMN tts_text TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN forwarding_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN schedule_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN blf_keys_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN voicemail_enabled INTEGER NOT NULL DEFAULT 1`)
 	_, _ = s.db.Exec(`ALTER TABLE extensions ADD COLUMN record_calls_mode TEXT NOT NULL DEFAULT 'off'`)
 	_, _ = s.db.Exec(`ALTER TABLE voicemail_boxes ADD COLUMN email_mode TEXT NOT NULL DEFAULT 'attach_delete'`)
@@ -539,7 +540,7 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
 		       e.user_id, e.location_id, e.sip_secret, e.web_password_hash, e.totp_secret, e.totp_enabled, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy,
-		       e.forwarding_json, e.schedule_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
+		       e.forwarding_json, e.schedule_json, e.blf_keys_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
 		FROM extensions e
 		LEFT JOIN users u ON u.id = e.user_id
@@ -551,7 +552,7 @@ func (s *Store) GetExtensionByNumber(number string) (*Extension, error) {
 		&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
 		&ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.WebPasswordHash, &ext.TOTPSecret, &totpEnabledInt,
 		&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy,
-		&ext.ForwardingJSON, &ext.ScheduleJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
+		&ext.ForwardingJSON, &ext.ScheduleJSON, &ext.BLFKeysJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
 		&ext.UserName, &ext.LocationName,
 	)
 	if err != nil {
@@ -608,7 +609,7 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 		SELECT e.id, e.number, e.first_name, e.last_name, e.email, e.mobile_number, e.assigned_did, e.outbound_cid, e.role,
 		       e.user_id, e.location_id, e.sip_secret, e.web_password_hash, e.totp_secret, e.totp_enabled, e.caller_id,
 		       e.max_contacts, e.voicemail_box_id, e.presence_status, e.forward_no_answer, e.forward_busy,
-		       e.forwarding_json, e.schedule_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
+		       e.forwarding_json, e.schedule_json, e.blf_keys_json, e.voicemail_enabled, e.record_calls_mode, e.record_calls, e.enabled, e.created_at,
 		       COALESCE(u.name, ''), COALESCE(l.name, '')
 		FROM extensions e
 		LEFT JOIN users u ON u.id = e.user_id
@@ -627,7 +628,7 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 			&ext.ID, &ext.Number, &ext.FirstName, &ext.LastName, &ext.Email, &ext.MobileNumber, &ext.AssignedDID, &ext.OutboundCID, &ext.Role,
 			&ext.UserID, &ext.LocationID, &ext.SIPSecret, &ext.WebPasswordHash, &ext.TOTPSecret, &totpEnabledInt,
 			&ext.CallerID, &ext.MaxContacts, &ext.VoicemailBoxID, &ext.PresenceStatus, &ext.ForwardNoAnswer, &ext.ForwardBusy,
-			&ext.ForwardingJSON, &ext.ScheduleJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
+			&ext.ForwardingJSON, &ext.ScheduleJSON, &ext.BLFKeysJSON, &vmEnabledInt, &ext.RecordCallsMode, &recInt, &enabledInt, &ext.CreatedAt,
 			&ext.UserName, &ext.LocationName,
 		); err != nil {
 			return nil, err
@@ -764,15 +765,19 @@ func (s *Store) UpdateExtension(ext Extension) error {
 	if !ext.VoicemailEnabled {
 		vmEnabled = 0
 	}
+	blfJSON := strings.TrimSpace(ext.BLFKeysJSON)
+	if blfJSON == "" {
+		blfJSON = "[]"
+	}
 	_, err := s.db.Exec(`
 		UPDATE extensions
 		SET first_name = ?, last_name = ?, email = ?, mobile_number = ?, assigned_did = ?, outbound_cid = ?, role = ?,
 		    location_id = ?, sip_secret = ?, caller_id = ?, voicemail_box_id = ?,
-		    forwarding_json = ?, schedule_json = ?, voicemail_enabled = ?, record_calls_mode = ?, record_calls = ?
+		    forwarding_json = ?, schedule_json = ?, blf_keys_json = ?, voicemail_enabled = ?, record_calls_mode = ?, record_calls = ?
 		WHERE id = ?`,
 		ext.FirstName, ext.LastName, ext.Email, ext.MobileNumber, ext.AssignedDID, ext.OutboundCID, ext.Role,
 		ext.LocationID, ext.SIPSecret, ext.CallerID, ext.VoicemailBoxID,
-		ext.ForwardingJSON, ext.ScheduleJSON, vmEnabled, ext.RecordCallsMode, rec, ext.ID)
+		ext.ForwardingJSON, ext.ScheduleJSON, blfJSON, vmEnabled, ext.RecordCallsMode, rec, ext.ID)
 	if err == nil && ext.VoicemailBoxID == nil {
 		s.ensurePersonalVoicemailBox(ext.ID, ext.Number, ext.CallerID, ext.Email)
 	}

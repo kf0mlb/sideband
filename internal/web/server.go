@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"image"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -104,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ops/retention", s.requirePerm(security.PermManageSettings, s.handleRunRetention))
 	mux.HandleFunc("/settings/save", s.requirePerm(security.PermManageSettings, s.handleSaveSettings))
 	mux.HandleFunc("/settings/recording", s.requirePerm(security.PermManageSettings, s.handleToggleRecording))
+	mux.HandleFunc("/settings/wallpaper", s.requirePerm(security.PermManageSettings, s.handleUploadWallpaper))
 
 	// HTMX / Form actions (role-protected)
 	mux.HandleFunc("/extensions/create", s.requirePerm(security.PermManageUsers, s.handleCreateExtension))
@@ -553,6 +558,7 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 		VoicemailBoxID:   vmID,
 		ForwardingJSON:   r.FormValue("forwarding_json"),
 		ScheduleJSON:     r.FormValue("schedule_json"),
+		BLFKeysJSON:      r.FormValue("blf_keys_json"),
 		VoicemailEnabled: isFormChecked(r, "voicemail_enabled"),
 		RecordCallsMode:  recMode,
 		RecordCalls:      recMode != "off",
@@ -923,6 +929,10 @@ func (s *Server) handleAPIParkedPickup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 	file := strings.TrimPrefix(r.URL.Path, "/prov/")
+	if file == "wallpaper.jpg" {
+		s.servePhoneWallpaper(w, r)
+		return
+	}
 	if file == "rps" {
 		mac := store.NormalizeMAC(r.URL.Query().Get("mac"))
 		if mac == "" {
@@ -953,7 +963,8 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 	}
 	dirURL := scheme + "://" + r.Host + "/directory/yealink.xml"
-	rendered, err := provisioning.RenderPhoneConfig(phone, ext, tmpl, host, 5060, "udp", dirURL)
+	wallpaperURL := scheme + "://" + r.Host + "/prov/wallpaper.jpg"
+	rendered, err := provisioning.RenderPhoneConfig(phone, ext, tmpl, host, 5060, "udp", dirURL, wallpaperURL)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -964,6 +975,77 @@ func (s *Server) handleProvisionConfig(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	_, _ = w.Write([]byte(rendered))
+}
+
+const customWallpaperPath = "uploads/wallpaper.jpg"
+
+func (s *Server) servePhoneWallpaper(w http.ResponseWriter, r *http.Request) {
+	if data, err := os.ReadFile(customWallpaperPath); err == nil && len(data) > 0 {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		_, _ = w.Write(data)
+		return
+	}
+	data, err := staticFS.ReadFile("static/wallpaper.jpg")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleUploadWallpaper(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.FormValue("reset") == "1" {
+		_ = os.Remove(customWallpaperPath)
+		s.store.InsertAuditLog("admin", "reset_wallpaper", customWallpaperPath, "Reverted to built-in Sideband wallpaper")
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		http.Error(w, "invalid upload: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	f, _, err := r.FormFile("wallpaper")
+	if err != nil {
+		http.Error(w, "missing wallpaper image file", http.StatusBadRequest)
+		return
+	}
+	defer f.Close()
+
+	img, _, err := image.Decode(io.LimitReader(f, 4<<20))
+	if err != nil {
+		http.Error(w, "unsupported image format (use JPG or PNG): "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(customWallpaperPath), 0o755); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	tmp := customWallpaperPath + ".tmp"
+	out, err := os.Create(tmp)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := jpeg.Encode(out, img, &jpeg.Options{Quality: 90}); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_ = out.Close()
+	if err := os.Rename(tmp, customWallpaperPath); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.store.InsertAuditLog("admin", "upload_wallpaper", customWallpaperPath, "Updated desk phone wallpaper")
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleYealinkDirectory(w http.ResponseWriter, r *http.Request) {
